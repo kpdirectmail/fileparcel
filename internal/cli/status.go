@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -218,8 +219,21 @@ func lcFirstLine(path string) string {
 	return strings.TrimSpace(line)
 }
 
+// lcRenderStatus prints the status in blocks, the important first: the
+// server, its addresses, who can reach it, keys and certificates, storage.
 func lcRenderStatus(w io.Writer, rep *lcStatusReport) error {
 	kv := NewKV()
+	service := func() {
+		if rep.Service != nil {
+			st := rep.Service.State
+			if rep.Service.Enabled {
+				st += ", starts at boot"
+			}
+			kv.Add("Service", rep.Service.Kind.Describe()+": "+st)
+		} else if rep.Home != "" {
+			kv.Add("Service", "none registered")
+		}
+	}
 	if rep.sys != nil {
 		s := rep.sys
 		state := "running"
@@ -234,42 +248,51 @@ func lcRenderStatus(w io.Writer, rep *lcStatusReport) error {
 			state += ")"
 		}
 		kv.Add("Server", state)
+		if rep.Server != "" {
+			kv.Add("Server URL", rep.Server)
+		}
 		ver := s.Version
 		if s.Commit != "" {
 			ver += " (" + shortCommit(s.Commit) + ")"
 		}
 		kv.Add("Version", ver)
-		if rep.Server != "" {
-			kv.Add("Server URL", rep.Server)
+		if rep.CLIVersion != s.Version {
+			kv.Add("CLI version", rep.CLIVersion)
 		}
-		kv.Add("Home", Dash(s.Home))
-		keys := string(s.KeysState)
-		if s.KeyMode != "" {
-			keys += " (" + s.KeyMode + " master key)"
-		}
-		kv.Add("Keys", keys)
+		service()
 		if s.Maintenance {
 			kv.Add("Maintenance", `on: only administrators and roles that operate the server can use it ("fileparcel maintenance off")`)
 		}
+		if len(s.RestartRequired) > 0 {
+			kv.Add("Restart required", strings.Join(s.RestartRequired, ", "))
+		}
 		if s.Network != nil {
-			kv.Add("Access", s.Network.Policy.Mode)
+			kv.Gap()
+			width := 0
+			for _, u := range s.Network.URLs {
+				width = max(width, utf8.RuneCountInString(u.URL))
+			}
 			for i, u := range s.Network.URLs {
 				label := ""
 				if i == 0 {
 					label = "URLs"
 				}
-				v := u.URL
+				v := fmt.Sprintf("%-*s  %s", width, u.URL, u.Label)
 				if u.Recommended {
-					v += "  (recommended)"
+					v = strings.TrimRight(v, " ") + "  (recommended)"
 				}
-				kv.Add(label, v)
+				kv.Add(label, strings.TrimRight(v, " "))
 			}
+			kv.Gap()
+			kv.Add("Access", s.Network.Policy.Mode)
 		}
-		if s.Certs != nil && s.Certs.Leaf != nil {
-			kv.Add("Certificate", "valid until "+s.Certs.Leaf.NotAfter.Local().Format("2006-01-02"))
-		}
-		if s.Certs != nil && s.Certs.CA != nil {
-			kv.Add("CA fingerprint", s.Certs.CA.Fingerprint)
+		if in := rep.Ingress; in != nil {
+			if l := ingressLine(in.Funnel); l != "off" {
+				kv.Add("Funnel", l)
+			}
+			if l := ingressLine(in.Serve); l != "off" {
+				kv.Add("Tailscale Serve", l)
+			}
 		}
 		if s.MDNS != nil && s.MDNS.State != "" {
 			m := s.MDNS.State
@@ -281,14 +304,20 @@ func lcRenderStatus(w io.Writer, rep *lcStatusReport) error {
 			}
 			kv.Add("mDNS", m)
 		}
-		if in := rep.Ingress; in != nil {
-			if l := ingressLine(in.Funnel); l != "off" {
-				kv.Add("Funnel", l)
-			}
-			if l := ingressLine(in.Serve); l != "off" {
-				kv.Add("Tailscale Serve", l)
-			}
+		kv.Gap()
+		keys := string(s.KeysState)
+		if s.KeyMode != "" {
+			keys += " (" + s.KeyMode + " master key)"
 		}
+		kv.Add("Keys", keys)
+		if s.Certs != nil && s.Certs.Leaf != nil {
+			kv.Add("Certificate", "valid until "+s.Certs.Leaf.NotAfter.Local().Format("2006-01-02"))
+		}
+		if s.Certs != nil && s.Certs.CA != nil {
+			kv.Add("CA fingerprint", s.Certs.CA.Fingerprint)
+		}
+		kv.Gap()
+		kv.Add("Home", Dash(s.Home))
 		if s.StatsUnavailable {
 			// The database size is a file stat; the blob figures come from
 			// queries that failed and are zeros, not an empty store.
@@ -301,17 +330,23 @@ func lcRenderStatus(w io.Writer, rep *lcStatusReport) error {
 		if s.DiskSizeBytes > 0 {
 			kv.Add("Disk", fmt.Sprintf("%s free of %s", HumanBytes(s.DiskFreeBytes), HumanBytes(s.DiskSizeBytes)))
 		}
-		if len(s.RestartRequired) > 0 {
-			kv.Add("Restart required", strings.Join(s.RestartRequired, ", "))
-		}
 	} else {
 		state := "not running"
 		if rep.Running {
 			state = "running"
 		}
 		kv.Add("Server", state)
-		kv.Add("Home", rep.Home)
 		kv.Add("Installed", Dash(rep.InstalledVersion))
+		kv.Add("CLI version", rep.CLIVersion)
+		service()
+		if rep.RestorePending {
+			kv.Add("Restore", "pending (applied at the next start)")
+		}
+		if rep.LastCleanShutdown != nil {
+			kv.Add("Last clean stop", HumanTime(*rep.LastCleanShutdown))
+		}
+		kv.Gap()
+		kv.Add("Home", rep.Home)
 		if rep.HTTPSPort > 0 {
 			ports := fmt.Sprintf("HTTPS %d", rep.HTTPSPort)
 			if rep.HTTPPort > 0 {
@@ -320,33 +355,22 @@ func lcRenderStatus(w io.Writer, rep *lcStatusReport) error {
 			kv.Add("Ports", ports)
 		}
 		kv.Add("Master key file", rep.KeysFile)
-		if rep.LastCleanShutdown != nil {
-			kv.Add("Last clean stop", HumanTime(*rep.LastCleanShutdown))
-		}
-		if rep.RestorePending {
-			kv.Add("Restore", "pending (applied at the next start)")
-		}
-	}
-	kv.Add("CLI version", rep.CLIVersion)
-	if rep.Service != nil {
-		st := rep.Service.State
-		if rep.Service.Enabled {
-			st += ", starts at boot"
-		}
-		kv.Add("Service", rep.Service.Kind.Describe()+": "+st)
-	} else if rep.Home != "" {
-		kv.Add("Service", "none registered")
 	}
 	if err := kv.Render(w); err != nil {
 		return err
 	}
+	if len(rep.Notes) > 0 {
+		if _, err := fmt.Fprintln(w); err != nil {
+			return err
+		}
+	}
 	for _, n := range rep.Notes {
-		if _, err := fmt.Fprintln(w, "note: "+n); err != nil {
+		if _, err := fmt.Fprintln(w, Yellow("note:")+" "+n); err != nil {
 			return err
 		}
 	}
 	if !rep.Running && rep.Service != nil && rep.Service.Installed {
-		_, err := fmt.Fprintln(w, "Start it with: fileparcel service start")
+		_, err := fmt.Fprintln(w, "\nStart it with: fileparcel service start")
 		return err
 	}
 	return nil

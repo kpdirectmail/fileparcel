@@ -486,7 +486,7 @@ contract change (`go test ./internal/core -run TestContractJSON -update-contract
   /api/v1/admin/network/funnel`); PATCH/DELETE `/admin/settings` refuse it with 409.
 - Network: `NetInterface` + `role` (`VPNRole*`), `role_source`, `provider`, `detail`, `default_route`;
   `URLKindFunnel = "funnel"`, `URLKindTailscaleServe = "tailscale_serve"`; `TailscaleInfo` + `version`, `node_id`,
-  `userspace`, `shields_up`, `can_configure`, `funnel_capable`, `funnel_ports`, `key_expiry`, `kind_guessed`;
+  `userspace`, `shields_up`, `accept_dns` (omitted when unknown), `can_configure`, `funnel_capable`, `funnel_ports`, `key_expiry`, `kind_guessed`;
   `NetworkOverview` + `ingress` (the cached `IngressStatus`; omitted while no ingress service is wired), `vpns` and
   `exposures` (always arrays).
 - `Services.Ingress` (hooks.go) and `app.Deps.Ingress` (nil until the Funnel/Serve service is wired; every user
@@ -2772,7 +2772,11 @@ allow prefix only overlaps it; `no` otherwise (also when a deny prefix contains 
 **Exposures** (`NetworkOverview.exposures`, doctor `network.exposure.*`): ways around the access policy on this machine. netinfo
 (`Service.Exposures`, cached 60 s, each probe ≤ 2 s): `tailscale.userspace` (warn; tailscaled without a TUN device dials tailnet
 connections to `127.0.0.1`, which is always allowed — hint: a TUN device, or Tailscale Serve, which keeps the tailnet address),
-`tailscale.shields_up` (info; tailnet devices cannot connect), `cloudflared` — while a `cloudflared` process runs or its service is
+`tailscale.shields_up` (info; tailnet devices cannot connect), `tailscale.dns` (tsdns.go, cached 5 s; no way around the policy, but
+shown with them: the MagicDNS name does not lead to this node with the machine's own DNS — not found, or other addresses, which for a
+`.ts.net` name with Funnel are Tailscale's public servers. Warn, or info when `--accept-dns` is off (`TailscaleInfo.accept_dns`);
+nothing in a container, without a TUN device, or when the DNS does not answer. The CLI explains the same failure of a remote
+`--server https://….ts.net`: `dialError`), `cloudflared` — while a `cloudflared` process runs or its service is
 registered, its `config.yml` (`~/.cloudflared`, `/etc/cloudflared`, `/usr/local/etc/cloudflared`, and on Linux the `--config` file
 of each running cloudflared; ≤ 256 KiB, line scan of `service:` and the legacy `url:`) and, on Linux, `--url` of its command line are
 matched as http(s) URLs whose port is the HTTPS port (default 80/443 by scheme) and whose host is this machine — localhost,
@@ -3258,14 +3262,24 @@ from help; `-y` means the same.
 
 ### 12.2 Help groups and topics
 
-`fileparcel --help` lists the top-level commands in seven cobra groups — Getting started (`doctor help open status`), Files &
-sharing (`files request share`), People & access (`access group invite role token user whoami`), Server & network (`config logs
-network`), Security (`audit ca cert client-cert keys`), Backups & maintenance (`backup db gc jobs maintenance`), Install &
-service (`completion healthcheck init install serve service uninstall upgrade version`) — plus the common tasks of the root
-`Long` and the help topics. Group ids are assigned centrally (`topLevelGroup` in help.go, never in constructors;
+`fileparcel` alone prints the **front page** (`renderFrontPage`, help_render.go; at most 50 lines): the everyday commands
+(`frontPage`) with their `Short`, the names of all others, five examples and where to read on. `fileparcel --help` explains every
+top-level command in seven cobra groups — Getting started (`status open doctor help`), Files & sharing (`files share request`),
+People & access (`user invite group access role token whoami`), Server & network (`network config logs`), Backups & maintenance
+(`backup maintenance jobs gc db`), Security (`keys cert ca client-cert audit`), Install & service (`service upgrade install
+uninstall init serve version completion healthcheck`) — plus the common tasks of the root `Long`, the global flags and the help
+topics. Groups and the commands in them are **in the order of importance, not of the alphabet** (completion and the generated
+reference stay alphabetical). Group ids and the order are assigned centrally (`rootSections` in help.go, never in constructors;
 `TestRootHelpGroups` fails on a visible command without a group). The big groups have sections the same way (`subGroups`):
-`files` (Browse / Upload and download / Organize), `user` (Accounts / Role and storage / Sign-in and security), `network`
-(Addresses / Who may connect / Remote access / Local name) and `backup` (Backups / Copy archives / Automatic backups).
+`files` (Upload and download / Browse / Organize / Protect), `user` (Accounts / Sign-in and security / Role and storage),
+`network` (Addresses / Who may connect / Remote access / Local name) and `backup` (Backups / Copy archives / Automatic backups);
+the other groups only have an order (`commandOrder`, complete: `TestCommandOrder`). On a terminal titles are bold, command and flag
+names coloured, and flag texts, doctor messages and hints wrap at its width (60–110 columns); elsewhere the output is plain and
+unwrapped, so scripts see whole lines.
+
+`fileparcel doctor` prints one line per check (`✓` ok, `i` info, `!` warning, `✗` failure), then warnings and failures with their
+hints under "Needs attention", then the summary; `fileparcel status` prints blocks (server; addresses; access; keys and
+certificates; storage). Only the text changed in v5: `--json`, the check ids and the exit codes are the same.
 
 The usage template (`usageTemplate`) prints a group's own use line only when running it bare does something (annotation
 `fp:bare`: `network`, `network vpn|funnel|tailscale-serve`, `maintenance`, `cert sans`, `backup config|schedule|identity`,

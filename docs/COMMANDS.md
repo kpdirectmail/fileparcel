@@ -169,6 +169,9 @@ Good to know:
   fingerprint works too). With both, the pinned certificate must be part of the chain the CA file checks.
   The address must start with `https://`; plain `http://` is only accepted for a loopback address such as
   the end of an SSH tunnel.
+- **A `ts.net` address that does not answer.** When this computer does not use Tailscale's DNS, the name leads
+  to the wrong place; the error message says so
+  ([how to fix it](INSTALL.md#the-tailscale-address-opens-on-some-devices-but-not-on-this-one)).
 - **Scopes.** A new token may read and write files and create links (`files:read`, `files:write`,
   `shares`). Admin commands need a token with the `admin` scope and an account whose role allows the action.
 - **Sensitive admin actions** (keys, roles, the network policy, backups and similar) also need an
@@ -325,7 +328,9 @@ curl --cacert fileparcel-ca.pem -H "Authorization: Bearer $FILEPARCEL_TOKEN" htt
 ### Getting help
 
 ```sh
-# All commands, grouped, with common tasks
+# The everyday commands and a few examples, on one screen
+fileparcel
+# All commands explained, the most important first, with the global flags
 fileparcel --help
 # One command: what it does, its flags and examples
 fileparcel user create --help
@@ -1755,9 +1760,9 @@ fileparcel doctor --fix
 fileparcel doctor
 ```
 
-Each line starts with `[ok  ]`, `[info]`, `[warn]` or `[FAIL]`, and anything that needs you comes with a line
-starting with `→` that says what to do. For a system service, run it with `sudo` so it can also fix the
-ownership of files. `fileparcel logs` shows what the server itself said.
+Each line starts with `✓` (fine), `i` (good to know), `!` (a warning) or `✗` (failed). Warnings and failures are
+listed last, under *Needs attention*, with a line starting with `→` that says what to do. For a system service,
+run it with `sudo` so it can also fix the ownership of files. `fileparcel logs` shows what the server itself said.
 
 ## Shell completion
 
@@ -1979,6 +1984,45 @@ Every `fileparcel` command, generated from the program itself. Run `fileparcel <
     - [`fileparcel network vpn remove`](#fileparcel-network-vpn-remove) — Stop allowing a VPN's networks
     - [`fileparcel network vpn role`](#fileparcel-network-vpn-role) — Correct how FileParcel treats a network interface
 
+**Backups \& maintenance**
+
+- [`fileparcel backup`](#fileparcel-backup) — Back up, verify and restore your data
+  - [`fileparcel backup config`](#fileparcel-backup-config) — Show or change retention, encryption and copies
+    - [`fileparcel backup config set`](#fileparcel-backup-config-set) — Change backup settings
+    - [`fileparcel backup config show`](#fileparcel-backup-config-show) — Show the backup settings
+  - [`fileparcel backup create`](#fileparcel-backup-create) — Create a backup now
+  - [`fileparcel backup delete`](#fileparcel-backup-delete) — Delete a backup
+  - [`fileparcel backup export`](#fileparcel-backup-export) — Copy a backup archive to a file or disk
+  - [`fileparcel backup identity`](#fileparcel-backup-identity) — Show or create the backup encryption key pair
+    - [`fileparcel backup identity generate`](#fileparcel-backup-identity-generate) — Create a new backup key pair (the identity is shown once)
+    - [`fileparcel backup identity show`](#fileparcel-backup-identity-show) — Show the public keys backups are encrypted to
+  - [`fileparcel backup import`](#fileparcel-backup-import) — Add a backup archive from another disk or server
+  - [`fileparcel backup list`](#fileparcel-backup-list) — List backups
+  - [`fileparcel backup prune`](#fileparcel-backup-prune) — Delete old automatic backups by the retention rules
+  - [`fileparcel backup restore`](#fileparcel-backup-restore) — Restore a backup (stop the server first)
+  - [`fileparcel backup schedule`](#fileparcel-backup-schedule) — Show or change when backups run automatically
+    - [`fileparcel backup schedule disable`](#fileparcel-backup-schedule-disable) — Pause automatic backups
+    - [`fileparcel backup schedule enable`](#fileparcel-backup-schedule-enable) — Resume automatic backups
+    - [`fileparcel backup schedule set`](#fileparcel-backup-schedule-set) — Change when automatic backups run
+    - [`fileparcel backup schedule show`](#fileparcel-backup-schedule-show) — Show the backup schedule
+  - [`fileparcel backup show`](#fileparcel-backup-show) — Show every detail of a backup
+  - [`fileparcel backup verify`](#fileparcel-backup-verify) — Check that a backup can be restored
+- [`fileparcel db`](#fileparcel-db) — Check, compact and inspect the database
+  - [`fileparcel db check`](#fileparcel-db-check) — Check the database for corruption
+  - [`fileparcel db migrate`](#fileparcel-db-migrate) — Apply database upgrades (server stopped)
+  - [`fileparcel db stats`](#fileparcel-db-stats) — Show database size and table row counts
+  - [`fileparcel db vacuum`](#fileparcel-db-vacuum) — Compact the database (server stopped)
+- [`fileparcel gc`](#fileparcel-gc) — Free disk space used by deleted files
+- [`fileparcel jobs`](#fileparcel-jobs) — List, follow and start background jobs
+  - [`fileparcel jobs cancel`](#fileparcel-jobs-cancel) — Stop a queued or running job
+  - [`fileparcel jobs list`](#fileparcel-jobs-list) — List recent jobs
+  - [`fileparcel jobs run`](#fileparcel-jobs-run) — Start a background job now
+  - [`fileparcel jobs show`](#fileparcel-jobs-show) — Show a job (and wait for it)
+- [`fileparcel maintenance`](#fileparcel-maintenance) — Keep users out while you work on the server
+  - [`fileparcel maintenance off`](#fileparcel-maintenance-off) — Let users back in
+  - [`fileparcel maintenance on`](#fileparcel-maintenance-on) — Keep users out with a maintenance notice
+  - [`fileparcel maintenance status`](#fileparcel-maintenance-status) — Show whether maintenance mode is on
+
 **Security**
 
 - [`fileparcel audit`](#fileparcel-audit) — Read, follow, verify and export the audit log
@@ -2022,45 +2066,6 @@ Every `fileparcel` command, generated from the program itself. Run `fileparcel <
   - [`fileparcel keys unseal`](#fileparcel-keys-unseal) — Remove the passphrase from the master key
   - [`fileparcel keys verify`](#fileparcel-keys-verify) — Check the keyring for problems
 
-**Backups \& maintenance**
-
-- [`fileparcel backup`](#fileparcel-backup) — Back up, verify and restore your data
-  - [`fileparcel backup config`](#fileparcel-backup-config) — Show or change retention, encryption and copies
-    - [`fileparcel backup config set`](#fileparcel-backup-config-set) — Change backup settings
-    - [`fileparcel backup config show`](#fileparcel-backup-config-show) — Show the backup settings
-  - [`fileparcel backup create`](#fileparcel-backup-create) — Create a backup now
-  - [`fileparcel backup delete`](#fileparcel-backup-delete) — Delete a backup
-  - [`fileparcel backup export`](#fileparcel-backup-export) — Copy a backup archive to a file or disk
-  - [`fileparcel backup identity`](#fileparcel-backup-identity) — Show or create the backup encryption key pair
-    - [`fileparcel backup identity generate`](#fileparcel-backup-identity-generate) — Create a new backup key pair (the identity is shown once)
-    - [`fileparcel backup identity show`](#fileparcel-backup-identity-show) — Show the public keys backups are encrypted to
-  - [`fileparcel backup import`](#fileparcel-backup-import) — Add a backup archive from another disk or server
-  - [`fileparcel backup list`](#fileparcel-backup-list) — List backups
-  - [`fileparcel backup prune`](#fileparcel-backup-prune) — Delete old automatic backups by the retention rules
-  - [`fileparcel backup restore`](#fileparcel-backup-restore) — Restore a backup (stop the server first)
-  - [`fileparcel backup schedule`](#fileparcel-backup-schedule) — Show or change when backups run automatically
-    - [`fileparcel backup schedule disable`](#fileparcel-backup-schedule-disable) — Pause automatic backups
-    - [`fileparcel backup schedule enable`](#fileparcel-backup-schedule-enable) — Resume automatic backups
-    - [`fileparcel backup schedule set`](#fileparcel-backup-schedule-set) — Change when automatic backups run
-    - [`fileparcel backup schedule show`](#fileparcel-backup-schedule-show) — Show the backup schedule
-  - [`fileparcel backup show`](#fileparcel-backup-show) — Show every detail of a backup
-  - [`fileparcel backup verify`](#fileparcel-backup-verify) — Check that a backup can be restored
-- [`fileparcel db`](#fileparcel-db) — Check, compact and inspect the database
-  - [`fileparcel db check`](#fileparcel-db-check) — Check the database for corruption
-  - [`fileparcel db migrate`](#fileparcel-db-migrate) — Apply database upgrades (server stopped)
-  - [`fileparcel db stats`](#fileparcel-db-stats) — Show database size and table row counts
-  - [`fileparcel db vacuum`](#fileparcel-db-vacuum) — Compact the database (server stopped)
-- [`fileparcel gc`](#fileparcel-gc) — Free disk space used by deleted files
-- [`fileparcel jobs`](#fileparcel-jobs) — List, follow and start background jobs
-  - [`fileparcel jobs cancel`](#fileparcel-jobs-cancel) — Stop a queued or running job
-  - [`fileparcel jobs list`](#fileparcel-jobs-list) — List recent jobs
-  - [`fileparcel jobs run`](#fileparcel-jobs-run) — Start a background job now
-  - [`fileparcel jobs show`](#fileparcel-jobs-show) — Show a job (and wait for it)
-- [`fileparcel maintenance`](#fileparcel-maintenance) — Keep users out while you work on the server
-  - [`fileparcel maintenance off`](#fileparcel-maintenance-off) — Let users back in
-  - [`fileparcel maintenance on`](#fileparcel-maintenance-on) — Keep users out with a maintenance notice
-  - [`fileparcel maintenance status`](#fileparcel-maintenance-status) — Show whether maintenance mode is on
-
 **Install \& service**
 
 - [`fileparcel completion`](#fileparcel-completion) — Set up tab completion for your shell
@@ -2088,19 +2093,19 @@ These flags are accepted by every command.
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--as` | string |  | act as USER (socket/offline only; file, share, request and token commands default to the first owner) |
-| `--ca-file` | string |  | CA certificate (PEM) to trust for --server |
-| `--fingerprint` | string |  | pin the server certificate chain by SHA-256 fingerprint (for --server) |
-| `--home` | string |  | FileParcel home directory (default: $FILEPARCEL_HOME or the binary's install dir) |
+| `--as` | string |  | act as `USER` (on the server machine only) |
+| `--ca-file` | string |  | trust the CA certificate in `FILE` (PEM) for --server |
+| `--fingerprint` | string |  | pin the certificate of --server by its `SHA256` fingerprint |
+| `--home` | string |  | the installation `DIR` (default: $FILEPARCEL_HOME, or where the program is installed) |
 | `--json` |  |  | print JSON instead of tables |
-| `--no-color` |  |  | disable colours |
-| `--offline` |  |  | operate in-process on the home (the server must not be running; status, doctor and healthcheck always inspect the home locally) |
-| `--passphrase-file` | string |  | master-key passphrase, first line of this file (for commands that need the key on a sealed home with the server stopped) |
-| `--passphrase-stdin` |  |  | master-key passphrase, first line of stdin (for commands that need the key on a sealed home with the server stopped) |
-| `--server` | string |  | remote server URL, https://host:port (with --token; plain http:// only for loopback) |
-| `--token` | string |  | API token for --server (visible to other local users in the process list: prefer $FILEPARCEL_TOKEN, the default, or --token-file) |
-| `--token-file` | string |  | API token for --server, first line of this file |
-| `-y, --yes` |  |  | assume yes / accept defaults; do not prompt |
+| `--no-color` |  |  | no colours |
+| `--offline` |  |  | work on the data directly; the server must be stopped |
+| `--passphrase-file` | string |  | master-key passphrase, from the first line of `FILE` (sealed and stopped server) |
+| `--passphrase-stdin` |  |  | master-key passphrase, from the first line of standard input |
+| `--server` | string |  | talk to the server at this `URL` (https://host:port; needs a token) |
+| `--token` | string |  | API `TOKEN` for --server (others on this computer can see it: prefer $FILEPARCEL_TOKEN) |
+| `--token-file` | string |  | API token for --server, from the first line of `FILE` |
+| `-y, --yes` |  |  | answer yes to every question; never prompt |
 
 ### fileparcel access
 

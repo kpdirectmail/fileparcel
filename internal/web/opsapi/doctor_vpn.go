@@ -42,6 +42,7 @@ var yggdrasilNet = netip.MustParsePrefix("200::/7")
 var exposureNames = map[string]string{
 	"tailscale.userspace":  "Tailscale without a TUN device",
 	"tailscale.shields_up": "Tailscale shields-up",
+	"tailscale.dns":        "Tailscale name on this machine",
 	"cloudflared":          "Cloudflare Tunnel",
 }
 

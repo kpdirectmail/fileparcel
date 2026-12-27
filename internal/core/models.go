@@ -1322,6 +1322,8 @@ type TailscaleInfo struct {
 	// then reach FileParcel from 127.0.0.1).
 	Userspace bool `json:"userspace"`
 	ShieldsUp bool `json:"shields_up"` // tailnet peers cannot connect
+	// AcceptDNS: this machine uses Tailscale's DNS (--accept-dns; nil: unknown).
+	AcceptDNS *bool `json:"accept_dns,omitempty"`
 	// CanConfigure: this process may change the Serve/Funnel configuration
 	// (Linux: root or the tailscaled operator).
 	CanConfigure  bool       `json:"can_configure"`

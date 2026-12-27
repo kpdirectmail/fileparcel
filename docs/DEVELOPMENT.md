@@ -275,8 +275,9 @@ and `c.Stream(...)` for raw bodies. API errors come back as `*core.Error` (with 
    first, and with `filesPathNote` on file, share and request commands. `Example`: 2–4 lines, each indented by two
    spaces and a canonical `fileparcel …` invocation of the command itself, with the sample data `alice`, `bob`,
    `carol`, `Design`, `Marketing`, `"/My files/…"` and full-length ids (`shr_01j9zq3x4k6m8p0r2t4v6x8z0b`).
-4. **Groups and sections.** Add a new top-level name to `topLevelGroup` in help.go, and a new child of `files`,
-   `user`, `network` or `backup` to its section in `subGroups`. Constructors never set `GroupID`. An object group
+4. **Groups and sections.** Add a new top-level name to `rootSections` in help.go, a new child of `files`,
+   `user`, `network` or `backup` to its section in `subGroups`, and a new child of another group to its
+   `commandOrder`. All of them are in the order of importance, which is the order of the help. Constructors never set `GroupID`. An object group
    calls `setListHint(cmd, "fileparcel x list")` so a not-found error says where to look; a group that does
    something when run bare sets the `fp:bare` annotation.
 5. **Flags.** Use the helpers of flags.go: `addOutputFlag` (`-o/--output`), `addForceFlag` (`-f/--force`, only

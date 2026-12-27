@@ -164,8 +164,8 @@ Download the release zip `fileparcel-vN.zip` from the
 as your normal user (no `sudo` needed):
 
 ```sh
-unzip fileparcel-v4.zip
-cd fileparcel-v4
+unzip fileparcel-v5.zip
+cd fileparcel-v5
 ./install.sh
 ```
 
@@ -1457,6 +1457,7 @@ Advanced): `funnel.backend` (`auto`, `unix` or `tcp`) and `funnel.backend_port`.
 | `tailscale.funnel_port` | The tailnet policy does not allow this port for the machine: pick another (443, 8443, 10000) or widen `funnel-ports`. |
 | `tailscale.cli_port` | FileParcel talks to Tailscale through its command line here (no LocalAPI socket, e.g. the macOS app), which can only enable Funnel when 443 is allowed. |
 | `tailscale.shields_up` | `sudo tailscale set --shields-up=false` (Funnel cannot work with shields up; Serve's tailnet devices cannot connect). |
+| `tailscale.dns` (a doctor row, `network.exposure.tailscale.dns`) | This machine does not ask Tailscale for names, so the `ts.net` address does not open on it: [how to fix it](INSTALL.md#the-tailscale-address-opens-on-some-devices-but-not-on-this-one). Other devices are not affected. |
 | `tailscale.operator` | `sudo tailscale set --operator=<the user FileParcel runs as>`. |
 | `tailscale.config_locked` | tailscaled runs from a configuration file (`--config`): add the entry there, or run tailscaled without it. |
 | `tailscale.key_expiry` | The machine's Tailscale key expires soon: disable key expiry for it in the admin console. |
@@ -2438,6 +2439,7 @@ connecting and starting the server are answered in the installation guide, under
 - [Other devices cannot connect (timeout, "connection refused" or "reset")](INSTALL.md#other-devices-cannot-connect-timeout-connection-refused-or-reset)
 - [`fileparcel: command not found`](INSTALL.md#fileparcel-command-not-found)
 - [`fileparcel.local` does not resolve](INSTALL.md#fileparcellocal-does-not-resolve)
+- [The Tailscale address opens on some devices but not on this one](INSTALL.md#the-tailscale-address-opens-on-some-devices-but-not-on-this-one)
 - ["address already in use" / the installer says a port is in use](INSTALL.md#the-installer-says-a-port-is-in-use)
 - [The service does not start](INSTALL.md#the-service-does-not-start)
 - [It stops when I log out, or does not start at boot](INSTALL.md#it-stops-when-i-log-out-or-does-not-start-at-boot-linux-user-service)

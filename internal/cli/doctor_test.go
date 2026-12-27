@@ -69,8 +69,8 @@ func TestDoctorBareHome(t *testing.T) {
 
 	// Human output: one line per check, hints, summary.
 	r := lcRun(t, "", "doctor", "--home", h.Dir())
-	if r.code != ExitFailure || !strings.Contains(r.out, "[FAIL] Master key file: keys/master.key is missing") ||
-		!strings.Contains(r.out, "       → Restore the home") || !strings.Contains(r.out, "3 failed,") {
+	if r.code != ExitFailure || !strings.Contains(r.out, "✗ Master key file     keys/master.key is missing") ||
+		!strings.Contains(r.out, "\n    → Restore the home") || !strings.Contains(r.out, "3 failed,") {
 		t.Fatalf("human output (exit %d):\n%s", r.code, r.out)
 	}
 }
@@ -235,7 +235,7 @@ func TestRenderDoctor(t *testing.T) {
 	if err := lcRenderDoctor(&b, rep); err != nil {
 		t.Fatal(err)
 	}
-	want := "[ok  ] A: fine (fixed)\n[warn] B: hmm[2J\n       → do this\n[FAIL] C: bad\n[weird] D: ?\n\n1 failed, 1 warnings, 1 fixed.\n"
+	want := "✓ A  fine (fixed)\n? D  ?\n\nNeeds attention\n! B  hmm[2J\n    → do this\n✗ C  bad\n\n1 failed, 1 warning, 1 ok, 1 fixed.\n"
 	if b.String() != want {
 		t.Fatalf("got:\n%q\nwant:\n%q", b.String(), want)
 	}

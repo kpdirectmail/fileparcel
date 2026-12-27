@@ -64,8 +64,8 @@
 // the annotation annSecretPrompt ("fp:secret-prompt").
 //
 // Rules: top-level groups and help sections are assigned in help.go
-// (topLevelGroup, subGroups), never in constructors; a renamed command or
-// flag goes through legacy.go; no command sets PersistentPreRun(E) (the
+// (rootSections, subGroups, commandOrder), never in constructors; a renamed
+// command or flag goes through legacy.go; no command sets PersistentPreRun(E) (the
 // root's checkInvocation must run for every command); error hints come from
 // explainErrorFor, applied once to the whole tree.
 //
@@ -218,9 +218,9 @@ func NewRootCmd() *cobra.Command {
 		Short: "FileParcel: self-hosted, encrypted file sharing",
 		Long:  rootLong,
 		// The root runs only to reject a word that is not a command (with
-		// suggestions); alone it prints the help.
+		// suggestions); alone it prints the front page.
 		Args:          rootArgs,
-		RunE:          func(cmd *cobra.Command, args []string) error { return cmd.Help() },
+		RunE:          func(cmd *cobra.Command, args []string) error { return renderFrontPage(cmd.OutOrStdout(), cmd) },
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		// No command may set a PersistentPreRun(E) of its own: cobra would
@@ -231,23 +231,22 @@ func NewRootCmd() *cobra.Command {
 	root.AddGroup(newRootGroups()...)
 	root.SetFlagErrorFunc(flagError)
 	pf := root.PersistentFlags()
-	pf.StringVar(&G.Home, "home", "", "FileParcel home directory (default: $FILEPARCEL_HOME or the binary's install dir)")
+	// In the order of use, not of the alphabet. The texts are short; the
+	// whole story is in "fileparcel help flags".
+	pf.SortFlags, root.Flags().SortFlags = false, false
 	pf.BoolVar(&G.JSON, "json", false, "print JSON instead of tables")
-	pf.BoolVarP(&G.Yes, "yes", "y", false, "assume yes / accept defaults; do not prompt")
-	pf.BoolVar(&G.NoColor, "no-color", false, "disable colours")
-	pf.BoolVar(&G.Offline, "offline", false,
-		"operate in-process on the home (the server must not be running; status, doctor and healthcheck always inspect the home locally)")
-	pf.StringVar(&G.Server, "server", "", "remote server URL, https://host:port (with --token; plain http:// only for loopback)")
-	pf.StringVar(&G.Token, "token", "", "API token for --server (visible to other local users in the process list: "+
-		"prefer $"+TokenEnv+", the default, or --token-file)")
-	pf.StringVar(&G.TokenFile, "token-file", "", "API token for --server, first line of this file")
-	pf.StringVar(&G.CAFile, "ca-file", "", "CA certificate (PEM) to trust for --server")
-	pf.StringVar(&G.Fingerprint, "fingerprint", "", "pin the server certificate chain by SHA-256 fingerprint (for --server)")
-	pf.StringVar(&G.As, "as", "", "act as USER (socket/offline only; file, share, request and token commands default to the first owner)")
-	pf.BoolVar(&G.PassphraseStdin, "passphrase-stdin", false,
-		"master-key passphrase, first line of stdin (for commands that need the key on a sealed home with the server stopped)")
-	pf.StringVar(&G.PassphraseFile, "passphrase-file", "",
-		"master-key passphrase, first line of this file (for commands that need the key on a sealed home with the server stopped)")
+	pf.BoolVarP(&G.Yes, "yes", "y", false, "answer yes to every question; never prompt")
+	pf.StringVar(&G.As, "as", "", "act as `USER` (on the server machine only)")
+	pf.StringVar(&G.Home, "home", "", "the installation `DIR` (default: $FILEPARCEL_HOME, or where the program is installed)")
+	pf.BoolVar(&G.Offline, "offline", false, "work on the data directly; the server must be stopped")
+	pf.BoolVar(&G.NoColor, "no-color", false, "no colours")
+	pf.StringVar(&G.Server, "server", "", "talk to the server at this `URL` (https://host:port; needs a token)")
+	pf.StringVar(&G.Token, "token", "", "API `TOKEN` for --server (others on this computer can see it: prefer $"+TokenEnv+")")
+	pf.StringVar(&G.TokenFile, "token-file", "", "API token for --server, from the first line of `FILE`")
+	pf.StringVar(&G.CAFile, "ca-file", "", "trust the CA certificate in `FILE` (PEM) for --server")
+	pf.StringVar(&G.Fingerprint, "fingerprint", "", "pin the certificate of --server by its `SHA256` fingerprint")
+	pf.StringVar(&G.PassphraseFile, "passphrase-file", "", "master-key passphrase, from the first line of `FILE` (sealed and stopped server)")
+	pf.BoolVar(&G.PassphraseStdin, "passphrase-stdin", false, "master-key passphrase, from the first line of standard input")
 
 	for _, fn := range registry {
 		root.AddCommand(fn())

@@ -186,6 +186,7 @@ func (c *tailscaleClient) build(st *tslocal.Status, prefs *tslocal.Prefs) *core.
 	if prefs != nil {
 		info.ControlURL = prefs.ControlURL
 		info.ShieldsUp = prefs.ShieldsUp
+		info.AcceptDNS = prefs.CorpDNS
 		if tslocal.SelfHosted(prefs.ControlURL) {
 			info.Kind = core.IfHeadscale
 		}

@@ -60,6 +60,10 @@ type Service struct {
 	// nil: none); expo caches the scan.
 	cloudflared func(ctx context.Context, port int, local func(host string) bool) *core.Exposure
 	expo        exposureCache
+	// lookup resolves a name with this machine's DNS (tailscaleDNS; nil:
+	// not checked); tsDNS caches the finding.
+	lookup func(ctx context.Context, name string) ([]netip.Addr, error)
+	tsDNS  tsDNSCache
 
 	matcher atomic.Pointer[matcher]
 	snap    atomic.Pointer[snapshot]
@@ -131,6 +135,7 @@ func newService(env *core.Env) *Service {
 		poll:        PollInterval,
 		probe:       newHostProbe(),
 		cloudflared: systemCloudflared,
+		lookup:      systemLookup(),
 		stopCh:      make(chan struct{}),
 	}
 	if env != nil {

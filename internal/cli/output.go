@@ -140,6 +140,17 @@ func NewKV() *KV { return &KV{} }
 // Add appends one pair; the value is formatted with Cell.
 func (k *KV) Add(key string, value any) { k.rows = append(k.rows, [2]string{key, Cell(value)}) }
 
+// kvGap is the key of the blank row Gap adds.
+const kvGap = "\x00"
+
+// Gap starts a new block: a blank line before the next pair (none at the
+// start, at the end or after another gap).
+func (k *KV) Gap() {
+	if n := len(k.rows); n > 0 && k.rows[n-1][0] != kvGap {
+		k.rows = append(k.rows, [2]string{kvGap, ""})
+	}
+}
+
 // Render writes the pairs, keys padded to the longest key. A pair with an
 // empty key is a continuation row: it prints only the value, aligned under the
 // value column (no stray colon).
@@ -148,7 +159,15 @@ func (k *KV) Render(w io.Writer) error {
 	for _, r := range k.rows {
 		width = max(width, utf8.RuneCountInString(r[0]))
 	}
-	for _, r := range k.rows {
+	for i, r := range k.rows {
+		if r[0] == kvGap {
+			if i < len(k.rows)-1 {
+				if _, err := fmt.Fprintln(w); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		v := r[1]
 		if v == "" {
 			v = "-"
@@ -158,7 +177,7 @@ func (k *KV) Render(w io.Writer) error {
 			lead = " "
 		}
 		pad := strings.Repeat(" ", width-utf8.RuneCountInString(r[0]))
-		if _, err := fmt.Fprintf(w, "%s%s %s\n", lead, pad, sanitizeCell(v)); err != nil {
+		if _, err := fmt.Fprintf(w, "%s%s %s\n", Bold(lead), pad, sanitizeCell(v)); err != nil {
 			return err
 		}
 	}

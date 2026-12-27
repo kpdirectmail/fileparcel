@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -14,10 +15,12 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -473,7 +476,7 @@ func (d *lcDoctor) checkService(ctx context.Context) {
 }
 
 func (d *lcDoctor) checkLinger(ctx context.Context) {
-	c := lcCheck{ID: "linger", Name: "Linger (start at boot, keep running after logout)"}
+	c := lcCheck{ID: "linger", Name: "Start at boot (linger)"}
 	if svc.LingerEnabled(d.host) {
 		c.Status, c.Message = lcOK, "enabled for "+d.host.User
 		d.add(c)
@@ -767,30 +770,81 @@ func (d *lcDoctor) serverChecks(ctx context.Context, c *Client) {
 	}
 }
 
+// lcRenderDoctor prints what is fine first, one line each, and what needs
+// attention last, with its hints, right above the summary: that is what a
+// terminal still shows after a long list.
 func lcRenderDoctor(w io.Writer, rep *lcDoctorReport) error {
-	marks := map[string]string{lcOK: Green("ok  "), lcWarn: Yellow("warn"), lcFail: Red("FAIL"), lcInfo: Dim("info")}
+	const maxName = 32
+	name := 0
 	for _, c := range rep.Checks {
-		mark := marks[c.Status]
-		if mark == "" {
-			mark = c.Status
-		}
-		fixed := ""
-		if c.Fixed {
-			fixed = " " + Green("(fixed)")
-		}
-		if _, err := fmt.Fprintf(w, "[%s] %s: %s%s\n", mark, c.Name, sanitizeCell(c.Message), fixed); err != nil {
-			return err
-		}
-		if c.Hint != "" {
-			if _, err := fmt.Fprintf(w, "       → %s\n", sanitizeCell(c.Hint)); err != nil {
-				return err
-			}
+		if n := utf8.RuneCountInString(c.Name); n <= maxName {
+			name = max(name, n)
 		}
 	}
-	summary := fmt.Sprintf("\n%d failed, %d warnings", rep.Failures, rep.Warnings)
+	marks := map[string]string{lcOK: Green("✓"), lcInfo: Cyan("i"), lcWarn: Yellow("!"), lcFail: Red("✗")}
+	width := textWidth()
+	var b strings.Builder
+	row := func(c lcCheck) {
+		mark := marks[c.Status]
+		if mark == "" {
+			mark = "?"
+		}
+		pad := strings.Repeat(" ", max(0, name-utf8.RuneCountInString(c.Name)))
+		indent, avail := "", 0
+		if width > 0 {
+			indent, avail = strings.Repeat(" ", name+4), width-name-4
+		}
+		msg := strings.Join(wrapText(sanitizeCell(c.Message), avail), "\n"+indent)
+		if c.Fixed {
+			msg += " " + Green("(fixed)")
+		}
+		fmt.Fprintf(&b, "%s %s%s  %s\n", mark, c.Name, pad, msg)
+		if c.Hint != "" {
+			lines := wrapText(sanitizeCell(c.Hint), max(0, width-6))
+			fmt.Fprintf(&b, "    %s %s\n", Cyan("→"), strings.Join(lines, "\n      "))
+		}
+	}
+	var attention []lcCheck
+	fine := 0
+	for _, c := range rep.Checks {
+		if c.Status == lcWarn || c.Status == lcFail {
+			attention = append(attention, c)
+			continue
+		}
+		if c.Status == lcOK {
+			fine++
+		}
+		row(c)
+	}
+	if len(attention) > 0 {
+		fmt.Fprintf(&b, "\n%s\n", Bold("Needs attention"))
+		slices.SortStableFunc(attention, func(x, y lcCheck) int { // failures last, next to the summary
+			return cmp.Compare(btoi(x.Status == lcFail), btoi(y.Status == lcFail))
+		})
+		for _, c := range attention {
+			row(c)
+		}
+	}
+	summary := fmt.Sprintf("%d failed, %s, %d ok", rep.Failures, Plural(int64(rep.Warnings), "warning"), fine)
 	if rep.Fixed > 0 {
 		summary += fmt.Sprintf(", %d fixed", rep.Fixed)
 	}
-	_, err := fmt.Fprintln(w, summary+".")
+	switch {
+	case rep.Failures > 0:
+		summary = Red(summary)
+	case rep.Warnings > 0:
+		summary = Yellow(summary)
+	default:
+		summary = Green("Everything is in order") + ": " + summary
+	}
+	fmt.Fprintf(&b, "\n%s.\n", summary)
+	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

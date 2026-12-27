@@ -201,6 +201,7 @@ type Prefs struct {
 	OperatorUser string `json:"OperatorUser"`
 	ShieldsUp    bool   `json:"ShieldsUp"`
 	WantRunning  bool   `json:"WantRunning"`
+	CorpDNS      *bool  `json:"CorpDNS"` // --accept-dns (nil: not in the answer)
 }
 
 // officialControlHosts are the Tailscale-operated control servers.

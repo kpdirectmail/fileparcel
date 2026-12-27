@@ -107,8 +107,8 @@ FileParcel is a single program with no other dependencies: no database server, n
 
 Releases are published on the project's GitHub page, under
 [Releases](https://github.com/kpdirectmail/fileparcel/releases/latest). Each release is one zip file,
-`fileparcel-vN.zip` (for example `fileparcel-v4.zip`), with a checksum file `fileparcel-vN.zip.sha256` next
-to it. Download both into the same folder. The examples below use `fileparcel-v4.zip`; use the version you
+`fileparcel-vN.zip` (for example `fileparcel-v5.zip`), with a checksum file `fileparcel-vN.zip.sha256` next
+to it. Download both into the same folder. The examples below use `fileparcel-v5.zip`; use the version you
 downloaded.
 
 ### Check the download
@@ -116,22 +116,22 @@ downloaded.
 Check that the zip arrived complete and unchanged. On Linux:
 
 ```sh
-sha256sum -c fileparcel-v4.zip.sha256
+sha256sum -c fileparcel-v5.zip.sha256
 ```
 
 On macOS:
 
 ```sh
-shasum -a 256 -c fileparcel-v4.zip.sha256
+shasum -a 256 -c fileparcel-v5.zip.sha256
 ```
 
-Both print `fileparcel-v4.zip: OK` when the file is fine. If they print `FAILED`, download it again.
+Both print `fileparcel-v5.zip: OK` when the file is fine. If they print `FAILED`, download it again.
 
 After unpacking you can also check every file inside against the release's `SHA256SUMS` (on macOS use
 `shasum -a 256 -c SHA256SUMS`):
 
 ```sh
-cd fileparcel-v4 && sha256sum -c SHA256SUMS
+cd fileparcel-v5 && sha256sum -c SHA256SUMS
 ```
 
 You do not have to: `install.sh` checks the program it installs against `SHA256SUMS` by itself and stops
@@ -140,7 +140,7 @@ if it does not match.
 ### What is in the zip
 
 ```
-fileparcel-v4/
+fileparcel-v5/
 ├── install.sh  uninstall.sh      the installer and the uninstaller
 ├── README.md  LICENSE  NOTICE  VERSION
 ├── SHA256SUMS                    checksums of everything except src/
@@ -182,8 +182,8 @@ A Go installed this way is used even when an older one is on your `PATH`. In a r
 Unpack the zip, go into it and run the installer as your normal user (no `sudo` needed):
 
 ```sh
-unzip fileparcel-v4.zip
-cd fileparcel-v4
+unzip fileparcel-v5.zip
+cd fileparcel-v5
 ./install.sh
 ```
 
@@ -1287,7 +1287,7 @@ An upgrade is one command, but a few minutes of preparation make it safe to go b
    fileparcel backup create --wait
    ```
 
-4. **See the plan** with `fileparcel upgrade --dry-run fileparcel-v4.zip` (or let `./install.sh` show it)
+4. **See the plan** with `fileparcel upgrade --dry-run fileparcel-v5.zip` (or let `./install.sh` show it)
    and fix anything it says blocks the upgrade.
 5. **Run `fileparcel doctor`** before and after the upgrade: it lists what needs attention.
 
@@ -1300,8 +1300,8 @@ with the pre-upgrade backup.
 Download and [check](#check-the-download) the new release, unpack it, and run its installer:
 
 ```sh
-unzip fileparcel-v4.zip
-cd fileparcel-v4
+unzip fileparcel-v5.zip
+cd fileparcel-v5
 ./install.sh
 ```
 
@@ -1319,7 +1319,7 @@ For a system installation, run it with `sudo`.
 ### Upgrade with the fileparcel command
 
 ```sh
-fileparcel upgrade ~/Downloads/fileparcel-v4.zip
+fileparcel upgrade ~/Downloads/fileparcel-v5.zip
 ```
 
 Add `--dry-run` to see the plan first. It asks before it starts; without a terminal (from a script or a
@@ -1442,7 +1442,7 @@ With a **git checkout**: pull the new version, then run `docker compose build --
    and `--service none`, `--no-boot`, `--symlink PATH` or `--no-symlink` if you used them:
 
    ```sh
-   cd fileparcel-v4
+   cd fileparcel-v5
    ./install.sh --dir /mnt/ssd/fileparcel
    ```
 
@@ -1787,6 +1787,49 @@ For a system installation the command is `/usr/local/bin/fileparcel`; see also
 Check `fileparcel network mdns status`. On Linux devices install `nss-mdns` (`libnss-mdns`); on Android
 use the IP address or the QR code; over Tailscale or WireGuard use the MagicDNS name or the tunnel address
 (mDNS does not cross those). If another device uses the name already, FileParcel uses `fileparcel-2.local`.
+
+### The Tailscale address opens on some devices but not on this one
+
+`https://<machine>.<tailnet>.ts.net:8443/` works on your phone, but another device says "connection closed",
+"SSL protocol error" or "site not found", although Tailscale is connected there. That device does not ask
+Tailscale for names. With Tailscale Funnel on, the name also exists on the internet, where it leads to
+Tailscale's public servers; those only answer on the port Funnel uses (443), not on 8443.
+
+**Check it** on the device that has the problem:
+
+```sh
+getent hosts <machine>.<tailnet>.ts.net      # Linux; on a Mac: dscacheutil -q host -a name <name>
+```
+
+An address that starts with `100.` or `fd7a:` is right. Anything else, or nothing, is this problem. On the
+server itself `fileparcel doctor` checks it (*Tailscale name on this machine*).
+
+**Until it is fixed**, use the server's Tailscale address (`https://100.x.y.z:8443/`; `fileparcel status` lists
+it), or the address without a port if you use Tailscale Serve or the whole app over Funnel.
+
+**Phones, Macs and Windows:** turn on *Use Tailscale DNS* in the Tailscale app. If it is on already, check
+that the browser does not use a DNS provider of its own (*Secure DNS* or *DNS over HTTPS* in its settings).
+
+**Linux:** first make sure that Tailscale's DNS is on (`sudo tailscale set --accept-dns=true`). Then look at
+`/etc/resolv.conf`. If it says *Generated by NetworkManager*, NetworkManager replaced the file after Tailscale
+had set it up, which can happen at every start:
+
+- For now: `sudo systemctl restart tailscaled`. It lasts until the file is replaced again.
+- For good: let `systemd-resolved` manage the names, so that both programs stop writing the file. On Debian
+  and Ubuntu, run these in this order:
+
+  ```sh
+  sudo apt install systemd-resolved
+  sudo systemctl restart systemd-resolved      # needed once: names do not work until then
+  sudo systemctl reload NetworkManager
+  sudo systemctl restart tailscaled
+  ```
+
+  Then run the check above again. If other names stop working too, repeat the last three commands. To go
+  back: `sudo apt remove systemd-resolved`, then `sudo systemctl restart NetworkManager tailscaled`.
+
+On a server that is the DNS server of your network (Pi-hole, AdGuard Home), Tailscale's DNS is often off on
+purpose. That only matters for a browser on that machine; other devices are not affected.
 
 ### The service does not start
 

@@ -3,6 +3,34 @@
 What changed in each version, newest first. To upgrade, see
 [Upgrade to a new version](docs/INSTALL.md#upgrade-to-a-new-version).
 
+## v5 (2026-12-27)
+
+A small release: it finds and explains a common problem with Tailscale names, and the `fileparcel` command is easier to
+read. Nothing in your files, accounts or settings changes, and the database stays as it is.
+
+### New: help with Tailscale names
+
+- **"The Tailscale address works on my phone but not on this computer."** On Linux another program (often NetworkManager)
+  can replace the file with the DNS settings. The computer then no longer asks Tailscale for names, and
+  `https://<machine>.<tailnet>.ts.net:8443/` fails with an unexplained TLS error. `fileparcel doctor`, `fileparcel network`
+  and Admin → Network & VPN now notice this on the server, say what the cause is and which commands fix it.
+- A command with `--server https://….ts.net:8443` that fails for this reason on another computer says so.
+- The installation guide has a new section with the fix for each kind of device:
+  [The Tailscale address opens on some devices but not on this one](docs/INSTALL.md#the-tailscale-address-opens-on-some-devices-but-not-on-this-one).
+
+### Better: the fileparcel command
+
+- **`fileparcel` alone fits on one screen**: the everyday commands with an explanation, the names of the others and a few
+  examples. `fileparcel --help` explains all of them.
+- Commands are listed in the order of importance instead of the alphabet, in every help page. Global flags have shorter
+  explanations and say what they expect (`--as USER` instead of `--as string`).
+- On a terminal, headings and command names stand out and long texts wrap at the width of the window.
+- **`fileparcel doctor`** lists what is fine first and what needs attention last, right above the summary.
+- **`fileparcel status`** is divided into blocks and says what each address is.
+
+Scripts: `--json`, exit codes and command names are the same. Only the text for people changed; a script that searches the
+output of `doctor` for `[FAIL]` or `[warn]` should use `fileparcel doctor --json` instead.
+
 ## v4 (2026-12-27)
 
 A release of fixes. The whole program was checked again: file access, uploads, the network, backups, the command line, the

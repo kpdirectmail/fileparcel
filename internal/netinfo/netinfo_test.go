@@ -71,6 +71,7 @@ func newTestService(t *testing.T, env *core.Env, src *fakeSource, tsSock string)
 	// routes, binaries or processes.
 	s.probe = &hostProbe{}
 	s.cloudflared = nil
+	s.lookup = nil
 	s.sysHost.lookup = func(context.Context) string { return "FileShare.local." }
 	s.hostname = func() (string, error) { return "Null", nil }
 	t.Cleanup(func() { _ = s.Close() })

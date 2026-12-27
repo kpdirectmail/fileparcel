@@ -354,7 +354,7 @@ overwritten before deletion on purge.
 - [ ] Enable `network.strict_host` if you only use known names.
 - [ ] Consider `mtls.mode = required` for small, fixed sets of devices.
 - [ ] Give custom roles only the server permissions they need, read the warnings the role editor shows, and
-      make sure staff accounts use a second factor (`fileparcel doctor`, *Two-factor authentication for staff
+      make sure staff accounts use a second factor (`fileparcel doctor`, *Two-factor for staff
       accounts*).
 - [ ] With Tailscale Funnel, publish share links only (`shares` mode) unless the whole app must be public;
       keep *Require two-factor sign-in over Funnel* on and *Allow administration over Funnel* off.

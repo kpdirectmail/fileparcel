@@ -92,6 +92,7 @@ const EXPOSURE_TITLES = /** @type {Record<string, string>} */ ({
   'proxy.local_unconfigured': 'An unconfigured proxy forwards to FileParcel',
   'tailscale.userspace': 'Tailscale runs without a TUN device',
   'tailscale.shields_up': 'Tailscale shields-up is on',
+  'tailscale.dns': 'The Tailscale name does not work on this machine',
   cloudflared: 'A Cloudflare Tunnel forwards to FileParcel',
 });
 

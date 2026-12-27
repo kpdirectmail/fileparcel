@@ -65,8 +65,8 @@ func TestRootHelpGroups(t *testing.T) {
 		t.Fatalf("--help: %+v", res)
 	}
 	out := res.stdout
-	titles := []string{"Getting started:", "Files & sharing:", "People & access:", "Server & network:", "Security:",
-		"Backups & maintenance:", "Install & service:"}
+	titles := []string{"Getting started:", "Files & sharing:", "People & access:", "Server & network:",
+		"Backups & maintenance:", "Security:", "Install & service:"}
 	last := -1
 	for _, title := range titles {
 		i := strings.Index(out, "\n"+title+"\n")
@@ -93,7 +93,7 @@ func TestRootHelpGroups(t *testing.T) {
 			continue
 		}
 		if !groups[c.GroupID] {
-			t.Errorf("visible top-level command %q has no group (add it to topLevelGroup)", c.Name())
+			t.Errorf("visible top-level command %q has no group (add it to rootSections)", c.Name())
 		}
 	}
 	// Every "Common tasks" line runs a command that exists.

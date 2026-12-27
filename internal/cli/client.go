@@ -478,7 +478,7 @@ func (c *Client) Do(ctx context.Context, method, path string, body any, out any)
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return err
+		return c.dialError(ctx, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
@@ -513,7 +513,7 @@ func (c *Client) Stream(ctx context.Context, method, path string, body io.Reader
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, c.dialError(ctx, err)
 	}
 	if resp.StatusCode >= 400 {
 		defer resp.Body.Close()

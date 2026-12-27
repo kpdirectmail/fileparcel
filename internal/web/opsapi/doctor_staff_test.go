@@ -51,7 +51,7 @@ func TestDoctorAdmin2FAStaffRoles(t *testing.T) {
 	}
 	te.auth.mfa["usr_o"] = &core.MFAStatus{TOTPEnabled: true}
 	c := te.doctor("").find("admin_2fa")
-	if c.Name != "Two-factor authentication for staff accounts" || c.Status != CheckWarn ||
+	if c.Name != "Two-factor for staff accounts" || c.Status != CheckWarn ||
 		c.Message != "Without two-factor authentication: aud, hank" {
 		t.Fatalf("staff roles: %+v", c)
 	}

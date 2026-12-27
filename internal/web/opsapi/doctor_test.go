@@ -708,7 +708,7 @@ func TestDoctorAdmin2FAUnreadable(t *testing.T) {
 	te.auth.errs["usr_a"] = core.NotFoundf("user not found")
 	te.auth.mfa["usr_b"] = &core.MFAStatus{TOTPEnabled: true}
 	c = te.doctor("").find("admin_2fa")
-	if c.Status != CheckOK || c.Message != "All 1 staff accounts use two-factor authentication" {
+	if c.Status != CheckOK || c.Message != "The only staff account uses two-factor authentication" {
 		t.Errorf("deleted admin: %+v", c)
 	}
 }

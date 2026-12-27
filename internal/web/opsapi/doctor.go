@@ -592,7 +592,7 @@ func checkAccess(d *app.Deps) DoctorCheck {
 // server permission (DESIGN §6a; auth.require_2fa=admins covers the same
 // accounts).
 func checkAdmin2FA(ctx context.Context, d *app.Deps) DoctorCheck {
-	c := DoctorCheck{ID: "admin_2fa", Name: "Two-factor authentication for staff accounts", Link: "/admin/users"}
+	c := DoctorCheck{ID: "admin_2fa", Name: "Two-factor for staff accounts", Link: "/admin/users"}
 	if d.Users == nil || d.Auth == nil {
 		c.Status, c.Message = CheckInfo, "Unknown"
 		return c
@@ -656,6 +656,8 @@ func checkAdmin2FA(ctx context.Context, d *app.Deps) DoctorCheck {
 	case unknown > 0:
 		c.Status = CheckInfo
 		c.Message = fmt.Sprintf("The two-factor status of %d of %d staff accounts could not be read", unknown, total)
+	case total == 1:
+		c.Status, c.Message = CheckOK, "The only staff account uses two-factor authentication"
 	default:
 		c.Status, c.Message = CheckOK, fmt.Sprintf("All %d staff accounts use two-factor authentication", total)
 	}

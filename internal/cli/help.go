@@ -55,33 +55,34 @@ const (
 	annList = "fp:list"
 )
 
-// newRootGroups returns the groups of "fileparcel --help", in order.
-func newRootGroups() []*cobra.Group {
-	return []*cobra.Group{
-		{ID: "start", Title: "Getting started:"},
-		{ID: "files", Title: "Files & sharing:"},
-		{ID: "people", Title: "People & access:"},
-		{ID: "server", Title: "Server & network:"},
-		{ID: "security", Title: "Security:"},
-		{ID: "upkeep", Title: "Backups & maintenance:"},
-		{ID: "install", Title: "Install & service:"},
-	}
+// rootSections are the groups of "fileparcel --help" and their commands, both
+// in the order of importance: what people need every day comes first. Every
+// visible top-level command belongs to one; a command missing here would be
+// listed under "More commands:" (TestRootHelpGroups fails). Names of commands
+// that do not exist yet are harmless.
+var rootSections = []helpSection{
+	{"start", "Getting started:", []string{"status", "open", "doctor", "help"}},
+	{"files", "Files & sharing:", []string{"files", "share", "request"}},
+	{"people", "People & access:", []string{"user", "invite", "group", "access", "role", "token", "whoami"}},
+	{"server", "Server & network:", []string{"network", "config", "logs"}},
+	{"upkeep", "Backups & maintenance:", []string{"backup", "maintenance", "jobs", "gc", "db"}},
+	{"security", "Security:", []string{"keys", "cert", "ca", "client-cert", "audit"}},
+	{"install", "Install & service:", []string{"service", "upgrade", "install", "uninstall", "init", "serve", "version",
+		"completion", "healthcheck"}},
 }
 
-// topLevelGroup assigns every visible top-level command to a root group.
-// A visible command missing here would be listed under "More commands:"
-// (TestRootHelpGroups fails). Names of commands that do not exist yet are
-// harmless.
-var topLevelGroup = map[string]string{
-	"doctor": "start", "help": "start", "open": "start", "status": "start",
-	"files": "files", "request": "files", "share": "files",
-	"access": "people", "group": "people", "invite": "people", "role": "people", "token": "people", "user": "people",
-	"whoami": "people",
-	"config": "server", "logs": "server", "network": "server",
-	"audit": "security", "ca": "security", "cert": "security", "client-cert": "security", "keys": "security",
-	"backup": "upkeep", "db": "upkeep", "gc": "upkeep", "jobs": "upkeep", "maintenance": "upkeep",
-	"completion": "install", "healthcheck": "install", "init": "install", "install": "install", "serve": "install",
-	"service": "install", "uninstall": "install", "upgrade": "install", "version": "install",
+// frontPage are the commands "fileparcel" alone explains; it only names the
+// others.
+var frontPage = []string{"status", "open", "doctor", "files", "share", "request", "user", "invite", "group", "access",
+	"network", "config", "logs", "backup", "service", "upgrade"}
+
+// newRootGroups returns the groups of "fileparcel --help", in order.
+func newRootGroups() []*cobra.Group {
+	var out []*cobra.Group
+	for _, s := range rootSections {
+		out = append(out, &cobra.Group{ID: s.ID, Title: s.Title})
+	}
+	return out
 }
 
 // helpSection is one section of a big group's help.
@@ -95,15 +96,15 @@ type helpSection struct {
 // out.
 var subGroups = map[string][]helpSection{
 	"files": {
-		{"browse", "Browse:", []string{"ls", "tree", "info", "search", "versions"}},
 		{"transfer", "Upload and download:", []string{"put", "get"}},
+		{"browse", "Browse:", []string{"ls", "tree", "search", "info", "versions"}},
 		{"organize", "Organize:", []string{"mkdir", "mv", "cp", "rm", "trash", "restore"}},
 		{"protect", "Protect:", []string{"lock"}},
 	},
 	"user": {
 		{"accounts", "Accounts:", []string{"create", "list", "show", "edit", "disable", "enable", "delete"}},
-		{"role", "Role and storage:", []string{"set-role", "set-quota"}},
 		{"signin", "Sign-in and security:", []string{"reset-password", "reset-2fa", "unlock", "sessions", "revoke-sessions"}},
+		{"role", "Role and storage:", []string{"set-role", "set-quota"}},
 	},
 	"network": {
 		{"addresses", "Addresses:", []string{"status", "urls", "interfaces"}},
@@ -114,67 +115,90 @@ var subGroups = map[string][]helpSection{
 	"backup": {
 		{"backups", "Backups:", []string{"create", "list", "show", "verify", "restore", "delete"}},
 		{"copies", "Copy archives:", []string{"export", "import"}},
-		{"automatic", "Automatic backups:", []string{"schedule", "prune", "config", "identity"}},
+		{"automatic", "Automatic backups:", []string{"schedule", "config", "identity", "prune"}},
 	},
+}
+
+// commandOrder is the order of the commands of the groups without sections
+// (help only; completion and the reference stay alphabetical). Commands that
+// are not named follow in alphabetical order.
+var commandOrder = map[string][]string{
+	"share":           {"create", "list", "show", "edit", "log", "disable", "enable", "delete"},
+	"request":         {"create", "list", "show", "log", "close", "reopen", "delete"},
+	"access":          {"list", "grant", "revoke", "check"},
+	"group":           {"create", "list", "show", "add-member", "remove-member", "members", "edit", "rename", "workspace", "delete"},
+	"invite":          {"create", "list", "revoke"},
+	"role":            {"list", "show", "create", "edit", "permissions", "members", "add-group", "remove-group", "delete"},
+	"token":           {"create", "list", "revoke"},
+	"config":          {"list", "get", "set", "unset", "edit", "test-email", "path"},
+	"keys":            {"status", "verify", "unlock", "lock", "seal", "unseal", "passphrase", "recovery-key", "rotate"},
+	"cert":            {"status", "sans", "tailscale", "acme", "upload", "clear-custom", "renew"},
+	"ca":              {"show", "trust-help", "export", "fingerprint", "regenerate"},
+	"client-cert":     {"issue", "list", "revoke"},
+	"audit":           {"list", "verify", "export"},
+	"maintenance":     {"status", "on", "off"},
+	"jobs":            {"list", "show", "run", "cancel"},
+	"db":              {"stats", "check", "vacuum", "migrate"},
+	"service":         {"status", "start", "stop", "restart", "enable-boot", "disable-boot", "install", "uninstall", "print"},
+	"network funnel":  {"status", "enable", "disable", "reapply"},
+	"network vpn":     {"list", "allow", "remove", "role"},
+	"network allow":   {"list", "add", "remove"},
+	"network deny":    {"list", "add", "remove"},
+	"backup schedule": {"show", "set", "enable", "disable"},
 }
 
 // rootLong is the Long of "fileparcel".
 const rootLong = `FileParcel is a self-hosted, encrypted file-sharing server. This one program
 is both the server and the tool to manage it.
 
-On the server machine, commands talk to the running server through its
-private admin socket, with full admin rights and no password. When the server
-is stopped they work directly on the data instead. From another computer, add
---server URL --token TOKEN (see "fileparcel help connect").
+Run the commands on the server machine: they need no password there and also
+work while the server is stopped. From another computer, add --server URL
+--token TOKEN (see "fileparcel help connect").
 
 Common tasks:
-  fileparcel status                          Is the server running? Where is it?
-  fileparcel open --qr                       Open the web app, or show QR codes for phones
-  fileparcel user create alice --generate-password
-                                             Create an account (the password is shown once)
-  fileparcel invite create --qr              Let someone create their own account
-  fileparcel files put ./photos "/My files"  Upload a folder
-  fileparcel share create "/My files/a.pdf"  Share a file with a link
-  fileparcel access grant /Team/Design --group Marketing
-                                             Let another group see a team folder
-  fileparcel backup create --wait            Back up everything now
-  fileparcel doctor --fix                    Find and fix problems`
+  fileparcel status                             Is the server running? Where is it?
+  fileparcel open --qr                          Open it on a phone: show QR codes
+  fileparcel doctor --fix                       Find and fix problems
+  fileparcel files put ./photos "/My files"     Upload a folder
+  fileparcel share create "/My files/a.pdf"     Share a file with a link
+  fileparcel invite create --qr                 Let someone create their own account
+  fileparcel user create alice                  Create an account yourself
+  fileparcel access grant /Team/Docs --user bo  Let someone open a team folder
+  fileparcel backup create --wait               Back up everything now`
 
 // usageTemplate replaces cobra's usage template: "fileparcel <command>
 // [flags]" at the root, a group's own use line only when running it bare
 // does something (annBare), group titles and sections, one line for the
 // global flags on subcommand pages (flags inherited from a non-root parent
-// are listed in full) and the help topics.
-const usageTemplate = `Usage:{{if not .HasParent}}
+// are listed in full) and the help topics. The fp… functions are in
+// help_render.go.
+const usageTemplate = `{{fpTitle "Usage:"}}{{if not .HasParent}}
   fileparcel <command> [flags]{{else}}{{if fpShowUseLine .}}
   {{.UseLine}}{{end}}{{if .HasAvailableSubCommands}}
   {{.CommandPath}} <command> [flags]{{end}}{{end}}{{if gt (len .Aliases) 0}}
 
-Aliases:
+{{fpTitle "Aliases:"}}
   {{.NameAndAliases}}{{end}}{{if .HasExample}}
 
-Examples:
-{{.Example}}{{end}}{{if .HasAvailableSubCommands}}{{$cmds := .Commands}}{{if eq (len .Groups) 0}}
+{{fpTitle "Examples:"}}
+{{.Example}}{{end}}{{if .HasAvailableSubCommands}}{{$cmd := .}}{{if eq (len .Groups) 0}}
 
-Commands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name "help"))}}
-  {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{else}}{{range $group := .Groups}}
+{{fpTitle "Commands:"}}{{fpCommands . ""}}{{else}}{{range $group := .Groups}}
 
-{{.Title}}{{range $cmds}}{{if (and (eq .GroupID $group.ID) (or .IsAvailableCommand (eq .Name "help")))}}
-  {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{end}}{{if not .AllChildCommandsHaveGroup}}
+{{fpTitle .Title}}{{fpCommands $cmd $group.ID}}{{end}}{{if not .AllChildCommandsHaveGroup}}
 
-More commands:{{range $cmds}}{{if (and (eq .GroupID "") (or .IsAvailableCommand (eq .Name "help")))}}
-  {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{end}}{{end}}{{end}}{{if .HasAvailableLocalFlags}}
+{{fpTitle "More commands:"}}{{fpCommands . ""}}{{end}}{{end}}{{end}}{{if .HasAvailableLocalFlags}}
 
-{{if .HasParent}}Flags:{{else}}Global flags (work with every command):{{end}}
-{{.LocalFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}{{if and .HasParent .HasAvailableInheritedFlags}}{{with fpParentFlags .}}
+{{if .HasParent}}{{fpTitle "Flags:"}}{{else}}{{fpTitle "Global flags (work with every command):"}}{{end}}
+{{fpFlags .LocalFlags}}{{end}}{{if and .HasParent .HasAvailableInheritedFlags}}{{with fpParentFlags .}}
 
-Flags from the parent command:
-{{. | trimTrailingWhitespaces}}{{end}}
+{{fpTitle "Flags from the parent command:"}}
+{{.}}{{end}}
 
-Global flags: {{fpGlobalFlagsLine}}{{end}}{{if .HasHelpSubCommands}}
+{{fpTitle "Global flags:"}} {{fpGlobalFlagsLine}}{{end}}{{if .HasHelpSubCommands}}
 
-Help topics:{{range .Commands}}{{if .IsAdditionalHelpTopicCommand}}
-  fileparcel help {{rpad .Name 12}} {{.Short}}{{end}}{{end}}{{end}}{{if .HasAvailableSubCommands}}
+{{fpTitle "Help topics:"}}{{range .Commands}}{{if .IsAdditionalHelpTopicCommand}}
+  fileparcel help {{fpName .Name 12}} {{.Short}}{{end}}{{end}}{{end}}{{if .HasAvailableSubCommands}}
 
 Run "{{.CommandPath}} <command> --help" for details and examples.{{end}}
 `
@@ -187,6 +211,10 @@ func init() {
 	cobra.AddTemplateFunc("fpShowUseLine", showUseLine)
 	cobra.AddTemplateFunc("fpParentFlags", parentFlagUsages)
 	cobra.AddTemplateFunc("fpGlobalFlagsLine", func() string { return globalFlagsLine })
+	cobra.AddTemplateFunc("fpTitle", Bold)
+	cobra.AddTemplateFunc("fpName", helpName)
+	cobra.AddTemplateFunc("fpCommands", commandRows)
+	cobra.AddTemplateFunc("fpFlags", flagRows)
 }
 
 // showUseLine reports whether c's help shows c's own use line: runnable
@@ -205,7 +233,7 @@ func parentFlagUsages(c *cobra.Command) string {
 			fs.AddFlag(f)
 		}
 	})
-	return fs.FlagUsages()
+	return flagRows(fs)
 }
 
 // ---------- help topics ----------
@@ -430,9 +458,11 @@ func stripFlagWords(args []string) []string {
 // (complete.go), the help command and topics, and the usage template.
 func finishTree(root *cobra.Command) {
 	applyLegacy(root)
-	for _, c := range root.Commands() {
-		if id, ok := topLevelGroup[c.Name()]; ok && !c.Hidden {
-			c.GroupID = id
+	for _, s := range rootSections {
+		for _, name := range s.Commands {
+			if c := childCommand(root, name); c != nil && !c.Hidden {
+				c.GroupID = s.ID
+			}
 		}
 	}
 	for path, sections := range subGroups {

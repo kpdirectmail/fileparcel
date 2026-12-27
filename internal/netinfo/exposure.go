@@ -58,17 +58,22 @@ type exposureCache struct {
 
 // Exposures implements the optional exposure listing of the network
 // service (GET /admin/network, doctor): Tailscale in userspace mode or
-// with shields up, and a Cloudflare Tunnel forwarding to FileParcel.
+// with shields up, a MagicDNS name that does not lead here on this machine
+// (tsdns.go), and a Cloudflare Tunnel forwarding to FileParcel.
 // Cached for a minute; each probe is bounded.
 func (s *Service) Exposures(ctx context.Context) []core.Exposure {
 	sn := s.current()
+	found := tailscaleExposures(sn.ts)
+	if e := s.tailscaleDNS(ctx, sn.ts); e != nil {
+		found = append(found, *e)
+	}
 	trusted := s.settingStrings("server.trusted_proxies")
 	key := fmt.Sprint(s.port, trusted)
 	s.expo.mu.Lock()
 	defer s.expo.mu.Unlock()
 	now := time.Now()
 	if s.expo.val != nil && s.expo.key == key && now.Sub(s.expo.at) < exposureTTL {
-		return append(tailscaleExposures(sn.ts), s.expo.val...)
+		return append(found, s.expo.val...)
 	}
 	ctx, cancel := context.WithTimeout(ctx, exposureTimeout)
 	defer cancel()
@@ -81,7 +86,7 @@ func (s *Service) Exposures(ctx context.Context) []core.Exposure {
 	if ctx.Err() == nil || cf != nil {
 		s.expo.val, s.expo.at, s.expo.key = append([]core.Exposure{}, cf...), now, key
 	}
-	return append(tailscaleExposures(sn.ts), cf...)
+	return append(found, cf...)
 }
 
 // tailscaleExposures reports tailscaled in userspace-networking mode
