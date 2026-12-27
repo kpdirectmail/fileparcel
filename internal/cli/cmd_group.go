@@ -22,13 +22,16 @@ func newGroupCmd() *cobra.Command {
 all its members can open; managers of the group can also share it and change
 who has access to it. Name groups by name or by id (grp_…).
 
+One group is built in: the public workspace, which every account is in. What
+each role may do there is set with "fileparcel group workspace".
+
 To let another group or single users into a team folder without making them
 members, see "fileparcel access".`,
 		`  fileparcel group create Design --description "Design team"
   fileparcel group add-member Design alice bob
   fileparcel group show Design`, "groups")
 	cmd.AddCommand(newGroupListCmd(), newGroupShowCmd(), newGroupCreateCmd(), newGroupEditCmd(), newGroupDeleteCmd(),
-		newGroupRenameCmd(), newGroupMembersCmd(), newGroupAddMemberCmd(), newGroupRemoveMemberCmd())
+		newGroupRenameCmd(), newGroupMembersCmd(), newGroupAddMemberCmd(), newGroupRemoveMemberCmd(), newGroupWorkspaceCmd())
 	setListHint(cmd, "fileparcel group list")
 	return cmd
 }
@@ -129,7 +132,8 @@ func renderGroup(w io.Writer, g *core.Group, members []core.GroupMember) error {
 
 // renderMembers prints the members of a group. SOURCE says why someone is
 // a member: "direct" (added to the group) and "role:<name>" for each custom
-// role that makes them one; ROLE is the effective one (manager wins).
+// role that makes them one, "everyone" in the public workspace; ROLE is the
+// effective one (manager wins).
 func renderMembers(w io.Writer, members []core.GroupMember) error {
 	t := NewTable("USERNAME", "NAME", "ROLE", "SOURCE", "ADDED")
 	for _, m := range members {
@@ -142,8 +146,11 @@ func renderMembers(w io.Writer, members []core.GroupMember) error {
 // source at all: every member is a direct one there.
 func memberSource(m *core.GroupMember) string {
 	var src []string
-	if m.Direct || len(m.ViaRoles) == 0 {
+	if m.Direct || len(m.ViaRoles) == 0 && !m.Everyone {
 		src = append(src, "direct")
+	}
+	if m.Everyone {
+		src = append(src, "everyone")
 	}
 	for _, r := range m.ViaRoles {
 		src = append(src, "role:"+r.Name)
@@ -295,9 +302,10 @@ func newGroupMembersCmd() *cobra.Command {
 		Short: "List the members of a group",
 		Long: `List the members of a group with their role in the group: member, or
 manager (may also share the team folder and change who has access to it).
-SOURCE says how they became members: "direct" when they were added, and
+SOURCE says how they became members: "direct" when they were added,
 "role:<name>" when a role makes its people members ("fileparcel role
-add-group").`,
+add-group"), and "everyone" in the public workspace, where the role "viewer"
+means they may only look ("fileparcel group workspace").`,
 		Example: `  fileparcel group members Design
   fileparcel group members Design --json`,
 		Args: cobra.ExactArgs(1),

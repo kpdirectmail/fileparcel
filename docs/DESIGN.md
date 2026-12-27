@@ -9,7 +9,7 @@
 | Topic | Decision |
 |---|---|
 | Name / command | FileParcel / `fileparcel` |
-| Language | Go (toolchain 1.27.1 at `~/sdk/go1.27.1`, `GOTOOLCHAIN=local`), `go.mod` says `go 1.26.0`, `CGO_ENABLED=0` everywhere |
+| Language | Go (toolchain 1.27.5 at `~/sdk/go1.27.5`, `GOTOOLCHAIN=local`), `go.mod` says `go 1.26.0`, `CGO_ENABLED=0` everywhere |
 | Module path | `fileparcel` (plain). Imports look like `fileparcel/internal/core`. |
 | License | Apache-2.0 |
 | Targets | linux/amd64, linux/arm64, linux/arm (GOARM=7), darwin/amd64, darwin/arm64; Docker; systemd (user+system), launchd (agent+daemon) |
@@ -42,7 +42,7 @@ point `FILEPARCEL_TAILSCALE_SOCKET` at a missing socket or a fake tailscaled). T
 | Admin transport | CLI speaks the **same REST API** over the Unix socket; **in-process router** when server is down; `--server URL --token` remote | "everything from CLI" by construction |
 | Install logic | Go (`fileparcel install/uninstall/service`); `install.sh`/`uninstall.sh` are thin POSIX sh wrappers | testable, same on Linux/macOS (bash 3.2) |
 | IDs | `<prefix>_<26-char lowercase Crockford base32 of UUIDv7>`; blob IDs = 32 lowercase hex (128-bit random) | readable, time-ordered, non-enumerable |
-| Admin & user files | Admins **cannot** browse others' files unless `auth.admin_can_access_files=true` | least privilege |
+| Admin & user files | Owners and admins see and open everyone's files and all group folders (`auth.admin_can_access_files`, on by default since v2; every access audited), **except** what is locked with a password (§7.9) | one administrator runs the server for a household or team; what must stay private from them is encrypted, not hidden |
 
 ---
 
@@ -158,7 +158,7 @@ fileparcel/
 ├── backups/*.fpbak                                                       0700
 ├── logs/fileparcel.log (+ .1..N)  logs/launchd.{out,err}.log            0750
 ├── tmp/uploads/  tmp/zip/  tmp/restore/  tmp/verify/                     0700
-├── run/{admin.sock, fileparcel.lock, fileparcel.pid, clean-shutdown, restore.json}   0700
+├── run/{admin.sock, fileparcel.lock, fileparcel.pid, clean-shutdown, restore.json, restore-swap.json}   0700
 │   run/{ts-funnel.sock, ts-serve.sock}   # ingress listeners while Tailscale Funnel/Serve is on (§10.6), 0600
 └── service/{installed.json, fileparcel.service (systemd user unit only)}   # system unit and launchd plist live outside HOME (§14.4, §14.5)
     service/tailscale.json   # marker of FileParcel's Tailscale serve entries (§10.6), 0600, removed when none remain
@@ -190,10 +190,10 @@ Paths outside HOME are only: explicit backup copy destination, the PATH symlink,
 
 | Module | Use |
 |---|---|
-| github.com/go-chi/chi/v5 v5.3.2 | router |
+| github.com/go-chi/chi/v5 v5.5.0 | router |
 | modernc.org/sqlite v1.59.0 | pure-Go SQLite with FTS5 (trigram tokenizer) |
-| golang.org/x/crypto v0.57.0 | argon2id, chacha20poly1305 |
-| golang.org/x/sys v0.48.0 | flock, SO_PEERCRED/LOCAL_PEERCRED, mlock, statfs, fallocate, `cpu` feature detection |
+| golang.org/x/crypto v0.62.0 | argon2id, chacha20poly1305 |
+| golang.org/x/sys v0.51.0 | flock, SO_PEERCRED/LOCAL_PEERCRED, mlock, statfs, fallocate, `cpu` feature detection |
 | golang.org/x/term | no-echo passphrase prompts |
 | golang.org/x/time v0.16.0 | `rate` token buckets |
 | golang.org/x/net | ipv4/ipv6 PacketConn (pion) |
@@ -205,7 +205,7 @@ Paths outside HOME are only: explicit backup copy destination, the PATH symlink,
 | github.com/boombuler/barcode v1.1.0 | QR matrix |
 | github.com/go-webauthn/webauthn v0.18.1 | passkeys |
 | filippo.io/age v1.3.2 | backup encryption |
-| github.com/klauspost/compress v1.20.0 | zstd (backups, static assets), fast flate for zip |
+| github.com/klauspost/compress v1.20.2 | zstd (backups, static assets), fast flate for zip |
 | software.sslmate.com/src/go-pkcs12 v0.7.3 | client-cert .p12 export |
 | github.com/caddyserver/certmagic v0.25.4 | ACME lifecycle |
 | github.com/libdns/cloudflare v0.2.2, github.com/libdns/rfc2136 v1.0.1 | DNS-01 providers |
@@ -273,7 +273,7 @@ var ( ErrNotFound /*404 not_found*/; ErrForbidden /*403 forbidden*/; ErrUnauthor
       ErrQuota /*507 quota_exceeded*/; ErrKeysLocked /*503 keys_locked*/
       ErrMFARequired /*401 mfa_required*/; ErrElevationRequired /*403 elevation_required*/
       ErrEnrollRequired /*403 mfa_enroll_required*/; ErrPrecondition /*412 precondition_failed*/
-      ErrNotImplemented /*501 not_implemented*/; ErrUnavailable /*503 unavailable*/
+      ErrNodeLocked /*423 node_locked: inside an item locked with a password, §7.9*/; ErrNotImplemented /*501 not_implemented*/; ErrUnavailable /*503 unavailable*/
       ErrPasswordChangeRequired /*403 password_change_required*/; ErrCSRF /*403 csrf_invalid*/ )
 func Invalid(field, msg string) error        // 422 with Field
 func NotFoundf(format string, a ...any) error
@@ -383,7 +383,7 @@ type AccessGroup struct{ GroupID, Name, SpaceID, Role string; Direct bool; Direc
 type SubjectGrantQuery struct{ SubjectType, SubjectID string; Expand bool } // GET /admin/grants; Expand (user): + their groups and role
 type SubjectGrants struct{ Items []Grant; Hidden int }          // Hidden = grants on items whose names the caller may not see
 type UserAccess struct{ User UserRef; Role RoleDef; Permissions CapSet; Staff, FilesOverride, PersonalSpace bool
-    Groups []AccessGroup; Grants []Grant; HiddenGrants, AdminTokens int; Manageable bool } // GET /admin/users/{id}/access
+    Groups []AccessGroup; Grants []Grant; HiddenGrants, AdminTokens int; Manageable bool; Usage *Usage } // GET /admin/users/{id}/access
 
 // ---------- escalation rules (escalation.go, added by the roles backend; §6a) ----------
 type EscalationError struct{ Reason string; Missing []Capability } // cause of a refusal (logged, never sent); denied attempts are audited from it
@@ -401,6 +401,19 @@ const ( ZipEncAES256 = "aes256" /* WinZip AE-2 */; ZipEncZipCrypto = "zipcrypto"
 type Secret string // write-only (passwords in request bodies): JSON as a plain string; every fmt verb and slog print "[redacted]"
 func (s Secret) Format(f fmt.State, verb rune); LogValue() slog.Value; Reveal() string
 func (in BatchInput) LogValue() slog.Value // folder_id, mode, zip_name, conflict, uploader, files (count), zip_encryption, zip_password_set
+
+// ---------- password locks and the public workspace (locks.go; §7.9, §6c) ----------
+type NodeLock struct{ ID, NodeID, NodeName, NodeKind, Hint string; CreatedAt, UpdatedAt time.Time; CreatedBy string; Open bool; OpenUntil *time.Time }
+type LockInput struct{ Password Secret; Hint string }                       // set
+type LockUpdate struct{ Password, NewPassword Secret; Hint *string }        // change
+type LockPassword struct{ Password Secret }                                 // open, remove
+type FileLocks interface{ NodeLock; SetNodeLock; OpenNodeLock; CloseNodeLock; UpdateNodeLock; RemoveNodeLock; ForgetLocks } // by the files service
+type KeyedBlobStore interface{ OpenWithKey(ctx, blobID string, dek []byte) (BlobReader, error) }  // blobs the server has no key for
+type LockSweeper interface{ SweepLocks(ctx) (int, error) }                 // after an account or a group was deleted with its files
+type DEKWrapper interface{ WrapDEK(blobID, dek []byte) (wrapped []byte, kekID string, err error) } // removing a lock
+const ( WorkspaceNone = "none"; WorkspaceView = "view"; WorkspaceEdit = "edit"; WorkspaceManage = "manage" )
+type WorkspaceAccess struct{ Role, Name, Base, Access string; Inherited, Fixed bool }
+type Workspace struct{ Group Group; Access []WorkspaceAccess }; type WorkspaceInput struct{ Access map[string]string }
 
 // ---------- Tailscale Funnel / Serve (ingress.go; §10.6) ----------
 const ( IngressFunnel = "funnel"; IngressServe = "serve" )        // IngressInfo.Kind, IngressEntry.Kind, ReqMeta.Ingress
@@ -908,7 +921,8 @@ cross-process lock cannot pin the single writer past the caller's deadline; `Wri
 Migration runner: embedded `migrations/NNNN_name.sql`, table `schema_migrations(version INTEGER PRIMARY KEY, name TEXT, applied_at INTEGER)`,
 each migration in one transaction, refuses to open a DB whose version is newer than the binary knows.
 
-**Migration numbering.** The migrations are `0001_init`, `0002_roles`, `0003_zip_password` and `0004_fts_name_key`.
+**Migration numbering.** The migrations are `0001_init`, `0002_roles`, `0003_zip_password`, `0004_fts_name_key` and
+`0005_locks_public_quota`.
 - **No gaps:** after sorting, the embedded versions must be exactly `1..N`; otherwise `db.Migrations()` fails with
   `db: missing migration NNNN (migrations must be numbered without gaps)` and the binary refuses to start, rather than
   leave a database without a migration. A file name that is not `NNNN_name.sql` (four digits) or a duplicate version fails the
@@ -1289,21 +1303,127 @@ CREATE TRIGGER nodes_fts_au AFTER UPDATE OF name_key ON nodes BEGIN
 INSERT INTO nodes_fts(nodes_fts) VALUES ('rebuild');
 ```
 
+**(0005)** `0005_locks_public_quota.sql`: who pays for a stored version (§6b), the public workspace (§6c), password
+locks (§7.9), a lifetime limit for file requests (§8.1) and links that remember whether they needed the administrators' access. Existing versions in group spaces are charged to the account that uploaded them; no file is locked by the upgrade.
+
+```sql
+-- 0005_locks_public_quota: five additions (DESIGN §6b, §6c, §7.9, §8.1).
+--   1. Uploads to group folders count toward the storage limit of the person who uploaded them.
+--   2. The public workspace: one built-in group every account belongs to, with access per role.
+--   3. Password locks on files and folders (real encryption: the server cannot open them alone).
+--   4. A lifetime limit on how many files and folders one file request takes.
+--   5. Links remember whether they needed the administrators' access to all files.
+
+-- ---------- 1. who pays for a version ----------
+-- In a personal space the owner pays for everything (spaces.used_bytes). In a group space the
+-- uploader does: file_versions.charged_to names them and users.shared_used_bytes is their total,
+-- kept by triggers so that every path (purge, cascade, restore) stays correct.
+ALTER TABLE file_versions ADD COLUMN charged_to TEXT REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE users ADD COLUMN shared_used_bytes INTEGER NOT NULL DEFAULT 0;
+
+UPDATE file_versions SET charged_to = created_by WHERE created_by IS NOT NULL AND node_id IN
+  (SELECT n.id FROM nodes n JOIN spaces s ON s.id = n.space_id WHERE s.kind = 'group');
+UPDATE users SET shared_used_bytes = COALESCE((SELECT SUM(v.size) FROM file_versions v WHERE v.charged_to = users.id), 0);
+CREATE INDEX versions_charged ON file_versions(charged_to) WHERE charged_to IS NOT NULL;
+
+CREATE TRIGGER versions_charge_ai AFTER INSERT ON file_versions WHEN NEW.charged_to IS NOT NULL BEGIN
+  UPDATE users SET shared_used_bytes = shared_used_bytes + NEW.size WHERE id = NEW.charged_to; END;
+CREATE TRIGGER versions_charge_ad AFTER DELETE ON file_versions WHEN OLD.charged_to IS NOT NULL BEGIN
+  UPDATE users SET shared_used_bytes = MAX(0, shared_used_bytes - OLD.size) WHERE id = OLD.charged_to; END;
+CREATE TRIGGER versions_charge_au AFTER UPDATE OF charged_to, size ON file_versions
+WHEN OLD.charged_to IS NOT NEW.charged_to OR OLD.size <> NEW.size BEGIN
+  UPDATE users SET shared_used_bytes = MAX(0, shared_used_bytes - OLD.size) WHERE id = OLD.charged_to;
+  UPDATE users SET shared_used_bytes = shared_used_bytes + NEW.size WHERE id = NEW.charged_to; END;
+
+-- ---------- 2. public workspace ----------
+-- groups.everyone marks the one group all accounts are in. The server creates it (ids come from Go).
+ALTER TABLE groups ADD COLUMN everyone INTEGER NOT NULL DEFAULT 0 CHECK (everyone IN (0, 1));
+CREATE UNIQUE INDEX groups_everyone ON groups(everyone) WHERE everyone = 1;
+
+-- What each role may do there. role is a built-in role or the id of a custom role; a custom role
+-- without a row gets what its base role gets. Owners and admins always manage.
+CREATE TABLE workspace_access (role TEXT PRIMARY KEY,
+  access TEXT NOT NULL CHECK (access IN ('none','view','edit','manage')),
+  updated_at INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+INSERT INTO workspace_access (role, access) VALUES ('owner','manage'), ('admin','manage'), ('member','edit'), ('guest','view');
+CREATE TRIGGER roles_delete_workspace_access AFTER DELETE ON roles
+BEGIN DELETE FROM workspace_access WHERE role = OLD.id; END;
+
+-- role 'viewer' exists only here (source 'everyone'). Readers rank manager > member > viewer.
+DROP VIEW effective_group_members;
+CREATE VIEW effective_group_members (group_id, user_id, role, source, via_role_id) AS
+  SELECT m.group_id, m.user_id, m.role, 'direct', NULL FROM group_members m
+  UNION ALL
+  SELECT rg.group_id, u.id, rg.member_role, 'role', rg.role_id
+  FROM role_groups rg JOIN users u ON u.role_id = rg.role_id
+  UNION ALL
+  SELECT g.id, u.id, CASE a.access WHEN 'manage' THEN 'manager' WHEN 'edit' THEN 'member' ELSE 'viewer' END, 'everyone', NULL
+  FROM groups g JOIN users u JOIN workspace_access a
+    ON a.role = COALESCE((SELECT x.role FROM workspace_access x WHERE x.role = u.role_id), u.role)
+  WHERE g.everyone = 1 AND a.access <> 'none';
+
+-- ---------- 3. password locks ----------
+-- A lock covers one node and everything below it (locks never nest). Its private key is sealed with a
+-- key derived from the password and then with the field KEK; the public key lets the server add files.
+CREATE TABLE node_locks (id TEXT PRIMARY KEY,
+  node_id TEXT NOT NULL UNIQUE REFERENCES nodes(id) ON DELETE CASCADE,
+  public_key BLOB NOT NULL, kdf TEXT NOT NULL, private_key_enc TEXT NOT NULL,
+  hint TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  created_by TEXT REFERENCES users(id) ON DELETE SET NULL);
+-- nodes.lock_id is the lock covering a node (code-maintained, like version_id); no FK, so that
+-- deleting a lock's node never cascades sideways.
+ALTER TABLE nodes ADD COLUMN lock_id TEXT;
+CREATE INDEX nodes_lock ON nodes(lock_id) WHERE lock_id IS NOT NULL;
+
+-- The data key of a blob, sealed to a lock's public key. blobs.wrapped_dek is the empty blob while
+-- only locked files use the blob: the server then has no way to read it without the password.
+CREATE TABLE blob_locks (
+  blob_id TEXT NOT NULL REFERENCES blobs(id) ON DELETE CASCADE,
+  lock_id TEXT NOT NULL REFERENCES node_locks(id) ON DELETE CASCADE,
+  sealed_key BLOB NOT NULL, PRIMARY KEY (blob_id, lock_id)) WITHOUT ROWID;
+CREATE INDEX blob_locks_lock ON blob_locks(lock_id);
+
+-- The free space of a database that held files before may still hold old copies of their keys: the
+-- server rewrites the file once, a minute after it started (db.VacuumIfDue), so that none is left.
+INSERT INTO meta (key, value) SELECT 'db.vacuum_due', '1' WHERE EXISTS (SELECT 1 FROM blobs);
+
+-- ---------- 4. file requests ----------
+-- Files, folders and uploads one file request has taken so far (uploads.MaxEntriesPerShare). Empty
+-- files and folders pass every size limit, so they need a count of their own.
+ALTER TABLE shares ADD COLUMN upload_entries INTEGER NOT NULL DEFAULT 0;
+
+-- ---------- 5. links made by administrators ----------
+-- A link works while its creator has access to the item. For administrators that includes access to
+-- everyone's files (auth.admin_can_access_files) only when the link was made with it: turning the
+-- setting on must not revive a link that ended when they left a group. Links that worked that way
+-- already keep working.
+ALTER TABLE shares ADD COLUMN via_admin INTEGER NOT NULL DEFAULT 0 CHECK (via_admin IN (0, 1));
+UPDATE shares SET via_admin = 1 WHERE created_by IN (SELECT id FROM users WHERE role IN ('owner', 'admin'))
+  AND EXISTS (SELECT 1 FROM settings WHERE key = 'auth.admin_can_access_files' AND value = 'true');
+```
+
 **Permission model** (implemented in `files`):
 - Personal space (`kind=user`): owner → PermOwner on everything in it. Guests — and custom roles based on guest — have
   **no** personal space.
 - Group space ("Team folder", `kind=group`): group `manager` → PermManage, group `member` → PermEdit. Membership is direct
   (`group_members`) or through the account's custom role (`role_groups`); `effective_group_members` is both, and the
-  higher of the two roles wins.
+  higher of the two roles wins. The public workspace adds a third source: everyone, with the access of their role (§6c);
+  its `viewer` membership → PermView.
 - `node_grants` on a node apply to that node and all descendants (ancestor walk via recursive CTE, cached per request):
   `viewer` → PermView, `editor` → PermEdit, `manager` → PermManage. Grant subject may be a user, a group or a custom
   role (every account holding it; built-in roles are not grant subjects — use a group). Expired grants ignored.
-- Admin/owner roles get **no** content access unless `auth.admin_can_access_files=true` (then PermManage everywhere, audited).
-  The override is for the built-in owner and admin roles only; custom roles never get it.
+- The built-in owner and admin roles have PermManage everywhere while `auth.admin_can_access_files` is on (the default), and
+  every use of it is audited as `admin.file_access`; `GET /spaces` then lists every space (`member: false` marks the ones that
+  are theirs only through this). With the setting off they see what is shared with them, like anyone else. Custom roles never
+  get the override, and it does not open password locks (§7.9).
 - PermView: list/download/preview; PermEdit: upload/mkdir/rename/move-within/trash/restore; PermManage: grants + shares; PermOwner: purge/transfer.
   Restoring an item whose parent is in the trash puts it into the space root, which needs PermEdit there (403 otherwise).
 - Creating a share link on a node requires PermManage (owner always qualifies), `sharing.links_enabled` and the
   `shares.links` permission of the creator's role (a file request: `sharing.requests_enabled` and `shares.requests`; §6a).
+  A link works while its creator still has the access it needs. The administrators' access to everyone's files counts only for a
+  link that was made with it (`shares.via_admin`, `Principal.OwnAccessOnly`): turning the setting on revives no link that ended
+  when its creator left a group.
 - Every denial returns 404 for nodes the principal cannot see at all (no existence leak) and 403 when visible but insufficient.
 
 **Name rules**: NFC-normalized; 1–255 bytes UTF-8; no `/`, `\`, NUL, control chars, bidi embedding/override/isolate chars
@@ -1313,6 +1433,59 @@ Conflict policy `rename` produces `name (1).ext`, `name (2).ext`, …. When the 
 shortened first, then the extension; at least the first rune of the name and something of the extension always survive, and the
 result is trimmed, so the no-leading/trailing-spaces rule holds for conflict renames too (only reachable with an absurdly long
 extension).
+
+---
+
+## 6b. Storage limits: who pays
+
+A storage limit belongs to an account (`users.quota_bytes`, else `storage.default_quota_gb`; 0 = unlimited) and covers everything
+that account keeps on the server, whichever folder it is in:
+- **Personal space** — its owner pays for every version in it, whoever uploaded it (`spaces.used_bytes`).
+- **Group space, the public workspace included** — whoever uploaded a version pays for it (`file_versions.charged_to`); their
+  total is `users.shared_used_bytes`. A file request pays through the account that created the link.
+- The limit is checked against the sum of both. `spaces.quota_bytes` can limit a group space as a whole in addition.
+
+`shared_used_bytes` is kept by triggers on `file_versions`, so purges, cascades and restores need no code of their own; the
+regular version clean-up also recomputes both totals and corrects them if they are ever off. Rules when things move:
+
+| Change | Who pays afterwards |
+|---|---|
+| upload or new version in a group folder, or a copy into one | the account doing it |
+| move from a personal space into a group folder | the owner of the personal space (they brought the file) |
+| move from a group folder into a personal space | the owner of the personal space (`charged_to` is cleared) |
+| move between group folders | unchanged |
+| the paying account is deleted | nobody (`charged_to` becomes NULL); the files stay in the group |
+
+Items in the trash and kept old versions count until they are purged. An account that is over its limit — for example because
+group uploads began to count with the upgrade to v2 — keeps everything it has and can delete, move and download, but cannot add
+data until it is below the limit again (507 `quota_exceeded`). Uploads reserve their declared size against the same sum (§8.1).
+`Usage` reports `used_bytes` (all of it) and `shared_bytes` (the part in group folders).
+
+---
+
+## 6c. The public workspace
+
+One group carries `groups.everyone = 1`: the **public workspace**, a team folder every account is in without being added.
+`users.EnsureWorkspace` creates it at start-up when there is none (new installs and the first start after an upgrade), named
+"Public workspace" or, when that name is taken, "Public workspace (1)" …. It can be renamed and described like any group;
+deleting it is 409 — set the access of every role to none instead.
+
+What an account may do in it follows from its role (`workspace_access`; `GET/PUT /admin/workspace`, permissions users.view and
+groups.manage; CLI `group workspace`):
+
+| Access | In the folder | Default for |
+|---|---|---|
+| `none` | not in the workspace: it is not listed and answers 404 | |
+| `view` | look, preview, download (PermView) | guest |
+| `edit` | also upload, change, move to the trash (PermEdit, like a group member) | member |
+| `manage` | also share it on, set access and passwords (PermManage, like a group manager) | owner, admin (fixed) |
+
+A custom role without a row of its own gets what its base role gets (`inherited: true`); an empty string in the request puts it
+back to that. The view `effective_group_members` turns the table into memberships with source `everyone`, so permissions,
+listings, notifications and grants to the group need no special case. Individual accounts can be added on top, as member or
+manager: the higher of the two wins, so a person can have more than their role but never less. Roles cannot be attached to it
+(`role_groups`: 422), because their access is set here. A change applies to the next request of everyone it concerns, is audited
+as `group.workspace_access` and announced with `authz.changed`.
 
 ---
 
@@ -1696,9 +1869,71 @@ names/emails, audit log, the TLS leaf key, and which file versions are password-
 This is documented in `docs/ENCRYPTION.md` and `docs/SECURITY.md`; full-disk encryption (LUKS/FileVault) is recommended for metadata
 confidentiality.
 
+What the server encrypts for itself it can also decrypt for itself, for example for an administrator. Content that nobody may
+open without a password needs a lock (§7.9).
+
 A password-protected zip carries two independent layers: the zip's own encryption under the uploader's password (§8.2), which the
 recipient needs after downloading, and FileParcel's at-rest encryption of its blob, which is the same as for any other file.
 FileParcel keeps no way to open the first layer once the batch has ended.
+
+### 7.9 Password locks
+A file or folder that is already stored can be locked with a password. A locked item is encrypted with a key that only the
+password opens, so neither an administrator nor a copy of the disk together with `keys/` gives access to its content.
+
+**Who.** Setting, changing and removing a password takes what deleting the content for good takes (`transferPerm`): in a personal
+space PermOwner, its owner alone; in a group space and the public workspace PermManage — group managers, and administrators with
+`auth.admin_can_access_files`. Whoever sets a password shuts everyone out who does not know it, so neither a person a folder is
+shared with ("Can manage") nor an administrator may do that to somebody's own files. `Node.can_lock` says whether the caller may.
+Entering a password only takes the permission to see the item.
+
+**Keys.** Each lock (`node_locks`) has an X25519 key pair. The private key is sealed with a key derived from the password
+(argon2id, parameters in `kdf`) and then with the field KEK (AAD `node_locks.private_key_enc|<id>`), so opening it takes the
+password *and* the server's keys. The data key of every blob that a covered file uses — each kept version — is sealed to the
+public key (`blob_locks.sealed_key`: HPKE, RFC 9180, DHKEM(X25519)/HKDF-SHA256/AES-256-GCM, bound to lock and blob, together with
+the content hash). `blobs.wrapped_dek`, the copy the server could open by itself, is emptied unless a file outside any lock uses
+the same blob. Locking therefore rewrites no file data and takes the same time for a small and a large file; and files can be
+added to a locked folder by the server without the password being stored. Thumbnails of locked files are deleted, and their
+content hashes are removed from `file_versions`, `nodes` and `upload_parts`, because a hash identifies known content. One password
+covers at most 20,000 stored versions (`maxLockVersions`; 413 above): they are re-keyed in one transaction, which holds the writer
+for some seconds. Removing it has no limit, and neither stops when the client gives up.
+
+**Nothing of the old keys stays on the disk.** `secure_delete` (on every connection) overwrites a replaced value in the database
+file. Its old pages also are in the write-ahead log until that is emptied: `DB.TruncateWAL` runs before setting or changing a
+password returns, and in the background after everything else that empties a key (a move or an upload into a locked folder, the
+last unlocked copy deleted), again and again while a reader is in the way (`scrubber`). When an account or a group is deleted with
+its files, `core.LockSweeper` finishes the locks whose last unlocked copy went with it. A database from before 0005 was written
+without `secure_delete`, so the server rewrites it once (`DB.VacuumIfDue`, VACUUM), a minute after its first start so that the
+health check of an upgrade never waits for it; writes wait meanwhile, and it needs free space of twice the size of the database.
+When it fails or the server stops, the next start tries again.
+
+**Coverage.** `nodes.lock_id` names the lock covering a node: its own or the one of a folder above it. Locks never nest: an item
+inside a locked folder cannot get its own, and a folder that contains a locked item cannot be locked or moved into a locked
+folder. What is moved or uploaded into a locked folder is encrypted with its lock; what is moved out of it is an ordinary item
+again; a copy takes the lock of its destination. Space roots and items in the trash cannot be locked.
+
+**Opening.** `POST /nodes/{id}/lock/open` checks the password and keeps the private key in memory, for this session or API token
+only, until it has not been used for `storage.lock_idle_min` minutes (30), at most 12 hours, until `…/lock/close`, sign-out or a
+restart. Opening or changing content is a use, listing the folder around the item is not. Meanwhile the item behaves like any other for that session. For everyone else, and for every other session of the same
+account:
+
+| Without the password | |
+|---|---|
+| list, open, preview, download, zip, copy; add to it; rename, move or trash something inside it | 423 `node_locked`; an upload is refused when it is declared, whatever its conflict policy, so it does not tell which names exist inside (§8.1) |
+| names of what is inside, in search, recent, starred and shared-with-me | not listed |
+| see the locked item itself; rename, move, share with people, trash, restore or purge it as a whole | allowed with the usual permission |
+| public links and file requests to it or its content | cannot be created; existing ones stop working until the password is removed |
+
+Wrong passwords answer 422 on `password` and are audited (`file.lock_fail`); after 10 in 10 minutes from one account, or 50 for
+one lock, further tries get 429. Changing the password re-seals the private key and closes the lock in every other session;
+removing it (`…/lock/remove`, `can_lock` and the password) wraps the data keys for the server again. A password checked while
+another one is being set counts for nothing: opening looks at the lock again after it entered the session's list, changing and
+removing compare `kdf` in their transaction (409 `conflict`).
+
+**Not protected.** Names, sizes and dates stay readable in the database (§7.8), and the total of a folder counts its locked
+content. Backups made before the lock still hold the content with a key the server can use. Backups made after it hold the
+locked form: `backup verify` checks that those blobs are complete (`blobs_locked`) without decrypting them (the storage check of
+the installation looks at their header and size), and a restore brings them back locked. While a lock is open, the running server has its key in memory. **A forgotten password cannot be reset or
+recovered**; the only thing left to do with such an item is to delete it.
 
 ---
 
@@ -1763,6 +1998,8 @@ FileParcel keeps no way to open the first layer once the batch has ended.
    `upload.batch_done` and `job.done`. Progress is visible through SSE `/api/v1/events` and `GET /api/v1/jobs/{id}`.
    A zip job cut short by a shutdown or crash leaves the batch finalizing with its staged data; `maintenance.uploads` enqueues it
    again (for up to `storage.upload_expiry_hours`). Only an explicit job cancel or a zip error fails the batch and deletes the data.
+   A mode=zip upload cannot replace a `.zip` that has a password lock of its own (409 when it is declared): the job runs without
+   the session that could open it. In a locked folder it can.
 5. **Abort** — `DELETE /api/v1/upload-batches/{upb}` or `DELETE /api/v1/uploads/{upf}` → staged blobs removed, reservation released
    (409 once the batch is finalizing).
 6. **Expiry** — batches not completed within `storage.upload_expiry_hours` (48) are expired by the `maintenance.uploads` job.
@@ -1771,9 +2008,15 @@ FileParcel keeps no way to open the first layer once the batch has ended.
    `409 conflict` "too many unfinished uploads (at most 20); cancel the ones you no longer need … or wait until they expire, 48 hours
    after they started" — not 429, which clients retry by themselves). A quota refusal names the sizes (`humanBytes`) and, when open
    batches hold part of the space, how much: "… (unfinished uploads hold 858.3 MiB until they finish, are cancelled or expire)".
+   The free-space check counts what other open batches still have to send, and a declared file takes no disk space before its data
+   arrives (`core.SparseBlobStore`), so declaring large files that are never sent cannot fill the disk.
 8. **File requests** (public upload links): the same endpoints under `/s/{token}/api/…` with `UploadActor{ShareID, Uploader}`;
    the share owner is the quota owner; `upload_max_file_bytes` and `upload_quota_bytes` enforced; uploads land in the share's folder
-   (conflict=rename); `require_uploader_name` adds an `uploader` field; the owner may be notified (`notify_owner`).
+   (conflict=rename); `require_uploader_name` adds an `uploader` field; the owner may be notified (`notify_owner`): the first
+   upload to a link at once, further ones together in one mail per link every 10 minutes (`shares.noticeEvery`), nothing for an
+   upload without files. Share mails fill at most half of the mail queue, so that security mails always find room. A share takes at
+   most 50,000 files, folders and uploads in its life (`uploads.MaxEntriesPerShare`, `shares.upload_entries`; 413), because empty
+   files and folders pass every size limit.
    A folder **link** with `allow_upload` takes the same uploads; its share page puts them in the folder being viewed
    (`rel_path` below the share's folder). Visitors see a share's contents only when downloads or previews are allowed, and
    for a link without `allow_upload` — never for a request, nor for an upload-only link (a drop box).
@@ -1918,7 +2161,10 @@ Then `RemoteAddr` becomes the client's address, the context gets `core.IngressIn
 **Server limits** (`http.Server`): `ReadHeaderTimeout` 10 s, `IdleTimeout` 120 s, `MaxHeaderBytes` 64 KiB, and a rolling 30 s read
 deadline on every request that carries a body — armed before the handler (so a request refused without reading its body is not parked
 in net/http's body drain) and extended by each read, so a stalled (slowloris) sender is torn down while a slow but steady upload is
-not. Bodyless requests keep no read deadline: one would cancel their context and break long downloads and event streams.
+not. In total a body may take 60 s plus one second per KiB received (`bodyGrace`, `bodyMinRate`), so that a sender of single bytes
+does not hold a connection for days. Bodyless requests keep no read deadline: one would cancel their context and break long
+downloads and event streams. Responses of the ingress listeners have a write deadline instead that every 64 KiB renews (60 s,
+`paced`): a visitor who stops reading is cut off, a slow one is not.
 Root router (`web/router.go`):
 3. `RequestID` (X-Request-ID, 16 random bytes b62) → 4. `Recover` (500; a panic after the response started aborts the
 connection/stream instead of ending a truncated body cleanly) → 5. `ClientIP` (X-Forwarded-For only from `server.trusted_proxies`;
@@ -1942,7 +2188,8 @@ address, Serve: the full access policy → 403 + `Connection: close`; Funnel rat
 (`shares.IsPublicCookie`); Funnel `app` mode: `/setup`, `/unlock`, `/trust[/…]`, `/api/v1/auth/setup`, `/api/v1/system/unlock`,
 `/share-target` and — unless `funnel.allow_admin` — `/admin[/…]`, `/api/v1/admin[/…]` → 403 (page or JSON); Funnel while the keys
 are locked → 503, never the `/unlock` redirect; in-flight caps 256 per kind and, for Funnel, 64 per client (waiting ≤ 5 s) → 503
-`Retry-After: 5`; `X-Robots-Tag: noindex, nofollow` on every Funnel response)
+`Retry-After: 5`; when all 256 are taken, a newcomer gets the place of the longest-running request of the client that holds most,
+or of the oldest one that runs for more than 30 s, so that a few clients cannot keep everyone else out (`mw/ingress.go`); `X-Robots-Tag: noindex, nofollow` on every Funnel response)
 → 11. `SealedGate` (keys locked → 503 for API paths, the share JSON routes `/s/{token}/api…` included, and unsafe methods /
 redirect to `/unlock` for pages, except allow-listed paths)
 → 12. `Maintenance` (while `maintenance.enabled`: 503 with the operator's message, except the paths §20 (known gap 1) keeps reachable;
@@ -2016,9 +2263,12 @@ counts per /64).
   (`POST /auth/passkey/begin`) and reading an invitation (`GET /auth/invite/{token}`) check no credential and have the bucket
   `login_start` at 4× that allowance (`ratelimit.LoginStartFactor`, also with its /64 aggregate): the sign-in page starts a
   ceremony on every load for passkey autofill, and reloading it must not use up the allowance of real attempts, while the
-  bounded table of pending ceremonies stays protected. Responses are uniform (`invalid credentials`) and timing-equalized (dummy hash).
+  bounded table of pending ceremonies stays protected (it is divided: 32 per account, and 10,000 each for anonymous visitors over
+  Funnel and elsewhere, the oldest of the same part making room, so nobody can push out the ceremonies of others). Responses are uniform (`invalid credentials`) and timing-equalized (dummy hash).
   Failed step-ups and wrong current passwords count too; a successful sign-in, step-up or current-password check resets the
-  counter. While locked, a signed-in user's step-up and password change get 409 `conflict` naming the lock (checked before any
+  counter. Guesses sent at the same time cannot pass a limit together: `ratelimit.Begin` sets one aside for each before the
+  credential is checked, and gives it back when it was right (`Attempt.Release`). The buckets per account and per share are kept
+  apart from those per address (`Registry.Protect`), so a flood from many addresses does not push them out. While locked, a signed-in user's step-up and password change get 409 `conflict` naming the lock (checked before any
   credential), not a wrong-password answer.
 - 2FA policy `auth.require_2fa` = `off|admins|all` (default `admins`; `admins` covers owners, admins and every account whose
   role holds a server permission, §6a): users in scope without 2FA get `EnrollRequired` → only `/me*`,
@@ -2070,8 +2320,9 @@ by name) · `GET /admin/roles/{id}` (built-in words work) · `GET /admin/roles/{
 `reassign_to` while the role has holders and none is chosen, or when holders would lose personal files; 422 for a
 built-in role or a bad `reassign_to`); Cap(groups.manage):
 `PUT /admin/roles/{id}/groups/{groupId} {member_role}` (`RoleGroup`; custom roles only) ·
-`DELETE /admin/roles/{id}/groups/{groupId}`. (F) `GET /groups` (mine; effective) ·
-`GET /users/lookup?q=` (for share/grant pickers; min 2 chars; returns id, username, display_name; needs users.lookup or
+`DELETE /admin/roles/{id}/groups/{groupId}`. Public workspace (§6c): Cap(users.view) `GET /admin/workspace` (`Workspace`) ·
+Cap(groups.manage) `PUT /admin/workspace {access: {<role>: none|view|edit|manage|""}}` (`Workspace`). (F) `GET /groups` (mine; effective) ·
+`GET /users/lookup?q=` (for share/grant pickers; without `q` the first 50 accounts by name; returns id, username, display_name; needs users.lookup or
 users.view, else 403 `your role cannot search the user directory`) · `GET /roles` (custom roles as `RoleRef`, for the
 same pickers and with the same check) · `GET /activity` (own events;
 `?action=&outcome=&since=&until=&target_type=&target_id=`).
@@ -2080,7 +2331,8 @@ same pickers and with the same check) · `GET /activity` (own events;
 `GET /nodes/{id}/breadcrumbs` · `POST /nodes/{id}/folders {name}` · `PATCH /nodes/{id} {name}` · `POST /nodes/move {ids,dest,conflict}` ·
 `POST /nodes/copy {ids,dest,conflict}` · `POST /nodes/trash {ids}` · `GET /nodes/{id}/content` · `GET /nodes/{id}/thumb` ·
 `GET /nodes/{id}/stats` · `GET /nodes/{id}/versions` · `POST /nodes/{id}/versions/{vid}/restore` · `GET/POST /nodes/{id}/grants` ·
-`DELETE /nodes/{id}/grants/{gid}` · `PUT/DELETE /nodes/{id}/star` · `GET /trash` · `POST /trash/restore {ids}` · `POST /trash/purge {ids}` ·
+`DELETE /nodes/{id}/grants/{gid}` · `PUT/DELETE /nodes/{id}/star` · `GET/POST/PATCH /nodes/{id}/lock` ·
+`POST /nodes/{id}/lock/open {password}` · `POST /nodes/{id}/lock/close` · `POST /nodes/{id}/lock/remove {password}` (§7.9) · `GET /trash` · `POST /trash/restore {ids}` · `POST /trash/purge {ids}` ·
 `DELETE /trash` · `GET /search?q=&space=&kind=` · `GET /recent` · `GET /starred` · `GET /shared-with-me` · `POST /archives` ·
 `GET /archives/{ticket}` (ticket is the credential; no auth middleware requirement beyond ticket validity).
 `POST /nodes/{id}/grants {subject_type: user|group|role, subject_id, role: viewer|editor|manager, expires_at?}` needs PermManage
@@ -2207,9 +2459,9 @@ Lists: `?cursor=&limit=` (default 100, max 500) → `{"items":[…],"next_cursor
 `user.disable`, `user.enable`, `user.unlock`, `user.password_change`, `user.password_reset`, `user.mfa_reset`, `mfa.totp_enable`,
 `mfa.totp_disable`, `mfa.recovery_regenerate`, `passkey.add`, `passkey.remove`, `token.create`, `token.revoke`, `session.revoke`,
 `invite.create`, `invite.revoke`, `invite.accept`, `group.create`, `group.update`, `group.delete`, `group.member_set`, `group.member_remove`,
-`group.role_set`, `group.role_remove`, `role.create`, `role.update`, `role.delete`,
+`group.role_set`, `group.role_remove`, `group.workspace_access`, `role.create`, `role.update`, `role.delete`,
 `file.upload`, `file.download`, `file.rename`, `file.move`, `file.copy`, `file.trash`, `file.restore`, `file.purge`, `file.version_restore`,
-`folder.create`, `grant.set`, `grant.remove`, `archive.download`, `share.create`, `share.update`, `share.revoke`, `share.password_fail`,
+`file.lock`, `file.lock_open`, `file.lock_fail`, `file.lock_change`, `file.lock_remove`, `folder.create`, `grant.set`, `grant.remove`, `archive.download`, `share.create`, `share.update`, `share.revoke`, `share.password_fail`,
 `request.upload`, `settings.change`, `network.policy`, `network.funnel`, `network.serve`, `cert.renew`, `cert.custom_set`, `cert.custom_clear`, `cert.acme`, `cert.tailscale`,
 `ca.regenerate`, `client_cert.issue`, `client_cert.revoke`, `keys.unlock`, `keys.lock`, `keys.seal`, `keys.unseal`, `keys.passphrase`,
 `keys.rotate`, `keys.recovery_export`, `backup.create`, `backup.verify`, `backup.delete`, `backup.download`, `backup.import`,
@@ -2229,7 +2481,7 @@ written while the keys were unavailable but not by the sealing process (an earli
 without the keys): its details name them (`from_seq`, `to_seq`, `sealed`, `unverified`, `unverified_seqs`), since an
 unsealed row proves nothing about its origin (ENCRYPTION.md §8).
 
-**Details never contain passwords** (account, share, zip or backup passwords and passphrases): `settings.change` masks
+**Details never contain passwords** (account, share, zip, lock or backup passwords and passphrases): `settings.change` masks
 secret values, and a password-protected zip (§8.1) shows up only as `zip_encryption` (`aes256`|`zipcrypto`) in
 `file.upload` and in the failure entry of a zip batch.
 
@@ -2528,7 +2780,7 @@ tsingress: desired state (settings + marker) ─► tslocal: GET/POST /localapi/
 | Reaches it | the internet and tailnet devices opening that port | same | tailnet devices |
 | Reachable | `/s/{token}[/…]` (any method); GET/HEAD of `/static/{hash}/…`, `/theme.css`, `/favicon.ico`, `/robots.txt`, `/manifest.webmanifest`; the rest the uniform 404 | the app minus setup, unlock, `/trust`, `/share-target` and (unless `funnel.allow_admin`) `/admin`, `/api/v1/admin` | the whole app |
 | Access policy | deny list on the real client IP | deny list | the full policy on the real tailnet IP |
-| Sign-in | impossible (credentials stripped; public share cookies kept) | only accounts with TOTP or a passkey while `funnel.require_2fa` (default on). Every failed password sign-in gets the same 401, which explains the rule and where to set up a second factor, so it reveals nothing about the password. The exception is the sign-in right after accepting a single-use invitation (`LoginInput.AfterInvite`, never from JSON, audited `after_invite`): the personal link proves the person, while a shared multi-use link does not. Sessions and tokens of accounts without a second factor are `EnrollRequired`, and `MFAStatus.FunnelRequired` reports the requirement for the caller's own account | normal |
+| Sign-in | impossible (credentials stripped; public share cookies kept) | only accounts with TOTP or a passkey while `funnel.require_2fa` (default on). Every failed password sign-in gets the same 401, which explains the rule and where to set up a second factor, so it reveals nothing about the password. The exception is the sign-in right after accepting a single-use invitation (`LoginInput.AfterInvite`, never from JSON, audited `after_invite`): the personal link proves the person, while a shared multi-use link does not. Wrong passwords and codes over Funnel take from one allowance per account (`auth_funnel_user`: 10, refilled by 2 an hour); when it is empty, passwords get the uniform 401 and a code gets 429 and ends the pending sign-in. Step-up and current-password checks of a signed-in session have the same allowance apart (`auth_funnel_stepup`), so that a stranger who empties the first does not stop a person who is signed in. Neither counts on the local network. Sessions and tokens of accounts without a second factor are `EnrollRequired`, and `MFAStatus.FunnelRequired` reports the requirement for the caller's own account | normal |
 | Ports | {443, 8443, 10000} ∩ the node's `funnel-ports` capability − FileParcel's own ports − Serve's port | same | 1–65535 − own ports − Funnel's port |
 
 **`tslocal`** (leaf utility, the one tailscaled client of `netinfo`, `certs`, `tsingress`, the CLI and the installer): LocalAPI over
@@ -2687,9 +2939,9 @@ path other than `/` (the web app is served from the root of its host), no query 
 | tailscale | `tailscale.cert_enabled`(false), `tailscale.domain`("" = auto) | F |
 | funnel | managed (changed through `PUT /admin/network/funnel` / `serve`, 409 on `PATCH`/`DELETE /admin/settings`): `funnel.mode`(off: off/shares/app), `funnel.port`(443: 443/8443/10000), `funnel.allow_admin`(false; app mode with `require_2fa` only), `funnel.require_2fa`(true), `funnel.serve`(false), `funnel.serve_port`(443: 1–65535), `funnel.node`(""; the StableNodeID of the node Funnel/Serve were enabled on); ordinary: `funnel.backend`(auto: auto/unix/tcp), `funnel.backend_port`(0 = chosen at first use; else 1024–65534) | tsingress |
 | mtls | `mtls.mode`(off: off/optional/required), `mtls.exempt_shares`(true), `mtls.self_service`(false) | F |
-| auth | `auth.password_min`(12), `auth.require_2fa`(admins: off/admins/all), `auth.passkeys`(true), `auth.webauthn_rp_id`("" = `<mdns name>.local`), `auth.webauthn_origins`([] = derived), `auth.session_idle_min`(720), `auth.session_max_days`(30), `auth.lockout_threshold`(10), `auth.lockout_base_min`(15), `auth.stepup_min`(10), `auth.admin_can_access_files`(false) | B |
+| auth | `auth.password_min`(12), `auth.require_2fa`(admins: off/admins/all), `auth.passkeys`(true), `auth.webauthn_rp_id`("" = `<mdns name>.local`), `auth.webauthn_origins`([] = derived), `auth.session_idle_min`(720), `auth.session_max_days`(30), `auth.lockout_threshold`(10), `auth.lockout_base_min`(15), `auth.stepup_min`(10), `auth.admin_can_access_files`(true) | B |
 | ratelimit | `ratelimit.login_per_min`(10), `ratelimit.api_rps`(50), `ratelimit.api_burst`(200), `ratelimit.share_per_min`(120), `ratelimit.unlock_per_min`(5), `ratelimit.funnel_per_min`(1200: per client over Funnel, an IPv6 client per /64; 1–100000), `ratelimit.funnel_global_per_min`(12000: all Funnel requests together; 1–1000000) | B (ratelimit pkg) |
-| storage | `storage.default_quota_gb`(0 = unlimited), `storage.max_file_gb`(0), `storage.upload_parallel`(4), `storage.upload_expiry_hours`(48), `storage.trash_days`(30), `storage.versions_keep`(10), `storage.cipher`(auto), `storage.zip_compression`(auto), `storage.thumbnails`(true), `storage.fsync`(true), `storage.zip_password_min`(12: 8–64), `storage.zip_legacy_encryption`(true: ZipCrypto may be chosen) | A (cipher, fsync), D (trash, versions, zip_compression, thumbnails, quota, max_file), E (upload_*, zip_password_min, zip_legacy_encryption) |
+| storage | `storage.default_quota_gb`(0 = unlimited), `storage.max_file_gb`(0), `storage.upload_parallel`(4), `storage.upload_expiry_hours`(48), `storage.trash_days`(30), `storage.versions_keep`(10), `storage.cipher`(auto), `storage.zip_compression`(auto), `storage.thumbnails`(true), `storage.fsync`(true), `storage.zip_password_min`(12: 8–64), `storage.zip_legacy_encryption`(true: ZipCrypto may be chosen), `storage.lock_idle_min`(30: 1–720; §7.9) | A (cipher, fsync), D (trash, versions, zip_compression, thumbnails, quota, max_file, lock_idle_min), E (upload_*, zip_password_min, zip_legacy_encryption) |
 | sharing | `sharing.links_enabled`(true), `sharing.require_password`(false), `sharing.max_expiry_days`(0 = no max), `sharing.default_expiry_days`(7), `sharing.requests_enabled`(true), `sharing.allow_guests_share`(false), `sharing.access_log_days`(365; 0 = keep while the link exists) | E |
 | keys | `keys.web_unlock`(lan: lan/any/off) | A |
 | backup | `backup.enabled`(true), `backup.schedule_meta`("0 3 * * *"), `backup.schedule_full`("0 4 * * 0"), `backup.keep_last`(7), `backup.keep_daily`(7), `backup.keep_weekly`(4), `backup.keep_monthly`(6), `backup.encryption`(x25519: x25519/passphrase), `backup.recipients`([]), `backup.identity`(secret), `backup.passphrase`(secret), `backup.copy_to`("") | H |
@@ -2762,6 +3014,7 @@ Files & sharing
 │         | put <local>... <remote-folder> [-p] [--conflict rename|replace|skip|fail] [--parallel N]
 │               [--zip NAME [--zip-password|--zip-password-stdin|--zip-password-file F|--zip-generate-password]
 │                [--zip-encryption aes256|zipcrypto]]
+│         | lock set <path> [--hint] | open <path> | close <path> | edit <path> [--new-password… --hint] | remove <path> | show <path>
 │         (paths are "/My files/…" or "/Team/<group>/…"; also node ids, "nod_…[/sub/path]")
 ├─ share  list [--inactive] [--all-users [--user U]] | create <path> [--expires 7d|DATE|never] [--password|--password-stdin|
 │         --password-file F] [--max-downloads N] [--no-download] [--no-preview] [--upload [--notify]] [--title --message] [--qr]
@@ -2779,6 +3032,7 @@ People & access
 │         | revoke <id>
 ├─ group  list | show <group> | create <name> [--description] | edit <group> [--name --description] | rename <group> <new-name>
 │         | delete <group> | members <group> | add-member <group> <user>... [--manager] | remove-member <group> <user>...
+│         | workspace [show] | workspace set <role> <none|view|edit|manage|default>
 ├─ role   list | show <role> | permissions | members <role> | create <name> [--from R] [--base member|guest]
 │         [--add P... --remove P... | --set P,…] [--description] [--delegable|--no-delegable] | edit <role> [--name --description
 │         --add --remove --set --delegable|--no-delegable] | delete <role> [--reassign-to R] | add-group <role> <group> [--manager]
@@ -2990,7 +3244,7 @@ No build step, zero npm. ES modules + modern CSS (`@layer`, nesting, `light-dark
 |---|---|
 | `/login` (password → TOTP/recovery step; passkey button + `mediation:'conditional'` autofill) | `/files`, `/files/:nodeId` (personal & team folders), `/shared`, `/links`, `/requests`, `/starred`, `/recent`, `/trash`, `/activity`, `/search?q=` |
 | `/invite/:token` | `/settings/profile`, `/settings/security`, `/settings/sessions`, `/settings/tokens`, `/settings/appearance`, `/settings/devices` |
-| `/setup` (setup token from terminal/logs) | `/admin` (dashboard), `/admin/users`, `/admin/users/:id`, `/admin/invites`, `/admin/groups`, `/admin/groups/:id`, `/admin/roles`, `/admin/roles/:id` |
+| `/setup` (setup token from terminal/logs) | `/admin` (dashboard), `/admin/users`, `/admin/users/:id`, `/admin/invites`, `/admin/groups`, `/admin/groups/:id`, `/admin/files`, `/admin/roles`, `/admin/roles/:id` |
 | `/unlock`, `/trust` | `/admin/settings` (→ the first section the account may change), `/admin/settings/:section`, `/admin/network`, `/admin/certificates`, `/admin/encryption`, `/admin/backups`, `/admin/audit`, `/admin/jobs`, `/admin/system` |
 | `/s/:token` (share viewer, file-request drop zone) | |
 
@@ -3008,7 +3262,7 @@ else, without calling the API; the server authorizes every request on its own, �
 | `perm: 'backups.run'` | `/admin/backups` |
 | `perm: 'audit.view'` | `/admin/audit` |
 | `perm: 'system.view'` | `/admin/jobs`, `/admin/system` |
-| `admin: true` (built-in owners and admins only) | `/admin/encryption` |
+| `admin: true` (built-in owners and admins only) | `/admin/encryption`, `/admin/files` |
 
 `internal/web/static/perms_test.go` pins every permission name the UI checks (`perm:`, `can('…')`, `canAny([…])`) and the
 labels of `core/perms.js` to `core.Capabilities`; `tests/docs/roles_docs_test.go` pins this table to `routes.js`.
@@ -3379,7 +3633,7 @@ open-to-everyone rule of access mode `any`, recorded in `installed.json`).
 ### 14.7 Docker
 ```dockerfile
 # syntax=docker/dockerfile:1
-FROM --platform=$BUILDPLATFORM golang:1.27.1 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5 AS build
 ARG TARGETOS TARGETARCH VERSION=dev COMMIT=unknown
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -3427,7 +3681,7 @@ FILEPARCEL_RELEASING=1 exec sh "$(git rev-parse --show-toplevel)/scripts/release
 4. `scripts/build.sh` cross-compiles in parallel from `src/`: linux/amd64, linux/arm64, linux/arm (GOARM=7), darwin/amd64, darwin/arm64 with
    `CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -buildvcs=false -ldflags "-s -w -X fileparcel/internal/buildinfo.Version=vN
    -X …Commit=<sha12> -X …Date=<commit ISO date>"`. Uses `scripts/env.sh` to find Go (PATH, or `~/sdk/go*/bin` when the PATH one is missing or older than 1.26). No usable Go → warn, exit 0.
-5. Stage: `README.md LICENSE NOTICE VERSION SHA256SUMS install.sh uninstall.sh docker-compose.yml docs/ bin/fileparcel-<os>-<arch> src/`
+5. Stage: `README.md CHANGELOG.md CONTRIBUTING.md LICENSE NOTICE VERSION SHA256SUMS install.sh uninstall.sh docker-compose.yml docs/ bin/fileparcel-<os>-<arch> src/`
    (the top-level `docker-compose.yml` builds from `context: src` and tags the image vN; no top-level Dockerfile);
    mtimes set to the commit time; `zip -r -X -q releases/fileparcel-vN.zip fileparcel-vN` (exec bits preserved);
    `releases/fileparcel-vN.zip.sha256`.

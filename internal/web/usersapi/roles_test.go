@@ -17,7 +17,7 @@ import (
 	"fileparcel/internal/ids"
 )
 
-// fakeFiles answers SubjectGrants (the only Files method usersapi calls)
+// fakeFiles answers SubjectGrants and Usage (the Files methods usersapi calls)
 // with res or err, recording each query and caller.
 type fakeFiles struct {
 	core.Files
@@ -26,6 +26,10 @@ type fakeFiles struct {
 	callers []*core.Principal
 	res     core.SubjectGrants
 	err     error
+}
+
+func (f *fakeFiles) Usage(_ context.Context, userID string) (*core.Usage, error) {
+	return &core.Usage{UsedBytes: 30, SharedBytes: 10}, nil
 }
 
 func (f *fakeFiles) SubjectGrants(_ context.Context, p *core.Principal, q core.SubjectGrantQuery) (*core.SubjectGrants, error) {
@@ -411,7 +415,7 @@ func TestUserAccessRoute(t *testing.T) {
 		t.Fatalf("access: %d %s", st, raw)
 	}
 	if got, want := keys(t, raw), []string{"admin_tokens", "files_override", "grants", "groups", "hidden_grants",
-		"manageable", "permissions", "personal_space", "role", "staff", "user"}; !slices.Equal(got, want) {
+		"manageable", "permissions", "personal_space", "role", "staff", "usage", "user"}; !slices.Equal(got, want) {
 		t.Errorf("UserAccess keys %v, want %v", got, want)
 	}
 	var acc core.UserAccess
@@ -421,7 +425,7 @@ func TestUserAccessRoute(t *testing.T) {
 	if acc.User.ID != hana.ID || acc.User.Username != "hana" || acc.User.DisplayName != hana.DisplayName || acc.Role.ID != hd.ID || acc.Role.Name != "Helpdesk" ||
 		!acc.Role.Editable || acc.Permissions != hana.Permissions || !acc.Staff || acc.FilesOverride ||
 		!acc.PersonalSpace || acc.AdminTokens != 2 || !acc.Manageable || acc.HiddenGrants != 2 ||
-		len(acc.Grants) != 1 || acc.Grants[0].NodeName != "Briefs" {
+		len(acc.Grants) != 1 || acc.Grants[0].NodeName != "Briefs" || acc.Usage == nil || acc.Usage.UsedBytes != 30 || acc.Usage.SharedBytes != 10 {
 		t.Fatalf("access %+v", acc)
 	}
 	if len(acc.Groups) != 2 || acc.Groups[0].Name != "Desk" || acc.Groups[0].Role != core.GroupRoleManager ||

@@ -32,6 +32,7 @@ All three are shipped in every release (`docs/`) and copied into the installatio
   - [Password-protecting the .zip](#password-protecting-the-zip)
   - [Download files and folders](#download-files-and-folders)
   - [Preview files](#preview-files)
+  - [Lock files and folders with a password](#lock-files-and-folders-with-a-password)
   - [Go back to an older version](#go-back-to-an-older-version)
   - [Get things back from the trash](#get-things-back-from-the-trash)
   - [Find files: search, recent and starred](#find-files-search-recent-and-starred)
@@ -46,6 +47,8 @@ All three are shipped in every release (`docs/`) and copied into the installatio
   - [Manage user accounts](#manage-user-accounts)
   - [Invite people](#invite-people)
   - [Set up groups and team folders](#set-up-groups-and-team-folders)
+  - [The public workspace](#the-public-workspace)
+  - [Open other people's files as an administrator](#open-other-peoples-files-as-an-administrator)
   - [Confirming your identity (step-up)](#confirming-your-identity-step-up)
   - [The admin settings pages](#the-admin-settings-pages)
   - [Send e-mail (invitations and notifications)](#send-e-mail-invitations-and-notifications)
@@ -161,8 +164,8 @@ Download the release zip `fileparcel-vN.zip` from the
 as your normal user (no `sudo` needed):
 
 ```sh
-unzip fileparcel-v1.zip
-cd fileparcel-v1
+unzip fileparcel-v2.zip
+cd fileparcel-v2
 ./install.sh
 ```
 
@@ -224,6 +227,8 @@ in the command guide).
   what is shared with them or their role.
 - **Team folders** belong to groups; the sidebar lists each one under *Workspace* by the group's name.
   Every member can add and change files; group managers can also share them and manage access.
+- **Public workspace** is one more team folder that everyone on the server is in. What you can do there depends on
+  your role ([details](#the-public-workspace)).
 - **Shared with me** lists files and folders other users shared with you.
 - Folders open with a click (or Enter); files open a preview. Select several items with Ctrl/⌘-click,
   Shift-click or the checkboxes; on touch screens a long press starts selecting. Right-click (or the ⋮
@@ -246,8 +251,12 @@ in the command guide).
   folder is among the conflicting items, nothing is moved and you are asked again, without *replace*.
 - The details panel (`i`) shows size, type, dates, who changed it, the versions, the shares and the
   activity. Folder details include the total size and number of items.
-- **Quotas**: your storage usage (including older versions and the trash) is shown in the sidebar;
-  administrators can set per-user quotas and a default quota.
+- **Storage limit (quota)**: your storage usage is shown in the sidebar. It counts everything you store, including
+  older versions and the trash: your own files, and since version 2 also what **you** uploaded to team folders and
+  the public workspace (*Settings → Profile* shows how much that is). Files other people put into a team folder
+  count toward their limit, not yours; what they put into *your* folder counts toward yours. If you are over your
+  limit you keep everything and can still download, move and delete, but not add files. Administrators set the limit
+  per person, and a default for everyone.
 
 ### Upload files and folders
 
@@ -397,6 +406,42 @@ For your safety, types that could run code in the browser (HTML, SVG, XML, JavaS
 displayed — they are always downloaded, and every preview is served with a sandboxing Content Security
 Policy. Whether a video plays depends on the codecs your browser supports.
 
+### Lock files and folders with a password
+
+You can put a password on any file or folder that is already stored, including a `.zip`, without packing it into a
+new one. Right-click it (or use ⋮) → **Lock with a password…**. You can do this with everything in *My files*. In a team
+folder or the public workspace, its managers and the administrators can. Nobody else can put a password on *your* files, not
+even an administrator or someone you gave *Can manage*: they could shut you out.
+
+A locked item is **encrypted with its password**. Nobody can open it without the password: not the people it is shared
+with, not an administrator, not someone who copies the server's disk.
+
+> **There is no way to recover a forgotten password.** Nobody can reset it, not even an administrator. Keep it in a
+> password manager. The hint you can add is shown to everyone who sees the item, so do not write the password there.
+
+- **Open it**: open the item and enter the password. It stays open for you, in this browser only, until you choose
+  **Lock now**, sign out, do not use it for 30 minutes (`storage.lock_idle_min`), or at most 12 hours.
+- **Everything inside a locked folder is locked with it**, also what is uploaded or moved into it later. What you move
+  out of it is an ordinary file again. Files in a locked folder do not show up in search or *Recent* until you open it.
+- **Without the password**, people with access still see the locked item's name and can move it, rename it, share it or
+  put it in the trash as a whole, as their access allows.
+- **Links**: a locked item cannot have a public link or file request. Links it already had stop working and work again
+  when you remove the password. Share it with people instead and tell them the password another way.
+- **Change or remove the password** from the same menu; both ask for the current one.
+- A folder that contains a locked item cannot be locked as a whole; remove the inner password first.
+- One password covers up to 20,000 files, counting their earlier versions. Lock smaller folders if you have more.
+- **Uploading a new .zip over a locked one** (*Bundle into a single .zip* with *replace*) is refused: choose another name.
+
+What the lock does not hide: the names, sizes and dates inside a locked folder are still in the server's database,
+which whoever runs the server can read. Backups made **before** you set the password still contain a readable copy.
+
+Command line: `fileparcel files lock set "/My files/Taxes"`, then `lock open`, `lock close`, `lock edit`, `lock remove`
+and `lock show` ([files](COMMANDS.md#files--upload-download-and-organize-files)). The password is asked for, or
+read with `--password-file` or `--password-stdin`; it is never part of the command.
+
+To protect a file for its way to someone outside, use a [password-protected .zip](#password-protecting-the-zip) instead:
+its password travels with the file.
+
 ### Go back to an older version
 
 When a file is replaced (upload with *replace*, or saved again by a sync tool), the previous content is
@@ -443,7 +488,8 @@ database row makes the data unrecoverable even before the file on disk is remove
 
 ### Share with people, groups and roles
 
-*Share* (or Details → Sharing) → *Add people, groups or roles*: choose a person, a group or a custom role (shown
+*Share* (or Details → Sharing) → *Add people, groups or roles*: click the field to see everyone you can choose, or type
+to narrow the list. Choose a person, a group or a custom role (shown
 with a shield: everyone who has the role, including people who get it later) and the access. On the command
 line this is an **access grant**, for example `fileparcel access grant /Team/Design --user bob --level edit`
 ([access](COMMANDS.md#access--give-users-groups-or-roles-access-to-folders)); the audit log records it as
@@ -658,12 +704,10 @@ them all with how many people have each (`fileparcel role list`).
 Built-in roles cannot be changed or deleted; **Duplicate** on a built-in role's page makes an adjustable copy. A
 permission that a later version adds reaches owners and admins automatically.
 
-**Administrators cannot see other users' files** by default. If you need that (for example in a small
-company), set `auth.admin_can_access_files` to `true`: admins then get *manage* access to every space,
-and every such access is recorded in the audit log (`admin.file_access`). Search reaches another user's
-space only when the admin picks it as the search location. A share link an admin creates this
-way is recorded once, when it is created; its visits appear in the link's access log. Only built-in owners and
-admins get this access, never a custom role.
+**Owners and administrators can open everyone's files** and every team folder, except what is
+[locked with a password](#lock-files-and-folders-with-a-password); see
+[Open other people's files as an administrator](#open-other-peoples-files-as-an-administrator). To switch this off, set
+`auth.admin_can_access_files` to `false`. Only built-in owners and admins get this access, never a custom role.
 
 Access to files is decided per item, inherited by everything inside a folder:
 
@@ -887,7 +931,8 @@ look at; *Manage accounts* and *Reset sign-in* add the controls below, for the a
   random letters and digits, or `auth.password_min` if that is longer. A user who must change the
   password can use nothing but their own settings until they have (their older API tokens keep working).
 - **Edit** display name, e-mail, role (needs step-up) and **quota** (`fileparcel user set-quota alice 50G`,
-  `unlimited`, `default`). Without an individual quota, `storage.default_quota_gb` applies.
+  `unlimited`, `default`). Without an individual quota, `storage.default_quota_gb` applies. The limit covers the
+  person's own files and what they uploaded to team folders and the public workspace.
 - **Role** — the role picker lists the built-in roles and the custom roles with their base; the roles you may not
   give are listed too, disabled, with the reason. Changing the role says what changes before it is saved: the person
   loses their current role, gets or loses *My files* (losing it works only while it is empty) and starts or stops
@@ -960,6 +1005,46 @@ Groups shows how many roles each group has; the group's page lists them under **
 for each member where the membership comes from (*Direct*, or *Role: Finance*). A membership that comes only from a
 role is changed on the role, not on the group's page; someone who is a member both ways stays in the group when you
 remove them. Changing members, managers and roles needs *Manage groups*; with *View people* the pages are read-only.
+
+### The public workspace
+
+The **public workspace** is a team folder everyone on the server is in, without being added. It is there from the first
+start (an upgrade creates it too) and appears in everyone's sidebar. Admin → Groups → *Public workspace* sets what each
+role may do in it:
+
+| Access | People with the role can | To begin with |
+|---|---|---|
+| **No access** (`none`) | not see it | |
+| **Can view** (`view`) | look and download | Guest |
+| **Can add and edit** (`edit`) | also upload, change and delete files | Member |
+| **Can manage and share** (`manage`) | also share it further, make links and set passwords | Owner and Admin, always |
+
+- A custom role gets what its base role gets until you choose something else for it.
+- **Give someone more access** adds one person as a member or manager, whatever their role allows. Nobody can get less
+  than their role gives.
+- You can rename the workspace. It cannot be deleted; to close it, set Member, Guest and your custom roles to
+  *No access*. The files stay.
+- What people upload counts toward their own [storage limit](#files-and-folders).
+
+Command line: `fileparcel group workspace` shows the table, `fileparcel group workspace set guest none` changes it.
+Changing it needs *Manage groups*.
+
+### Open other people's files as an administrator
+
+**Admin → All files** lists every person's files and every team folder, with their size. Team folders you are not a
+member of are in your sidebar as well. You have *manage* access everywhere, and a note at the top reminds you when you
+are in someone else's files.
+
+- **What you open is recorded** in the audit log (`admin.file_access`). A link you create to someone's file is recorded
+  once, when you create it; its visits appear in the link's access log.
+- **Locked files stay closed.** What someone [locked with a password](#lock-files-and-folders-with-a-password), and the
+  content of a password-protected `.zip`, cannot be opened without the password. You can see that it exists, move it or
+  delete it.
+- **Search and Recent** cover your own spaces and what is shared with you; choose someone's files as the search location
+  to search there.
+- **Tell your users.** They should know that administrators can open their files, and that a password lock keeps
+  something private. To give up this access, set `auth.admin_can_access_files` to `false`
+  (Admin → Settings → Sign-in & security, or `fileparcel config set auth.admin_can_access_files false`).
 
 ### Confirming your identity (step-up)
 
@@ -1862,7 +1947,7 @@ version starts. Run the new release's `install.sh`, or `fileparcel upgrade filep
 *pre-upgrade* backup is made first, and if the new version does not come up, the previous one is put back
 and started again by itself. The steps, rolling back by hand and Docker are described under
 [Upgrade to a new version](INSTALL.md#upgrade-to-a-new-version); read
-[Before you upgrade](INSTALL.md#before-you-upgrade) and the release notes of the new version first.
+[Before you upgrade](INSTALL.md#before-you-upgrade) and the [changelog](../CHANGELOG.md) of the new version first.
 
 ---
 
@@ -2086,7 +2171,7 @@ sections (Admin → Settings → *section*).
 | `auth.lockout_threshold` | `10` | **Lockout threshold.** Consecutive failed sign-ins before an account is temporarily locked. Range 3–1000. |
 | `auth.lockout_base_min` | `15` | **Lockout duration (minutes).** First lockout duration; it doubles with every further lockout, up to 24 hours. Range 1–1440. |
 | `auth.stepup_min` | `10` | **Identity confirmation window (minutes).** How long sensitive actions stay unlocked after confirming your identity. Range 1–120. |
-| `auth.admin_can_access_files` | `false` | **Administrators can access all files.** Lets owners and admins manage every space; every such access is audited. Custom roles never get this. |
+| `auth.admin_can_access_files` | `true` | **Administrators can access all files.** Lets owners and admins open and manage every group folder and everyone's files; every such access is audited. Items locked with a password stay closed to them. Custom roles never get this. |
 
 #### Rate limits
 
@@ -2108,6 +2193,7 @@ sections (Admin → Settings → *section*).
 | `storage.max_file_gb` | `0` | **Maximum file size (GB).** Largest single file that can be stored (a zip-on-upload counts as one file; an upload is limited to 8 TiB per file anyway). 0 = unlimited. Range 0–8388608. |
 | `storage.trash_days` | `30` | **Trash retention (days).** Items in the trash are deleted permanently after this many days (daily job). 0 = keep until emptied. Range 0–3650. |
 | `storage.versions_keep` | `10` | **Versions to keep.** Number of versions kept per file, including the current one. Older versions are deleted. Range 1–1000. |
+| `storage.lock_idle_min` | `30` | **Close opened password locks after (minutes).** A file or folder locked with a password closes again when it has not been used for this long (and on sign-out, after 12 hours, or when the server restarts). Range 1–720. |
 | `storage.upload_parallel` | `4` | **Parallel upload parts.** How many 8 MiB parts a browser uploads at the same time. Range 1–16. |
 | `storage.upload_expiry_hours` | `48` | **Unfinished upload expiry (hours).** Uploads that are not completed within this time are cancelled and their partial data is deleted by the hourly maintenance job. Range 1–720. |
 | `storage.zip_compression` | `auto` | **Zip compression.** Compression of folder downloads and zip-on-upload: auto stores already-compressed types (photos, videos, archives, office files) and deflates the rest. One of: `auto`, `store`, `deflate`. |
@@ -2212,8 +2298,9 @@ vulnerability are in [`SECURITY.md`](SECURITY.md), the cryptographic formats in
   privilege changes, with idle and absolute timeouts; scoped, expiring API tokens stored as hashes.
 - **Authorization.** Every request is checked per item (no enumeration: items you cannot see answer
   "not found"); every account has one role, and the parts of the Admin area open per permission (custom roles
-  are never administrators, and account managers cannot give more than they have); administrators do not see
-  users' files unless explicitly configured, and then every access is audited; share links and archive tickets are unguessable (≥ 128-bit) and stored hashed.
+  are never administrators, and account managers cannot give more than they have); administrators can open users'
+  files unless you switch that off, every such access is audited, and content
+  [locked with a password](#lock-files-and-folders-with-a-password) stays closed to them; share links and archive tickets are unguessable (≥ 128-bit) and stored hashed.
 - **Web hardening.** A strict Content Security Policy without inline scripts or styles, with **Trusted
   Types** enforced; no third-party code, fonts or CDNs; CSRF protection by origin checks *and* a per-session
   token; `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer`, COOP/CORP. User content is
@@ -2222,7 +2309,8 @@ vulnerability are in [`SECURITY.md`](SECURITY.md), the cryptographic formats in
   passphrase-sealed master key, key rotation, encrypted backups. Names and metadata are not encrypted —
   use full-disk encryption as well. A [password-protected .zip](#password-protecting-the-zip) (AES-256) keeps
   files protected after they leave the server; its password is sealed while the zip is built and then
-  forgotten.
+  forgotten. A [password lock](#lock-files-and-folders-with-a-password) on a file or folder leaves the server without a
+  key of its own to the content.
 - **Accountability.** A hash-chained audit log of security-relevant actions; logs never contain secrets.
 - **Least privilege at runtime.** Runs as an unprivileged user with `umask 077`, refuses to run as root,
   confines all file access to its directory (traversal-proof `os.Root` for stored data); the system
@@ -2247,15 +2335,15 @@ module with its license (including indirect dependencies) is in [`THIRD_PARTY.md
 
 | Module | Version | License | Used for |
 |---|---|---|---|
-| [Go standard library](https://go.dev) | 1.27.1 | BSD-3-Clause | HTTP/2 server, TLS (incl. X25519MLKEM768), crypto (AES-GCM, ECDSA, HKDF, SHA-2), `os.Root`, embedded time zones |
-| [github.com/go-chi/chi/v5](https://github.com/go-chi/chi) | v5.3.2 | MIT | HTTP router |
+| [Go standard library](https://go.dev) | 1.27.5 | BSD-3-Clause | HTTP/2 server, TLS (incl. X25519MLKEM768), crypto (AES-GCM, ECDSA, HKDF, SHA-2), `os.Root`, embedded time zones |
+| [github.com/go-chi/chi/v5](https://github.com/go-chi/chi) | v5.5.0 | MIT | HTTP router |
 | [modernc.org/sqlite](https://gitlab.com/cznic/sqlite) | v1.59.0 | BSD-3-Clause (SQLite: public domain) | Embedded pure-Go SQLite database with FTS5 search |
-| [golang.org/x/crypto](https://pkg.go.dev/golang.org/x/crypto) | v0.57.0 | BSD-3-Clause | argon2id, ChaCha20-Poly1305 |
-| [golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys) | v0.48.0 | BSD-3-Clause | File locking, peer credentials, `mlock`, disk space, CPU feature detection |
-| [golang.org/x/term](https://pkg.go.dev/golang.org/x/term) | v0.46.0 | BSD-3-Clause | Password prompts without echo |
+| [golang.org/x/crypto](https://pkg.go.dev/golang.org/x/crypto) | v0.62.0 | BSD-3-Clause | argon2id, ChaCha20-Poly1305 |
+| [golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys) | v0.51.0 | BSD-3-Clause | File locking, peer credentials, `mlock`, disk space, CPU feature detection |
+| [golang.org/x/term](https://pkg.go.dev/golang.org/x/term) | v0.49.0 | BSD-3-Clause | Password prompts without echo |
 | [golang.org/x/time](https://pkg.go.dev/golang.org/x/time) | v0.16.0 | BSD-3-Clause | Rate limiting (token buckets) |
-| [golang.org/x/net](https://pkg.go.dev/golang.org/x/net) | v0.59.0 | BSD-3-Clause | IPv4/IPv6 multicast sockets for mDNS |
-| [golang.org/x/text](https://pkg.go.dev/golang.org/x/text) | v0.42.0 | BSD-3-Clause | Unicode normalisation and case folding of file names |
+| [golang.org/x/net](https://pkg.go.dev/golang.org/x/net) | v0.65.0 | BSD-3-Clause | IPv4/IPv6 multicast sockets for mDNS |
+| [golang.org/x/text](https://pkg.go.dev/golang.org/x/text) | v0.45.0 | BSD-3-Clause | Unicode normalisation and case folding of file names |
 | [golang.org/x/image](https://pkg.go.dev/golang.org/x/image) | v0.46.0 | BSD-3-Clause | WebP/BMP decoding and high-quality scaling for thumbnails |
 | [github.com/spf13/cobra](https://github.com/spf13/cobra) | v1.10.2 | Apache-2.0 | Command-line interface |
 | [github.com/spf13/pflag](https://github.com/spf13/pflag) | v1.0.9 | BSD-3-Clause | Command-line flags (used with cobra) |
@@ -2264,7 +2352,7 @@ module with its license (including indirect dependencies) is in [`THIRD_PARTY.md
 | [github.com/boombuler/barcode](https://github.com/boombuler/barcode) | v1.1.0 | MIT | QR code matrices (rendered to SVG and the terminal by FileParcel) |
 | [github.com/go-webauthn/webauthn](https://github.com/go-webauthn/webauthn) | v0.18.1 | BSD-3-Clause | Passkeys (WebAuthn) |
 | [filippo.io/age](https://github.com/FiloSottile/age) | v1.3.2 | BSD-3-Clause | Backup encryption |
-| [github.com/klauspost/compress](https://github.com/klauspost/compress) | v1.20.0 | BSD-3-Clause (parts Apache-2.0, MIT) | zstd for backups and static assets, fast Deflate for zips |
+| [github.com/klauspost/compress](https://github.com/klauspost/compress) | v1.20.2 | BSD-3-Clause (parts Apache-2.0, MIT) | zstd for backups and static assets, fast Deflate for zips |
 | [software.sslmate.com/src/go-pkcs12](https://github.com/SSLMate/go-pkcs12) | v0.7.3 | BSD-3-Clause | Client certificates as `.p12` files |
 | [github.com/caddyserver/certmagic](https://github.com/caddyserver/certmagic) | v0.25.4 | Apache-2.0 | ACME certificates (Let's Encrypt) and renewal |
 | [github.com/libdns/cloudflare](https://github.com/libdns/cloudflare) | v0.2.2 | MIT | ACME DNS challenge via Cloudflare |
@@ -2291,8 +2379,10 @@ talk to. Try them on your own setup before you depend on them:
   `network tailscale-serve status --refresh`), and open a share link from a phone outside your network.
 - **`.local` names on a Mac.** Publishing with the Mac's own `dns-sd` is tested only with a stand-in for it.
 
-And one limit of the design:
+And two limits of the design:
 
+- **A password lock protects content, not names.** The names, sizes and dates of locked files stay in the database, and
+  the server handles the content in readable form while someone has the item open. It is not end-to-end encryption.
 - **Client certificates are not tied to an account.** With `mtls.mode = required`, a device connects with
   any valid, unrevoked client certificate of an active user; it does not have to be a certificate of the
   account that then signs in there. The certificate keeps unknown devices out, the sign-in decides who you

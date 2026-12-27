@@ -2,6 +2,7 @@ package files
 
 import (
 	"context"
+	"crypto/hpke"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -24,7 +25,8 @@ import (
 // PermView; trashed items are skipped) calling fn for every live node,
 // parents before children, siblings ordered by name. Children are read in
 // keyset pages of 256 rows, so memory is bounded by depth × page size and
-// no transaction is held while fn runs. fn may return fs.SkipDir for a
+// no transaction is held while fn runs. Locked items inside the roots whose
+// password the session has not entered are left out. fn may return fs.SkipDir for a
 // folder to skip its contents; any other error stops the walk. The walk
 // stops when ctx is canceled.
 func (svc *Service) Walk(ctx context.Context, p *core.Principal, rootIDs []string, fn func(core.WalkEntry) error) error {
@@ -33,8 +35,10 @@ func (svc *Service) Walk(ctx context.Context, p *core.Principal, rootIDs []strin
 		return err
 	}
 	var roots []*nodeRow
+	var keys map[string]hpke.PrivateKey
 	if err := svc.read(ctx, p, func(o *op) error {
 		roots = roots[:0]
+		keys = o.svc.locks.keys(o.a.holder, o.now)
 		for _, id := range list {
 			n, err := o.authorize(id, core.PermView, authOpt{})
 			if err != nil {
@@ -46,7 +50,7 @@ func (svc *Service) Walk(ctx context.Context, p *core.Principal, rootIDs []strin
 	}); err != nil {
 		return err
 	}
-	return svc.walk(ctx, roots, fn)
+	return svc.walk(ctx, roots, func(n *nodeRow) bool { return n.LockID == "" || keys[n.LockID] != nil }, fn)
 }
 
 // walkFrame is one folder being walked.
@@ -63,8 +67,9 @@ type walkFrame struct {
 	done    bool
 }
 
-// walk visits roots and their live subtrees (see Walk).
-func (svc *Service) walk(ctx context.Context, roots []*nodeRow, fn func(core.WalkEntry) error) error {
+// walk visits roots and their live subtrees (see Walk), leaving out what
+// keep refuses.
+func (svc *Service) walk(ctx context.Context, roots []*nodeRow, keep func(*nodeRow) bool, fn func(core.WalkEntry) error) error {
 	for _, root := range roots {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -97,6 +102,9 @@ func (svc *Service) walk(ctx context.Context, roots []*nodeRow, fn func(core.Wal
 			}
 			child := f.page[f.idx]
 			f.idx++
+			if !keep(child) {
+				continue
+			}
 			child.Perm = max(child.Perm, f.perm)
 			err := fn(core.WalkEntry{Node: child.Node, Path: f.path + "/" + child.Name, Depth: f.depth + 1})
 			if errors.Is(err, fs.SkipDir) {
@@ -189,7 +197,7 @@ func (svc *Service) CreateArchiveTicket(ctx context.Context, p *core.Principal, 
 		return "", core.Invalid("format", "format must be zip or tar")
 	}
 	var itemNames []string
-	var userID string
+	var userID, holder string
 	if shareID == "" {
 		if err := svc.read(ctx, p, func(o *op) error {
 			itemNames = itemNames[:0]
@@ -198,9 +206,12 @@ func (svc *Service) CreateArchiveTicket(ctx context.Context, p *core.Principal, 
 				if err != nil {
 					return err
 				}
+				if err := o.requireOpenWithin(n); err != nil {
+					return err
+				}
 				itemNames = append(itemNames, n.Name)
 			}
-			userID = o.a.userID
+			userID, holder = o.a.userID, o.a.holder
 			return nil
 		}); err != nil {
 			return "", err
@@ -245,6 +256,9 @@ func (svc *Service) CreateArchiveTicket(ctx context.Context, p *core.Principal, 
 	if err != nil {
 		return "", err
 	}
+	// The download carries no session, only the ticket: remember (in memory)
+	// whose opened locks apply to it.
+	svc.locks.setTicket(string(ids.HashToken(ticket)), holder, now, now.Add(ticketTTL))
 	return ticket, nil
 }
 
@@ -307,6 +321,7 @@ func (svc *Service) ConsumeArchiveTicket(ctx context.Context, ticket string) (*c
 	if err != nil {
 		return nil, err
 	}
+	out.LockHolder = svc.locks.takeTicket(string(hash))
 	return out, nil
 }
 
@@ -325,7 +340,9 @@ func (svc *Service) PeekArchiveTicket(ctx context.Context, ticket string) (*core
 // (storage.zip_compression) or tar archive to w, walking the tree with
 // bounded memory. Permissions are checked again: a user ticket walks as
 // that user (PermView on every item; disabled users get 403), a share
-// ticket requires an active share containing every item. Folders become
+// ticket requires an active share containing every item. Items locked with
+// a password are left out of share archives; a user's ticket is refused when
+// it holds one that the session it was created in has not opened. Folders become
 // directory entries (so empty folders survive), names are sanitized and
 // de-duplicated by ziputil. Stops on ctx cancellation or write errors (the
 // archive is then incomplete: callers must abort the response).
@@ -339,6 +356,8 @@ func (svc *Service) WriteArchive(ctx context.Context, t *core.ArchiveTicket, w i
 	}
 	var roots []*nodeRow
 	var actorP *core.Principal
+	var keys map[string]hpke.PrivateKey
+	keep := func(n *nodeRow) bool { return n.LockID == "" } // public links
 	entry := core.AuditEntry{Action: core.ActArchiveDownload, TargetType: "archive", TargetName: t.Name}
 	switch {
 	case t.ShareID != "":
@@ -358,7 +377,7 @@ func (svc *Service) WriteArchive(ctx context.Context, t *core.ArchiveTicket, w i
 				if err != nil {
 					return err
 				}
-				if !in || n.TrashedAt != nil {
+				if !in || n.TrashedAt != nil || n.LockID != "" {
 					return notFound()
 				}
 				n.Perm = core.PermView
@@ -376,11 +395,21 @@ func (svc *Service) WriteArchive(ctx context.Context, t *core.ArchiveTicket, w i
 			}
 		}
 		actorP = p
+		// Everything is checked before the first byte; an item locked while
+		// the archive is written ends it (openBlob has no key for it).
+		keep = func(*nodeRow) bool { return true }
 		if err := svc.read(ctx, p, func(o *op) error {
 			roots = roots[:0]
+			if t.UserID != "" {
+				o.a.holder = t.LockHolder
+			}
+			keys = o.svc.locks.keys(o.a.holder, o.now)
 			for _, id := range list {
 				n, err := o.authorize(id, core.PermView, authOpt{})
 				if err != nil {
+					return err
+				}
+				if err := o.requireOpenWithin(n); err != nil {
 					return err
 				}
 				roots = append(roots, n)
@@ -409,7 +438,10 @@ func (svc *Service) WriteArchive(ctx context.Context, t *core.ArchiveTicket, w i
 		}
 		svc.record(context.WithoutCancel(ctx), actorP, entry)
 	}()
-	err = svc.walk(ctx, roots, func(e core.WalkEntry) error {
+	err = svc.walk(ctx, roots, keep, func(e core.WalkEntry) error {
+		if e.Node.LockID != "" && keys[e.Node.LockID] == nil {
+			return errNodeLocked(e.Node.Name)
+		}
 		mod := e.Node.UpdatedAt
 		if e.Node.ClientMtime != nil {
 			mod = *e.Node.ClientMtime
@@ -421,7 +453,7 @@ func (svc *Service) WriteArchive(ctx context.Context, t *core.ArchiveTicket, w i
 			files++
 			return aw.AddFile(e.Path, mod, 0, strings.NewReader(""))
 		}
-		r, err := svc.openBlob(ctx, e.Node.BlobID, e.Node.Size)
+		r, err := svc.openBlob(ctx, e.Node.BlobID, e.Node.Size, lockRef{id: e.Node.LockID, key: keys[e.Node.LockID]})
 		if err != nil {
 			return err
 		}

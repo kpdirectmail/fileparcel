@@ -127,11 +127,13 @@ func (s *Service) jobReencrypt(ctx context.Context, j core.JobHandle) error {
 }
 
 // candidateWhere selects the referenced ready blobs created before the
-// cutoff. The thumbnail test is a non-correlated IN (materialised once per
+// cutoff. Blobs of files locked with a password are left out: the server has
+// no key for them (DESIGN §7.9). The thumbnail test is a non-correlated IN (materialised once per
 // query) because nodes.thumb_blob_id is not indexed in schema 0001.
 const (
+	noLock         = `NOT EXISTS (SELECT 1 FROM blob_locks bl WHERE bl.blob_id = blobs.id)`
 	thumbIn        = `blobs.id IN (SELECT n.thumb_blob_id FROM nodes n WHERE n.thumb_blob_id IS NOT NULL)`
-	candidateWhere = `state = 'ready' AND created_at < ? AND (
+	candidateWhere = `state = 'ready' AND created_at < ? AND ` + noLock + ` AND (
 	EXISTS (SELECT 1 FROM file_versions v WHERE v.blob_id = blobs.id) OR ` + thumbIn + `)`
 )
 
@@ -218,7 +220,7 @@ func (s *Service) reencryptAll(ctx context.Context, cutoffMs int64, progress fun
 			switch {
 			case err == nil:
 				res.Reencrypted++
-			case errors.Is(err, errSkip), errors.Is(err, core.ErrNotFound):
+			case errors.Is(err, errSkip), errors.Is(err, core.ErrNotFound), errors.Is(err, core.ErrNodeLocked):
 				res.Skipped++
 			case errors.Is(err, core.ErrCorrupt):
 				res.Failed++
@@ -261,6 +263,13 @@ func (s *Service) reencryptOne(ctx context.Context, c candidate) error {
 	var swapped int64
 	err = s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
 		swapped = 0
+		// A password may have been put on the file while its content was
+		// copied: the copy has a key the server can read, so it must not
+		// take the place of the locked one.
+		var locked bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM blob_locks WHERE blob_id = ?)`, oldID).Scan(&locked); err != nil || locked {
+			return err
+		}
 		r1, err := tx.ExecContext(ctx, `UPDATE file_versions SET blob_id = ? WHERE blob_id = ?`, newID, oldID)
 		if err != nil {
 			return err
@@ -282,7 +291,7 @@ func (s *Service) reencryptOne(ctx context.Context, c candidate) error {
 		}
 		return fmt.Errorf("keys: swap blob references: %w", err)
 	}
-	if swapped == 0 { // purged meanwhile
+	if swapped == 0 { // purged or locked meanwhile
 		if derr := s.blobs.Delete(context.WithoutCancel(ctx), newID); derr != nil {
 			s.log.Warn("cannot remove the unused re-encrypted blob (GC will)", "blob", newID, "err", derr)
 		}

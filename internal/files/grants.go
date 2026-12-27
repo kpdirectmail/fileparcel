@@ -40,7 +40,7 @@ func (svc *Service) Grants(ctx context.Context, p *core.Principal, id string) ([
 	err := svc.read(ctx, p, func(o *op) error {
 		// Listing grants is a read: a token needs files:read, like the other
 		// reads, even though the node needs PermManage.
-		n, err := o.authorize(id, core.PermManage, authOpt{scope: core.ScopeFilesRead})
+		n, err := o.authorize(id, core.PermManage, authOpt{scope: core.ScopeFilesRead, lock: lockItem})
 		if err != nil {
 			return err
 		}
@@ -105,7 +105,7 @@ func (svc *Service) SetGrant(ctx context.Context, p *core.Principal, id string, 
 	}
 	var out *core.Grant
 	err := svc.write(ctx, p, func(o *op) error {
-		n, err := o.authorize(id, core.PermManage, authOpt{})
+		n, err := o.authorize(id, core.PermManage, authOpt{lock: lockItem})
 		if err != nil {
 			return err
 		}
@@ -230,7 +230,7 @@ func grantRolePerm(role string) core.Perm {
 // on id (PermManage; inherited grants are removed on their own node).
 func (svc *Service) RemoveGrant(ctx context.Context, p *core.Principal, id, grantID string) error {
 	return svc.write(ctx, p, func(o *op) error {
-		n, err := o.authorize(id, core.PermManage, authOpt{})
+		n, err := o.authorize(id, core.PermManage, authOpt{lock: lockItem})
 		if err != nil {
 			return err
 		}

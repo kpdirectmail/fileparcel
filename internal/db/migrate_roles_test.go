@@ -46,7 +46,7 @@ func TestMigration0002(t *testing.T) {
 		('gnt_u','nod_g','user','usr_g','viewer',?1,NULL), ('gnt_g','nod_g','group','grp_2','editor',?1,?2)`,
 		now, now+3_600_000)
 	must(`INSERT INTO invites(id, token_hash, token_enc, role, created_at, expires_at) VALUES ('inv_a',X'01','v1:x','admin',?1,?1)`, now)
-	if applied, err := d.Migrate(ctx); err != nil || !slices.Equal(applied, []int{2, 3, 4}) {
+	if applied, err := d.Migrate(ctx); err != nil || !slices.Equal(applied, []int{2, 3, 4, 5}) {
 		t.Fatalf("migrate: %v %v", applied, err)
 	}
 	if got := dump(t, d, `SELECT id, subject_type, subject_id, role FROM node_grants ORDER BY id`); got != "gnt_g|group|grp_2|editor\ngnt_u|user|usr_g|viewer" {
@@ -139,6 +139,11 @@ func TestMigration0002(t *testing.T) {
 	} {
 		plan := dump(t, d, `EXPLAIN QUERY PLAN `+q)
 		for _, line := range strings.Split(plan, "\n") {
+			// The members of the public workspace (0005) are all accounts: once the
+			// group turns out to be that one, reading them all is the answer.
+			if strings.HasSuffix(line, "SCAN u") && strings.Contains(plan, "SEARCH g USING INDEX groups_everyone") {
+				continue
+			}
 			if strings.Contains(line, "SCAN ") && !strings.Contains(line, "SCAN effective_group_members") {
 				t.Errorf("%s scans a table:\n%s", q, plan)
 				break

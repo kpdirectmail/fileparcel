@@ -27,10 +27,10 @@ func TestMigrationsContiguous(t *testing.T) {
 		}
 		got = append(got, m.Name)
 	}
-	if want := []string{"init", "roles", "zip_password", "fts_name_key"}; !slices.Equal(got, want) {
+	if want := []string{"init", "roles", "zip_password", "fts_name_key", "locks_public_quota"}; !slices.Equal(got, want) {
 		t.Fatalf("embedded migrations %v, want %v", got, want)
 	}
-	if LatestVersion() != 4 {
+	if LatestVersion() != 5 {
 		t.Fatalf("LatestVersion %d", LatestVersion())
 	}
 	sql := func(s string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(s)} }
@@ -74,10 +74,10 @@ func TestMigrateFresh(t *testing.T) {
 	ctx := context.Background()
 	d := openRaw(t)
 	applied, err := d.Migrate(ctx)
-	if err != nil || !slices.Equal(applied, []int{1, 2, 3, 4}) {
+	if err != nil || !slices.Equal(applied, []int{1, 2, 3, 4, 5}) {
 		t.Fatalf("migrate: %v %v", applied, err)
 	}
-	if got := recorded(t, d); got != "1 init, 2 roles, 3 zip_password, 4 fts_name_key" {
+	if got := recorded(t, d); got != "1 init, 2 roles, 3 zip_password, 4 fts_name_key, 5 locks_public_quota" {
 		t.Fatalf("schema_migrations: %s", got)
 	}
 	for _, obj := range []struct{ typ, name string }{
@@ -110,7 +110,7 @@ func TestMigrateFresh(t *testing.T) {
 	if applied, err := d.Migrate(ctx); err != nil || len(applied) != 0 {
 		t.Fatalf("second migrate: %v %v", applied, err)
 	}
-	if v, err := d.SchemaVersion(ctx); err != nil || v != 4 {
+	if v, err := d.SchemaVersion(ctx); err != nil || v != 5 {
 		t.Fatalf("schema version %d %v", v, err)
 	}
 }
@@ -185,10 +185,10 @@ func TestMigrateSetBased(t *testing.T) {
 		t.Fatal(err)
 	}
 	applied, err := d.Migrate(ctx)
-	if err != nil || !slices.Equal(applied, []int{2, 3}) {
+	if err != nil || !slices.Equal(applied, []int{2, 3, 5}) {
 		t.Fatalf("migrate: %v %v", applied, err)
 	}
-	if got := recorded(t, d); got != "1 init, 2 roles, 3 zip_password, 4 fts_name_key" {
+	if got := recorded(t, d); got != "1 init, 2 roles, 3 zip_password, 4 fts_name_key, 5 locks_public_quota" {
 		t.Fatalf("schema_migrations: %s", got)
 	}
 	checkIntegrity(t, d)
@@ -204,13 +204,13 @@ func TestMigrateSetBased(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if applied, err := d.Migrate(ctx); err != nil || !slices.Equal(applied, []int{3, 4}) {
+	if applied, err := d.Migrate(ctx); err != nil || !slices.Equal(applied, []int{3, 4, 5}) {
 		t.Fatalf("migrate with an unnamed row: %v %v", applied, err)
 	}
 }
 
 // A version-1 (v3) database with data in every table the new migrations
-// touch migrates to 4 without losing or changing a row.
+// touch migrates to 5 without losing or changing a row.
 func TestMigrateFromV1(t *testing.T) {
 	ctx := context.Background()
 	d := v1DB(t)
@@ -230,14 +230,18 @@ func TestMigrateFromV1(t *testing.T) {
 		`INSERT INTO spaces(id, kind, group_id, name, created_at) VALUES ('spc_g','group','grp_1','Design',?1)`,
 		`INSERT INTO nodes(id, space_id, parent_id, kind, name, name_key, created_at, updated_at) VALUES
 			('nod_ur','spc_u',NULL,'folder','','',?1,?1), ('nod_gr','spc_g',NULL,'folder','','',?1,?1),
-			('nod_f','spc_u','nod_ur','file','Straße.txt','strasse.txt',?1,?1)`,
+			('nod_f','spc_u','nod_ur','file','Straße.txt','strasse.txt',?1,?1),
+			('nod_t','spc_g','nod_gr','file','team.txt','team.txt',?1,?1)`,
 		`INSERT INTO keyring(id, purpose, mk_id, wrapped, state, created_at) VALUES ('kek_1','blob','mk_1',X'00','active',?1)`,
 		`INSERT INTO blobs(id, state, size, cipher, kek_id, wrapped_dek, created_at) VALUES ('b1','ready',5,1,'kek_1',X'00',?1)`,
-		`INSERT INTO file_versions(id, node_id, blob_id, size, created_at, created_by) VALUES ('ver_1','nod_f','b1',5,?1,'usr_m')`,
+		`INSERT INTO file_versions(id, node_id, blob_id, size, created_at, created_by) VALUES ('ver_1','nod_f','b1',5,?1,'usr_m'),
+			('ver_2','nod_t','b1',5,?1,'usr_a'), ('ver_3','nod_t','b1',5,?1,'usr_m'), ('ver_4','nod_t','b1',5,?1,NULL)`,
 		`INSERT INTO node_grants(id, node_id, subject_type, subject_id, role, created_by, created_at, expires_at) VALUES
 			('gnt_u','nod_f','user','usr_g','viewer','usr_m',?1,NULL), ('gnt_g','nod_ur','group','grp_1','editor','usr_m',?1,?2)`,
 		`INSERT INTO upload_batches(id, user_id, folder_id, mode, zip_name, conflict, state, created_at, updated_at, expires_at)
 			VALUES ('upb_1','usr_m','nod_ur','zip','Trip','rename','open',?1,?1,?1)`,
+		`INSERT INTO shares(id, kind, node_id, created_by, token_hash, token_enc, created_at, updated_at) VALUES
+			('shr_a','link','nod_t','usr_a',X'e1','v1:x',?1,?1), ('shr_m','link','nod_f','usr_m',X'e2','v1:x',?1,?1)`,
 	}
 	for _, q := range seedSQL {
 		if _, err := d.Exec(ctx, q, now, exp); err != nil {
@@ -253,7 +257,7 @@ func TestMigrateFromV1(t *testing.T) {
 	grantsBefore := dump(t, d, `SELECT id, node_id, subject_type, subject_id, role, created_by, created_at, coalesce(expires_at, 0) FROM node_grants ORDER BY id`)
 
 	applied, err := d.Migrate(ctx)
-	if err != nil || !slices.Equal(applied, []int{2, 3, 4}) {
+	if err != nil || !slices.Equal(applied, []int{2, 3, 4, 5}) {
 		t.Fatalf("migrate: %v %v", applied, err)
 	}
 	for _, tb := range tables {
@@ -274,12 +278,65 @@ func TestMigrateFromV1(t *testing.T) {
 	if got := dump(t, d, `SELECT count(*) FROM upload_batches WHERE zip_encryption IS NULL AND zip_password_enc IS NULL`); got != "1" {
 		t.Errorf("upload_batches: %s", got)
 	}
-	if got := dump(t, d, `SELECT count(*) FROM file_versions WHERE zip_encryption IS NULL`); got != "1" {
+	if got := dump(t, d, `SELECT count(*) FROM file_versions WHERE zip_encryption IS NULL`); got != "4" {
 		t.Errorf("file_versions: %s", got)
 	}
 	// The view returns the direct membership.
 	if got := dump(t, d, `SELECT group_id, user_id, role, source, coalesce(via_role_id, '-') FROM effective_group_members`); got != "grp_1|usr_m|manager|direct|-" {
 		t.Errorf("effective_group_members: %s", got)
+	}
+	// 0005: what is in group folders counts for the person who uploaded it; the
+	// personal file stays with its owner alone. Nothing is locked.
+	if got := dump(t, d, `SELECT id, coalesce(charged_to, '-') FROM file_versions ORDER BY id`); got != "ver_1|-\nver_2|usr_a\nver_3|usr_m\nver_4|-" {
+		t.Errorf("charged_to: %s", got)
+	}
+	if got := dump(t, d, `SELECT id, shared_used_bytes FROM users ORDER BY id`); got != "usr_a|5\nusr_g|0\nusr_m|5\nusr_o|0" {
+		t.Errorf("shared_used_bytes: %s", got)
+	}
+	if got := dump(t, d, `SELECT (SELECT count(*) FROM nodes WHERE lock_id IS NOT NULL), (SELECT count(*) FROM groups WHERE everyone = 1)`); got != "0|0" {
+		t.Errorf("locks, public workspaces: %s", got)
+	}
+	if got := dump(t, d, `SELECT role, access FROM workspace_access ORDER BY role`); got != "admin|manage\nguest|view\nmember|edit\nowner|manage" {
+		t.Errorf("workspace_access: %s", got)
+	}
+	// Administrators' links did not use the access to everyone's files (it was
+	// off), and the database is rewritten once.
+	if got := dump(t, d, `SELECT id, via_admin FROM shares ORDER BY id`); got != "shr_a|0\nshr_m|0" {
+		t.Errorf("via_admin: %s", got)
+	}
+	for _, want := range []bool{true, false} {
+		if did, err := d.VacuumIfDue(ctx); err != nil || did != want {
+			t.Errorf("vacuum: %v %v, want %v", did, err, want)
+		}
+	}
+	// The triggers follow every way a version can come and go.
+	for _, q := range []string{
+		`INSERT INTO file_versions(id, node_id, blob_id, size, created_at, charged_to) VALUES ('ver_5','nod_t','b1',7,0,'usr_g')`,
+		`UPDATE file_versions SET charged_to = 'usr_o' WHERE id = 'ver_3'`,
+		`DELETE FROM file_versions WHERE id = 'ver_2'`,
+	} {
+		if _, err := d.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if got := dump(t, d, `SELECT id, shared_used_bytes FROM users ORDER BY id`); got != "usr_a|0\nusr_g|7\nusr_m|0\nusr_o|5" {
+		t.Errorf("shared_used_bytes after changes: %s", got)
+	}
+	if _, err := d.Exec(ctx, `DELETE FROM nodes WHERE id = 'nod_t'`); err != nil { // cascade
+		t.Fatal(err)
+	}
+	if got := dump(t, d, `SELECT sum(shared_used_bytes) FROM users`); got != "0" {
+		t.Errorf("shared_used_bytes after the cascade: %s", got)
+	}
+	// One public workspace at most.
+	if _, err := d.Exec(ctx, `UPDATE groups SET everyone = 1 WHERE id = 'grp_1'`); err != nil {
+		t.Fatal(err)
+	}
+	if got := dump(t, d, `SELECT user_id, role FROM effective_group_members WHERE source = 'everyone' ORDER BY user_id`); got != "usr_a|manager\nusr_g|viewer\nusr_m|member\nusr_o|manager" {
+		t.Errorf("everyone: %s", got)
+	}
+	if _, err := d.Exec(ctx, `INSERT INTO groups(id, name, created_at, everyone) VALUES ('grp_2','Second',0,1)`); err == nil {
+		t.Error("a second public workspace was accepted")
 	}
 	// The rebuilt node_grants takes the new subject and level, and still refuses others.
 	if _, err := d.Exec(ctx, `INSERT INTO roles(id, name, base, created_at, updated_at) VALUES ('rol_0123456789abcdefghjkmnpqrs','Finance','member',?1,?1)`, now); err != nil {

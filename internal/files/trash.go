@@ -43,7 +43,7 @@ func (svc *Service) Trash(ctx context.Context, p *core.Principal, idList []strin
 			return err
 		}
 		for _, id := range items {
-			n, err := o.authorize(id, core.PermEdit, authOpt{allowTrashed: true})
+			n, err := o.authorize(id, core.PermEdit, authOpt{allowTrashed: true, lock: lockItem})
 			if err != nil {
 				return err
 			}
@@ -104,7 +104,7 @@ func (svc *Service) Restore(ctx context.Context, p *core.Principal, idList []str
 }
 
 func (o *op) restoreOne(id string) (*nodeRow, error) {
-	n, err := o.authorize(id, core.PermEdit, authOpt{allowTrashed: true})
+	n, err := o.authorize(id, core.PermEdit, authOpt{allowTrashed: true, lock: lockItem})
 	if err != nil {
 		return nil, err
 	}
@@ -117,6 +117,10 @@ func (o *op) restoreOne(id string) (*nodeRow, error) {
 		return nil, err
 	}
 	if parent == nil || parent.TrashedAt != nil {
+		if n.LockID != "" && !n.Locked {
+			// On its own it would come back as an ordinary, readable file.
+			return nil, core.Errorf(core.ErrConflict, "“%s” is part of a locked folder that is in the trash: restore that folder first", n.Name)
+		}
 		if target, err = o.rootOf(n.SpaceID); err != nil {
 			return nil, err
 		}
@@ -181,7 +185,9 @@ func (svc *Service) Purge(ctx context.Context, p *core.Principal, idList []strin
 	// nothing — it could not, back when the whole call was one transaction.
 	if err := svc.read(ctx, p, func(o *op) error {
 		for _, id := range list {
-			n, err := o.authorize(id, core.PermEdit, authOpt{allowTrashed: true})
+			// lockAny: deleting shows nothing, and a forgotten password must not
+			// make an item permanent.
+			n, err := o.authorize(id, core.PermEdit, authOpt{allowTrashed: true, lock: lockAny})
 			if err != nil {
 				return err
 			}
@@ -226,7 +232,7 @@ func (svc *Service) purgeRoot(ctx context.Context, p *core.Principal, id, reason
 		err := svc.write(ctx, p, func(o *op) error {
 			// Purge's validation pass audited any use of the admin override
 			// (every chunk is a new transaction with a new actor).
-			n, err := o.authorize(id, core.PermEdit, authOpt{allowTrashed: true, noAdminAudit: true})
+			n, err := o.authorize(id, core.PermEdit, authOpt{allowTrashed: true, noAdminAudit: true, lock: lockAny})
 			if err != nil {
 				return err
 			}
@@ -439,9 +445,10 @@ func (svc *Service) ListTrash(ctx context.Context, p *core.Principal, q core.Lis
 			return err
 		}
 		scope, sargs := o.trashScope()
+		lcond, largs := o.lockCond()
 		rows, next, err := o.runList(listSpec{
-			where: "n.trash_root = 1 AND n.trashed_at IS NOT NULL AND " + scope + kcond,
-			args:  append(sargs, kargs...),
+			where: "n.trash_root = 1 AND n.trashed_at IS NOT NULL AND " + scope + kcond + " AND " + lcond,
+			args:  append(append(sargs, kargs...), largs...),
 			sort:  sort, desc: desc, cursor: q.Cursor, limit: q.EffectiveLimit(), folderFirst: true,
 		})
 		if err != nil {

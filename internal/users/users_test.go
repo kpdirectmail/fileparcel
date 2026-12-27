@@ -691,8 +691,12 @@ func TestLookup(t *testing.T) {
 	if got := names("r_"); !slices.Equal(got, []string{"under_score"}) {
 		t.Fatalf("underscore not literal: %v", got)
 	}
-	if _, err := te.svc.Lookup(ctx, as(m), "m"); !errors.Is(err, core.ErrInvalid) {
-		t.Fatalf("1 char: %v", err)
+	if got := names("m"); len(got) == 0 {
+		t.Fatal("one character finds nobody")
+	}
+	// Nothing typed yet: the first accounts by name, for the pickers' dropdown.
+	if got := names(""); len(got) < 2 || !slices.IsSorted(got) {
+		t.Fatalf("empty search: %v", got)
 	}
 	if _, err := te.svc.Lookup(ctx, as(g), "mar"); !errors.Is(err, core.ErrForbidden) {
 		t.Fatalf("guest: %v", err)

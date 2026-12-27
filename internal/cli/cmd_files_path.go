@@ -208,6 +208,9 @@ func (r *resolver) load(ctx context.Context) error {
 	r.prefixes = map[string]string{}
 	for _, s := range spaces {
 		r.prefixes[s.ID] = "/" + s.Name
+		if s.Kind == core.SpaceUser && s.OwnerName != "" { // someone else's, seen by an administrator
+			r.prefixes[s.ID] = s.OwnerName + ":/" + s.Name
+		}
 	}
 	for _, s := range spaces {
 		if s.Kind == core.SpaceGroup {

@@ -14,6 +14,7 @@ import (
 // 403 for insufficient permissions.
 func TestPermissionMatrix(t *testing.T) {
 	e := newEnv(t)
+	e.settings.set(settingAdminAccess, false) // on by default; the override is tested below
 	owner := e.user("owner", core.RoleMember)
 	manager := e.user("manager", core.RoleMember)
 	member := e.user("member", core.RoleMember)

@@ -61,7 +61,7 @@ func TestScratchWired(t *testing.T) {
 	}
 	p.Via = core.ViaSession
 	spaces, err := d.Files.Spaces(ctx, p)
-	if err != nil || len(spaces) != 1 {
+	if err != nil || len(spaces) != 2 || spaces[0].OwnerUserID != u.ID || !spaces[1].Public || !spaces[1].Member { // own, public workspace
 		t.Fatalf("spaces %v %v", spaces, err)
 	}
 	root := spaces[0].RootID

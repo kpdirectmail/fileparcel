@@ -39,6 +39,8 @@ const (
 	ActGroupMemberRemove = "group.member_remove"
 	ActGroupRoleSet      = "group.role_set"    // a custom role became a member (or manager) of a group
 	ActGroupRoleRemove   = "group.role_remove" // a custom role was removed from a group
+	// ActGroupWorkspaceAccess: what a role may do in the public workspace changed.
+	ActGroupWorkspaceAccess = "group.workspace_access"
 
 	ActRoleCreate = "role.create"
 	ActRoleUpdate = "role.update"
@@ -53,6 +55,11 @@ const (
 	ActFileRestore        = "file.restore"
 	ActFilePurge          = "file.purge"
 	ActFileVersionRestore = "file.version_restore"
+	ActFileLock           = "file.lock"        // a password was put on a file or folder
+	ActFileLockOpen       = "file.lock_open"   // the password was entered
+	ActFileLockFail       = "file.lock_fail"   // a wrong password was entered
+	ActFileLockChange     = "file.lock_change" // the password or its hint changed
+	ActFileLockRemove     = "file.lock_remove" // the password was removed
 	ActFolderCreate       = "folder.create"
 	ActGrantSet           = "grant.set"
 	ActGrantRemove        = "grant.remove"

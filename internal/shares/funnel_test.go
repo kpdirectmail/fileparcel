@@ -2,7 +2,10 @@ package shares
 
 import (
 	"context"
+	"fileparcel/internal/crypt"
 	"net/netip"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -151,6 +154,51 @@ func TestIsPublicCookie(t *testing.T) {
 	} {
 		if got := IsPublicCookie(name); got != want {
 			t.Errorf("IsPublicCookie(%q) = %v", name, got)
+		}
+	}
+}
+
+// Guesses sent at the same time share the allowance too: no more of them run
+// than the share has tokens, however slow the check is.
+func TestSharePasswordGuessesInParallel(t *testing.T) {
+	f := setup(t)
+	file := f.PutFile(f.aliceRoot, "x.txt", []byte("x"))
+	_, tok := f.create(f.P(f.alice), core.ShareInput{NodeID: file.ID, Password: "open sesame"})
+	s, _, _ := f.svc.Resolve(f.ctx, tok)
+	var checked atomic.Int64
+	verify := f.svc.verifyPassword
+	f.svc.verifyPassword = func(ctx context.Context, phc, pw string) (bool, bool, error) {
+		checked.Add(1)
+		time.Sleep(50 * time.Millisecond)
+		return verify(ctx, phc, pw)
+	}
+	wave := func(pw string) int64 {
+		checked.Store(0)
+		var wg sync.WaitGroup
+		for i := range 40 {
+			wg.Go(func() {
+				_ = f.svc.CheckPassword(f.ctx, s, pw, core.ReqMeta{IP: netip.AddrFrom4([4]byte{203, 0, 113, byte(i)}), Ingress: core.IngressFunnel})
+			})
+		}
+		wg.Wait()
+		return checked.Load()
+	}
+	if n := wave("guess"); n != ratelimit.FunnelSharePWBurst {
+		t.Fatalf("%d guesses checked, want %d", n, ratelimit.FunnelSharePWBurst)
+	}
+	f.Clock.Advance(3*time.Minute + time.Second) // one token
+	if n := wave("guess"); n != 1 {
+		t.Fatalf("%d guesses checked with one token", n)
+	}
+	// A right password costs nothing, and neither does a check that never ran.
+	f.Clock.Advance(3*time.Minute + time.Second)
+	f.svc.verifyPassword = func(context.Context, string, string) (bool, bool, error) { return false, false, crypt.ErrArgonBusy }
+	meta := core.ReqMeta{IP: netip.MustParseAddr("198.51.100.7"), Ingress: core.IngressFunnel}
+	wantCode(t, f.svc.CheckPassword(f.ctx, s, "open sesame", meta), core.ErrUnavailable)
+	f.svc.verifyPassword = verify
+	for range 3 {
+		if err := f.svc.CheckPassword(f.ctx, s, "open sesame", meta); err != nil {
+			t.Fatalf("right password: %v", err)
 		}
 	}
 }

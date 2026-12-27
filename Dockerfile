@@ -10,7 +10,7 @@
 #
 # See docker-compose.yml and docs/INSTALL.md ("Run FileParcel in Docker") for running it.
 
-FROM --platform=$BUILDPLATFORM golang:1.27.1 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5 AS build
 ARG TARGETOS TARGETARCH TARGETVARIANT VERSION=dev COMMIT=unknown DATE=
 WORKDIR /src
 ENV GOTOOLCHAIN=local

@@ -131,6 +131,13 @@ type BlobStore interface {
 	Reencrypt(ctx context.Context, blobID string) (newID string, err error)
 }
 
+// SparseBlobStore is implemented by blob stores that can start a parted blob
+// without reserving its disk space: for uploads of anonymous visitors, who
+// must not be able to take space they never fill.
+type SparseBlobStore interface {
+	CreatePartedSparse(ctx context.Context, size int64) (PartedBlob, error)
+}
+
 // PartSize is the fixed upload part size: 8 MiB = 128 segments of 64 KiB.
 const PartSize = 8 << 20
 
@@ -223,6 +230,10 @@ type Users interface {
 	SetRoleGroup(ctx context.Context, by *Principal, roleID, groupID, memberRole string) (*RoleGroup, error)
 	RemoveRoleGroup(ctx context.Context, by *Principal, roleID, groupID string) error
 	GroupsOf(ctx context.Context, userID string) ([]AccessGroup, error) // effective memberships with sources
+
+	// ---- public workspace (DESIGN §6c) ----
+	Workspace(ctx context.Context) (*Workspace, error)
+	SetWorkspace(ctx context.Context, by *Principal, in WorkspaceInput) (*Workspace, error)
 }
 
 // ---------- auth ----------

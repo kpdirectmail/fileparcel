@@ -37,8 +37,9 @@ r = c.api("GET", "/spaces")
 check("GET /spaces 200", r.status == 200, "%d %s" % (r.status, r.text()[:200]))
 spaces = r.json()
 spaces = spaces["items"] if isinstance(spaces, dict) else spaces
-mine = [s for s in spaces if s.get("kind") == "user"]
-check("personal space present", len(mine) == 1, str(spaces)[:400])
+# an administrator sees everyone's spaces (auth.admin_can_access_files); "member" marks their own
+mine = [s for s in spaces if s.get("kind") == "user" and s.get("member")]
+check("personal space present", len(mine) == 1 and spaces[0] == mine[0], str(spaces)[:400])
 ROOT = mine[0]["root_id"] if mine else ""
 SPACE = mine[0]["id"] if mine else ""
 check("space has root_id", bool(ROOT), mine[0] if mine else None)

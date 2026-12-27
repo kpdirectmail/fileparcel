@@ -98,6 +98,9 @@ func TestAdminGrantsRoute(t *testing.T) {
 	// An administrator without the files override may not see alice's
 	// folder: the grant is only counted.
 	admin := e.user("adam", core.RoleAdmin)
+	e.settings.mu.Lock()
+	e.settings.m["auth.admin_can_access_files"] = false
+	e.settings.mu.Unlock()
 	e.req(admin.Principal, "GET", "/api/v1/admin/grants?subject_type=role&subject_id="+roleID, nil).expect(t, 200).json(t, &res)
 	if len(res.Items) != 0 || res.Hidden != 1 {
 		t.Fatalf("admin without the override %+v", res)

@@ -976,6 +976,14 @@ func (s *Users) GroupsOf(context.Context, string) ([]core.AccessGroup, error) {
 	return []core.AccessGroup{}, nil
 }
 
+// Workspace implements core.Users (this double has no groups).
+func (s *Users) Workspace(context.Context) (*core.Workspace, error) { return nil, ErrUnsupported }
+
+// SetWorkspace implements core.Users.
+func (s *Users) SetWorkspace(context.Context, *core.Principal, core.WorkspaceInput) (*core.Workspace, error) {
+	return nil, ErrUnsupported
+}
+
 var _ core.Users = (*Users)(nil)
 
 // ErrUnsupported is returned by the methods of the test doubles that the

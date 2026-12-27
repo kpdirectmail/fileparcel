@@ -71,6 +71,10 @@ var (
 	ErrPrecondition      = &Error{Code: "precondition_failed", Status: http.StatusPreconditionFailed, Message: "precondition failed"}
 	ErrNotImplemented    = &Error{Code: "not_implemented", Status: http.StatusNotImplemented, Message: "not implemented"}
 	ErrUnavailable       = &Error{Code: "unavailable", Status: http.StatusServiceUnavailable, Message: "service unavailable"}
+	// ErrNodeLocked refuses the content of a file or folder that is locked
+	// with a password this session has not entered (DESIGN §7.9). It is not
+	// ErrKeysLocked, which is about the whole server.
+	ErrNodeLocked = &Error{Code: "node_locked", Status: http.StatusLocked, Message: "this item is locked with a password"}
 	// ErrPasswordChangeRequired refuses a session whose password was set by an
 	// administrator or the installer until the user chooses their own
 	// (Principal.MustChangePassword, DESIGN §9.3).

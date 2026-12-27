@@ -46,6 +46,7 @@ const (
 	PrefixMasterKey    = "mk"  // master key id (meta.mk_id)
 	PrefixRecoveryCode = "rcv" // recovery_codes (not listed in DESIGN §6; added by foundation)
 	PrefixRole         = "rol" // roles (custom)
+	PrefixLock         = "lck" // node_locks (password locks on files and folders)
 )
 
 // SuffixLen is the length of the base32 part of a typed ID.

@@ -624,6 +624,29 @@ func (s *Service) NewDEK(blobID []byte) (dek, wrapped []byte, kekID string, err 
 	return dek, crypt.Seal(k.aead, dek, aad), k.id, nil
 }
 
+// WrapDEK wraps an existing DEK under the active blob KEK, as NewDEK does for
+// a fresh one (core.DEKWrapper: removing a password lock gives the server its
+// copy of the key back).
+func (s *Service) WrapDEK(blobID, dek []byte) (wrapped []byte, kekID string, err error) {
+	aad, err := dekAAD(blobID)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(dek) != secretSize {
+		return nil, "", core.Wrap(core.ErrCorrupt, "blob key has the wrong size", nil)
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.m == nil {
+		return nil, "", errLocked
+	}
+	k := s.m.active[core.KEKBlob]
+	if k == nil {
+		return nil, "", core.Wrap(core.ErrCorrupt, "no active blob key", nil)
+	}
+	return crypt.Seal(k.aead, dek, aad), k.id, nil
+}
+
 // UnwrapDEK unwraps a blob's DEK. Unknown KEKs and authentication failures
 // return core.ErrCorrupt.
 func (s *Service) UnwrapDEK(blobID []byte, kekID string, wrapped []byte) ([]byte, error) {

@@ -11,6 +11,8 @@
  * Data: GET /nodes/{id}, GET /nodes/{id}/breadcrumbs, GET /nodes/{id}/children?sort=&desc=&cursor= (all pages,
  * streamed into the virtual list as they arrive). Mutations go through components/file-actions.js; uploads land here
  * through nav.js `currentFolder` (upload/manager.js reads it). Refreshes on the in-app "files.changed" event.
+ * A folder locked with a password (423 node_locked, DESIGN §7.9) shows the password form instead of its content, also
+ * when the lock closes while the page is open. Administrators looking at a space that is not theirs are told so.
  * Layout: breadcrumbs + title + actions, toolbar (count, sort, list/grid, details), selection bar, the list, and a
  * details side panel on wide screens (a dialog elsewhere). Drag rows onto a folder or a breadcrumb to move them.
  * @module pages/files
@@ -18,12 +20,13 @@
 import { h, icon, replace } from '../core/dom.js';
 import { api, itemsOf, errorMessage, ApiError } from '../core/api.js';
 import { navigate, setTitle } from '../core/router.js';
-import { events, persisted, session } from '../core/store.js';
+import { events, persisted } from '../core/store.js';
 import { register } from '../core/keys.js';
 import { plural, number } from '../core/format.js';
-import { can, spaces as loadSpaces, spaceLabel, homeSpace, nodeHref } from '../core/nodes.js';
+import { can, spaces as loadSpaces, spaceLabel, homeSpace, isSharedOrOwn, isClosed, nodeHref } from '../core/nodes.js';
 import { fileView, acceptNodeDrop } from '../components/file-view.js';
 import { fileActions } from '../components/file-actions.js';
+import { closeLock, isLockedError, lockInfo, lockMenuItems, lockPanel } from '../components/lock.js';
 import { nodeDetails, openDetailsDialog } from '../components/details-panel.js';
 import { selectionBar, sortButton, viewToggle, viewPref } from '../components/node-list.js';
 import { emptyState } from '../components/empty-state.js';
@@ -79,6 +82,7 @@ export async function mount(root, ctx) {
   const countEl = h('span', { class: 'files-count muted text-sm', attrs: { 'aria-live': 'polite' } });
   const aside = h('aside', { class: 'files-aside', attrs: { 'aria-label': 'Details' }, hidden: true });
   const errorSlot = h('div');
+  const adminNote = h('p', { class: 'files-admin-note muted text-sm', hidden: true });
   const wideMq = window.matchMedia(WIDE);
 
   // ---------------------------------------------------------------- actions
@@ -156,7 +160,7 @@ export async function mount(root, ctx) {
     headActions);
   const toolbar = h('div', { class: 'files-toolbar' }, countEl, h('div', { class: 'grow' }), sortBtn, toggle, detailsBtn);
   const body = h('div', { class: 'files-body' }, h('div', { class: 'files-main' }, errorSlot, fv.el), aside);
-  root.append(head, toolbar, body, selbar.el);
+  root.append(head, adminNote, toolbar, body, selbar.el);
   titleEl.replaceChildren(skeleton(1));
   const outletEl = /** @type {HTMLElement | null} */ (root.closest('.app-outlet'));
   if (outletEl) outletEl.dataset.wide = ''; // the file browser uses the full width (details panel)
@@ -179,10 +183,15 @@ export async function mount(root, ctx) {
     titleEl.textContent = name;
     setTitle(name);
     const list = crumbs.filter((c) => c.id !== f.id);
-    const shared = space ? !isMine(space) && space.kind === 'user' : false;
+    const asAdmin = space?.member === false;
     /** @type {HTMLElement[]} */
     const lis = [];
-    if (shared) lis.push(h('li', null, h('a', { href: '/shared', text: 'Shared with me' })));
+    if (asAdmin) lis.push(h('li', null, h('a', { href: '/admin/files', text: 'All files' })));
+    else if (space && !isSharedOrOwn(space)) lis.push(h('li', null, h('a', { href: '/shared', text: 'Shared with me' })));
+    adminNote.hidden = !asAdmin;
+    if (asAdmin && space) {
+      replace(adminNote, icon('shield', { size: 14 }), ` You are in ${spaceLabel(space)} as an administrator. What you open here is recorded in the audit log.`);
+    }
     for (const c of list) {
       const a = h('a', { href: `/files/${encodeURIComponent(c.id)}`, title: crumbLabel(c), text: crumbLabel(c) });
       if (can(c, 'edit') || c.perm === undefined) {
@@ -198,8 +207,10 @@ export async function mount(root, ctx) {
     crumbsEl.hidden = lis.length < 2;
     crumbsEl.scrollLeft = crumbsEl.scrollWidth; // phones scroll the trail: show its end (this folder and its parents)
 
-    const editable = can(f, 'edit');
+    const closed = isClosed(f);
+    const editable = can(f, 'edit') && !closed;
     replace(headActions,
+      f.locked && f.lock_open ? button({ label: 'Lock now', icon: 'lock', variant: 'secondary', title: 'Close this folder until the password is entered again', onClick: () => closeLock(f) }) : null,
       editable ? button({ label: 'New folder', icon: 'folder-plus', variant: 'secondary', class: 'hide-sm', onClick: () => actions.newFolder(f) }) : null,
       can(f, 'manage') && !isRoot ? button({ label: 'Share', icon: 'share', variant: 'secondary', class: 'hide-sm', onClick: () => actions.share(f) }) : null,
       iconButton({
@@ -208,11 +219,8 @@ export async function mount(root, ctx) {
         attrs: { 'aria-haspopup': 'menu' },
         onClick: (e) => menu({ anchor: /** @type {HTMLElement} */ (e.currentTarget), title: name, items: folderMenuItems(false) }),
       }));
-    if (!editable) headActions.prepend(h('span', { class: 'badge files-ro', attrs: { title: 'You can view and download, but not change this folder' } }, icon('eye', { size: 12 }), 'View only'));
+    if (!can(f, 'edit')) headActions.prepend(h('span', { class: 'badge files-ro', attrs: { title: 'You can view and download, but not change this folder' } }, icon('eye', { size: 12 }), 'View only'));
   };
-
-  /** @param {Space} s */
-  const isMine = (s) => s.kind === 'group' || !s.owner_user_id || s.owner_user_id === session.peek()?.user?.id;
 
   /**
    * Actions for the current folder (header ⋮ and right-click on empty space).
@@ -225,7 +233,7 @@ export async function mount(root, ctx) {
     const isRoot = !f.parent_id;
     /** @type {import('../components/menu.js').MenuItem[]} */
     const list = [];
-    if (editable) {
+    if (editable && !isClosed(f)) {
       list.push(
         { label: 'Upload files', icon: 'upload', onClick: () => triggerUpload('files') },
         { label: 'New folder', icon: 'folder-plus', onClick: () => actions.newFolder(f) },
@@ -243,6 +251,8 @@ export async function mount(root, ctx) {
       { label: 'Download as .tar', icon: 'file-zip', onClick: () => actions.download([f], 'tar') },
     );
     if (can(f, 'manage')) list.push({ label: 'Share…', icon: 'share', onClick: () => actions.share(f) });
+    const locks = lockMenuItems(f);
+    if (locks.length) list.push({ divider: true }, ...locks);
     if (!isRoot && editable) {
       list.push({ divider: true }, { label: 'Rename…', icon: 'edit', onClick: () => actions.rename(f) }, { label: 'Move to…', icon: 'move', onClick: () => actions.move([f]) });
     }
@@ -380,6 +390,42 @@ export async function mount(root, ctx) {
     }));
   };
 
+  /**
+   * The folder is closed: show the password form in place of the content (and forget what was listed).
+   * @param {string} id
+   */
+  const showLocked = async (id) => {
+    const my = ++seq;
+    const info = await lockInfo(id);
+    if (my !== seq || signal.aborted) return;
+    if (!info || info.open) { // opened or removed meanwhile
+      if (info) start();
+      else showError(new ApiError(404, 'not_found', 'Not found.'));
+      return;
+    }
+    items = [];
+    complete = true;
+    fv.setItems([]);
+    selbar.update([]);
+    if (!folder) {
+      titleEl.textContent = info.node_name;
+      setTitle(info.node_name);
+      crumbsEl.hidden = true;
+      headActions.replaceChildren();
+    }
+    currentFolder.value = null; // nothing can be uploaded into a closed folder
+    toolbar.hidden = true;
+    fv.el.hidden = true;
+    clearTimeout(detailsTimer);
+    aside.hidden = true; // not toggleDetails(): the panel comes back with the content
+    body.removeAttribute('data-details');
+    detailsView?.destroy();
+    detailsView = null;
+    aside.replaceChildren();
+    errorSlot.replaceChildren(lockPanel(id, { info, onOpen: () => start() }));
+    /** @type {HTMLElement | null} */ (errorSlot.querySelector('input'))?.focus({ preventScroll: true });
+  };
+
   /** @param {boolean} keep */
   async function loadChildren(keep) {
     if (!folder) return;
@@ -422,7 +468,11 @@ export async function mount(root, ctx) {
     } catch (err) {
       if (err instanceof ApiError && err.aborted) return;
       if (my !== seq) return;
-      if (!keep) showError(err);
+      if (isLockedError(err)) {
+        folder = { ...folder, lock_open: false };
+        renderHeader();
+        showLocked(folder.id);
+      } else if (!keep) showError(err);
       else toast.error(err);
     }
   }
@@ -431,9 +481,9 @@ export async function mount(root, ctx) {
     errorSlot.replaceChildren();
     toolbar.hidden = false;
     fv.el.hidden = false;
+    let id = ctx.params.nodeId || '';
     try {
       spaceList = await loadSpaces();
-      let id = ctx.params.nodeId || '';
       if (!id) {
         const home = await homeSpace();
         if (!home || !home.root_id) {
@@ -455,13 +505,22 @@ export async function mount(root, ctx) {
       crumbs = itemsOf(bc);
       space = spaceList.find((s) => s.id === node.space_id) || null;
       currentFolder.value = { id: node.id, name: crumbLabel(node), perm: node.perm };
-      navOverride.value = space && space.kind === 'group' ? `team:${space.id}` : space && !isMine(space) ? 'shared' : !space ? 'shared' : '';
+      navOverride.value = !space ? 'shared' : space.member === false ? 'admin-files' : space.kind === 'group' ? `team:${space.id}` : isSharedOrOwn(space) ? '' : 'shared';
       renderHeader();
+      if (isClosed(node)) {
+        await showLocked(node.id);
+        return;
+      }
       if (detailsPref.peek() && wideMq.matches) toggleDetails(true);
       await loadChildren(false);
       afterLoad();
     } catch (err) {
       if (err instanceof ApiError && err.aborted) return;
+      if (isLockedError(err) && id) {
+        folder = null;
+        await showLocked(id);
+        return;
+      }
       showError(err);
     }
   }
@@ -501,6 +560,11 @@ export async function mount(root, ctx) {
     if (d?.created) pendingSelect = d.created;
     clearTimeout(refreshTimer);
     refreshTimer = window.setTimeout(() => loadChildren(true), 200);
+  }));
+  cleanups.push(events.on('files.locks', (d) => {
+    // the lock of this folder (or one above it) changed: what may be shown here did too
+    if (!folder || folder.lock_id || d?.nodeId === folder.id) start();
+    else loadChildren(true);
   }));
   cleanups.push(events.on('upload.batch_done', (d) => {
     const b = d?.batch || d;

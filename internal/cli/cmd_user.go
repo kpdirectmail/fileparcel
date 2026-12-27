@@ -443,8 +443,9 @@ func newUserSetQuotaCmd() *cobra.Command {
 		Use:     "set-quota <user> <size|unlimited|default>",
 		Aliases: []string{"quota"},
 		Short:   "Set how much storage a user may use",
-		Long: `Set the storage quota of a user's personal files. Sizes use binary units
-(500M, 10G, 1.5T). "unlimited" removes the limit; "default" falls back to the
+		Long: `Set the storage quota of a user. It counts their personal files and
+everything they uploaded to team folders. Sizes use binary units (500M, 10G,
+1.5T). "unlimited" removes the limit; "default" falls back to the
 server-wide default (storage.default_quota_gb).`,
 		Example: `  fileparcel user set-quota alice 50G
   fileparcel user set-quota bob unlimited

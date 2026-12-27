@@ -206,6 +206,9 @@ func (o *op) subjectGrantsVisible(rows []*nodeRow) (map[string]*nodeRow, error) 
 			open[r.ID] = true
 		}
 		for _, r := range chunk {
+			if !o.lockVisible(r) { // inside a locked folder: its name is not shown either
+				continue
+			}
 			natural := o.a.spacePerm(r.spaceKind, r.spaceOwner, r.spaceGroup)
 			if natural < core.PermManage {
 				natural = max(natural, o.a.grants[r.ID])

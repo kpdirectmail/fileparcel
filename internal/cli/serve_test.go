@@ -302,3 +302,47 @@ func TestMemoryLimit(t *testing.T) {
 		t.Fatal("buffer is a terminal")
 	}
 }
+
+// TestServeAfterAnInterruptedRestore: a restore was cut short after it had
+// moved the whole installation away, its configuration included. The next
+// start puts it back and serves it; before, there was no home any more, or,
+// with --init-if-missing, a new and empty one.
+func TestServeAfterAnInterruptedRestore(t *testing.T) {
+	h, _ := lcInitTestHome(t)
+	key, err := os.ReadFile(h.KeysFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pre := h.Path("pre-restore-20261227-120000")
+	if err := os.Mkdir(pre, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range []string{"data", "keys", "certs", home.ConfigName} {
+		if err := os.Rename(h.Path(it), filepath.Join(pre, it)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(h.RunDir(), "restore-swap.json"),
+		[]byte(`{"pre":"pre-restore-20261227-120000","items":["data","keys","certs","`+home.ConfigName+`"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if h.Exists() {
+		t.Fatal("the configuration is still there")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done, stderr := lcStartServe(t, ctx, h, serveOptions{initIfMissing: true})
+	defer func() { cancel(); _ = lcWaitDone(t, done) }()
+	if err := svc.WaitHealthy(ctx, h, 0, 30*time.Second, 100*time.Millisecond); err != nil {
+		t.Fatalf("server not healthy: %v\n%s", err, stderr.String())
+	}
+	if got, err := os.ReadFile(h.KeysFile()); err != nil || !bytes.Equal(got, key) {
+		t.Errorf("the master key is another one (%v)", err)
+	}
+	if !strings.Contains(stderr.String(), "a restore was interrupted") {
+		t.Errorf("not reported:\n%s", stderr.String())
+	}
+	if _, err := os.Stat(pre); !os.IsNotExist(err) {
+		t.Errorf("the empty pre-restore directory is left (%v)", err)
+	}
+}

@@ -79,6 +79,11 @@ type Service struct {
 	pwMu   sync.Mutex
 	pwRate int64 // attempts per minute currently configured for bucketPwIP
 
+	noticeEvery   time.Duration // shortest time between two e-mails about a link (tests shorten it)
+	noticeMu      sync.Mutex
+	notices       map[string]*uploadNotices // by share id
+	noticesClosed bool
+
 	bg sync.WaitGroup // notification goroutines
 }
 
@@ -93,7 +98,10 @@ func New(env *core.Env, files core.Files, limiter *ratelimit.Registry) (*Service
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Service{env: env, files: files, limiter: limiter, log: log.With("svc", "shares"),
+	if limiter != nil {
+		limiter.Protect(bucketPwShare)
+	}
+	return &Service{env: env, files: files, limiter: limiter, log: log.With("svc", "shares"), noticeEvery: noticeEvery,
 		hashPassword: crypt.HashPassword, verifyPassword: crypt.VerifyPasswordContext}, nil
 }
 
@@ -115,8 +123,10 @@ func IsPublicCookie(name string) bool {
 	return strings.HasPrefix(name, CookiePrefix) || strings.HasPrefix(name, VisitorCookiePrefix)
 }
 
-// Close implements io.Closer: it waits (bounded) for pending notifications.
+// Close implements io.Closer: it sends the collected upload notifications
+// and waits (bounded) for the pending ones.
 func (svc *Service) Close() error {
+	svc.closeNotices()
 	done := make(chan struct{})
 	go func() { svc.bg.Wait(); close(done) }()
 	select {
@@ -156,7 +166,7 @@ const shareCols = `s.id, s.kind, s.node_id, s.created_by, s.token_hash, s.token_
 	s.password_hash, s.password_version, s.allow_download, s.allow_preview, s.allow_upload, s.require_uploader_name,
 	s.upload_max_file_bytes, s.upload_quota_bytes, s.upload_used_bytes, s.max_downloads, s.download_count,
 	s.expires_at, s.notify_owner, s.disabled_at, s.created_at, s.updated_at, s.last_access_at,
-	n.name, n.kind, n.trashed_at, u.username, u.display_name, u.status`
+	s.via_admin, n.name, n.kind, n.trashed_at, u.username, u.display_name, u.status`
 
 const shareFrom = ` FROM shares s LEFT JOIN nodes n ON n.id = s.node_id LEFT JOIN users u ON u.id = s.created_by`
 
@@ -182,7 +192,7 @@ func scanShare(sc scanner) (*row, error) {
 		&pw, &s.PasswordVersion, &s.AllowDownload, &s.AllowPreview, &s.AllowUpload, &s.RequireUploaderName,
 		&maxFile, &quota, &s.UploadUsedBytes, &maxDl, &s.DownloadCount,
 		&exp, &s.NotifyOwner, &dis, &created, &updated, &lastAcc,
-		&nodeName, &nodeKind, &trashed, &uname, &dname, &ustatus); err != nil {
+		&s.ViaAdmin, &nodeName, &nodeKind, &trashed, &uname, &dname, &ustatus); err != nil {
 		return nil, err
 	}
 	s.Title, s.Message, s.PasswordHash = title.String, message.String, pw.String
@@ -289,9 +299,13 @@ func (svc *Service) markUnavailable(ctx context.Context, s *core.Share, owners m
 	if s.Unavailable || s.Status != core.ShareActive || svc.files == nil || s.CreatedBy == "" {
 		return
 	}
-	owner, ok := owners[s.CreatedBy]
+	key := s.CreatedBy
+	if s.ViaAdmin {
+		key += "|admin"
+	}
+	owner, ok := owners[key]
 	if !ok {
-		p, err := svc.files.SysPrincipalFor(ctx, s.CreatedBy)
+		p, err := svc.creator(ctx, s)
 		switch {
 		case err == nil:
 			owner = p
@@ -300,16 +314,45 @@ func (svc *Service) markUnavailable(ctx context.Context, s *core.Share, owners m
 		default:
 			return
 		}
-		owners[s.CreatedBy] = owner
+		owners[key] = owner
 	}
 	if owner == nil {
 		s.Unavailable = true
 		return
 	}
 	if _, err := svc.files.Authorize(ctx, owner, s.NodeID, creatorNeeds(s)); err != nil &&
-		(errors.Is(err, core.ErrNotFound) || errors.Is(err, core.ErrForbidden)) {
+		(errors.Is(err, core.ErrNotFound) || errors.Is(err, core.ErrForbidden) || errors.Is(err, core.ErrNodeLocked)) {
 		s.Unavailable = true
 	}
+}
+
+// creator returns the principal a share acts as: its creator, with the
+// administrators' access to everyone's files only when the share was made
+// with it (Share.ViaAdmin). ErrNotFound and ErrForbidden mean that there is
+// none any more.
+func (svc *Service) creator(ctx context.Context, s *core.Share) (*core.Principal, error) {
+	p, err := svc.files.SysPrincipalFor(ctx, s.CreatedBy)
+	if err != nil {
+		return nil, err
+	}
+	p = p.Clone()
+	p.OwnAccessOnly = !s.ViaAdmin
+	return p, nil
+}
+
+// needsAdminAccess reports whether p can make a share of kind on nodeID only
+// through the administrators' access to everyone's files.
+func (svc *Service) needsAdminAccess(ctx context.Context, p *core.Principal, nodeID, kind string) (bool, error) {
+	if !p.IsAdmin() || p.IsSystem() {
+		return false, nil
+	}
+	own := p.Clone()
+	own.OwnAccessOnly = true
+	_, err := svc.files.Authorize(ctx, own, nodeID, creatorNeeds(&core.Share{Kind: kind}))
+	if errors.Is(err, core.ErrNotFound) || errors.Is(err, core.ErrForbidden) {
+		return true, nil
+	}
+	return false, err
 }
 
 // adminScoped reports whether p may manage everyone's shares: the
@@ -522,6 +565,13 @@ func (svc *Service) Create(ctx context.Context, p *core.Principal, in core.Share
 	if err != nil {
 		return nil, "", err
 	}
+	if err := errLockedNode(node); err != nil {
+		return nil, "", err
+	}
+	viaAdmin, err := svc.needsAdminAccess(ctx, p, node.ID, kind)
+	if err != nil {
+		return nil, "", err
+	}
 	isRequest := kind == core.ShareRequest
 	if isRequest && !node.IsDir() {
 		return nil, "", core.Invalid("node_id", "file requests need a folder")
@@ -594,12 +644,12 @@ func (svc *Service) Create(ctx context.Context, p *core.Principal, in core.Share
 		if _, err := tx.ExecContext(ctx, `INSERT INTO shares (id, kind, node_id, created_by, token_hash, token_enc, title,
 				message, password_hash, password_version, allow_download, allow_preview, allow_upload,
 				require_uploader_name, upload_max_file_bytes, upload_quota_bytes, max_downloads, expires_at,
-				notify_owner, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				notify_owner, created_at, updated_at, via_admin)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			id, kind, node.ID, p.UserID, ids.HashToken(token), enc, db.NullString(title), db.NullString(message),
 			db.NullString(pwHash), pwVersion, allowDownload, allowPreview, allowUpload,
 			in.RequireUploaderName && allowUpload, db.NullInt64(in.UploadMaxFileBytes), db.NullInt64(in.UploadQuotaBytes),
-			db.NullInt64(in.MaxDownloads), db.NullMs(exp), in.NotifyOwner, db.Ms(now), db.Ms(now)); err != nil {
+			db.NullInt64(in.MaxDownloads), db.NullMs(exp), in.NotifyOwner, db.Ms(now), db.Ms(now), viaAdmin); err != nil {
 			return err
 		}
 		return svc.auditTx(ctx, tx, core.AuditEntry{Action: core.ActShareCreate, TargetType: "share", TargetID: id,
@@ -813,13 +863,25 @@ func (svc *Service) canStillShare(ctx context.Context, p *core.Principal, kind, 
 	if why := shareCapRefusal(p, kind); why != "" {
 		return core.Errorf(core.ErrForbidden, "%s; the link can only be disabled or deleted", why)
 	}
-	if _, err := svc.files.Authorize(ctx, p, nodeID, core.PermManage); err != nil {
+	node, err := svc.files.Authorize(ctx, p, nodeID, core.PermManage)
+	if err != nil {
 		if errors.Is(err, core.ErrNotFound) {
 			return core.Errorf(core.ErrForbidden, "you can no longer share this item; the link can only be disabled or deleted")
 		}
 		return err
 	}
-	return nil
+	return errLockedNode(node)
+}
+
+// errLockedNode refuses links to items locked with a password (DESIGN §7.9):
+// a visitor has no session that could enter it, so such a link would open
+// nothing. Links made before the password was set stop working the same way
+// (Files.GetSys does not find locked items) and work again without it.
+func errLockedNode(n *core.Node) error {
+	if n == nil || n.LockID == "" {
+		return nil
+	}
+	return core.Errorf(core.ErrNodeLocked, "“%s” is locked with a password, so it cannot have a public link or file request: share it with people, or remove its password first", n.Name)
 }
 
 // requestFlags enforces what a file request is (DESIGN §8.1): visitors add

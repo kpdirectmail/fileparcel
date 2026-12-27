@@ -1,7 +1,7 @@
 package docs_test
 
 // Relative links between the documents: every link, image and reference
-// definition in README.md, CONTRIBUTING.md and docs/*.md that points inside the repository
+// definition in README.md, CHANGELOG.md, CONTRIBUTING.md and docs/*.md that points inside the repository
 // must name a file that exists, and a #fragment must name a heading of the
 // target document the way GitHub turns headings into anchors.
 
@@ -29,7 +29,7 @@ var (
 	emphasis    = regexp.MustCompile(`\*+|~~|(^|[^\p{L}\p{N}])_+|_+($|[^\p{L}\p{N}])`)
 )
 
-// markdownDocs lists README.md, CONTRIBUTING.md and docs/*.md, relative to
+// markdownDocs lists README.md, CHANGELOG.md, CONTRIBUTING.md and docs/*.md, relative to
 // the repository root.
 func markdownDocs(t *testing.T) []string {
 	t.Helper()
@@ -38,7 +38,7 @@ func markdownDocs(t *testing.T) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := []string{"README.md", "CONTRIBUTING.md"}
+	out := []string{"README.md", "CHANGELOG.md", "CONTRIBUTING.md"}
 	for _, p := range docs {
 		rel, _ := filepath.Rel(root, p)
 		out = append(out, filepath.ToSlash(rel))

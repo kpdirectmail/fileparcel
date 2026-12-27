@@ -20,6 +20,7 @@ import (
 	"fileparcel/internal/core"
 	"fileparcel/internal/db"
 	"fileparcel/internal/ids"
+	"fileparcel/internal/ratelimit"
 )
 
 // webAuthnConfig is the go-webauthn relying party built from the settings.
@@ -39,6 +40,7 @@ type flow struct {
 	kind       int
 	userID     string // register: the owner; login: the expected user ("" = discoverable)
 	expectName string // discoverable login begun with a username
+	internet   bool   // begun over Tailscale Funnel
 	data       webauthn.SessionData
 	expires    time.Time
 }
@@ -184,27 +186,53 @@ func (s *Service) webAuthn() (*webAuthnConfig, error) {
 
 // ---------- flows ----------
 
-func (s *Service) putFlow(f *flow) (string, error) {
+// flowGroup is whose share of the table a ceremony takes: its account, or
+// for a sign-in without a session everybody on the internet together, or
+// everybody else.
+type flowGroup struct {
+	userID   string
+	internet bool
+}
+
+func (f *flow) group() flowGroup {
+	if f.userID != "" {
+		return flowGroup{userID: f.userID}
+	}
+	return flowGroup{internet: f.internet}
+}
+
+// putFlow remembers a ceremony for FlowTTL. The sign-in page starts one for
+// anybody who opens it, so the table is bounded per group, and a full group
+// drops its oldest ceremony instead of refusing the new one: a flood from the
+// internet then only cuts short other ceremonies begun there, and never those
+// of an account or of the local network.
+func (s *Service) putFlow(f *flow) string {
 	now := s.now()
 	f.expires = now.Add(FlowTTL)
 	id := ids.Token(24)
+	group, limit := f.group(), maxFlows
+	if f.userID != "" {
+		limit = maxUserFlows
+	}
 	s.flowMu.Lock()
 	defer s.flowMu.Unlock()
-	// Abandoned ceremonies are dropped lazily: at most once per FlowTTL, or
-	// when the table is full.
-	if len(s.flows) >= maxFlows || now.Sub(s.flowSweep) >= FlowTTL {
-		s.flowSweep = now
-		for k, v := range s.flows {
-			if !now.Before(v.expires) {
-				delete(s.flows, k)
+	n, oldest := 0, ""
+	for k, v := range s.flows {
+		switch {
+		case !now.Before(v.expires):
+			delete(s.flows, k)
+		case v.group() == group:
+			n++
+			if oldest == "" || v.expires.Before(s.flows[oldest].expires) {
+				oldest = k
 			}
 		}
-		if len(s.flows) >= maxFlows {
-			return "", core.Errorf(core.ErrRateLimited, "too many pending passkey requests; try again in a few minutes")
-		}
+	}
+	if n >= limit {
+		delete(s.flows, oldest)
 	}
 	s.flows[id] = f
-	return id, nil
+	return id
 }
 
 // takeFlow removes and returns a live flow of the given kind (single use).
@@ -322,10 +350,7 @@ func (s *Service) PasskeyRegisterBegin(ctx context.Context, p *core.Principal) (
 	if err != nil {
 		return nil, "", core.Wrap(core.ErrUnavailable, "could not start the passkey registration", err)
 	}
-	flowID, err := s.putFlow(&flow{kind: flowRegister, userID: u.ID, data: *data})
-	if err != nil {
-		return nil, "", err
-	}
+	flowID := s.putFlow(&flow{kind: flowRegister, userID: u.ID, data: *data})
 	opts, err := json.Marshal(creation)
 	if err != nil {
 		return nil, "", err
@@ -488,10 +513,8 @@ func (s *Service) PasskeyLoginBegin(ctx context.Context, username string) (json.
 		}
 	}
 	f.data = *data
-	flowID, err := s.putFlow(f)
-	if err != nil {
-		return nil, "", err
-	}
+	f.internet = overFunnel(ctx, core.ReqMeta{})
+	flowID := s.putFlow(f)
 	opts, err := json.Marshal(assertion)
 	if err != nil {
 		return nil, "", err
@@ -652,7 +675,8 @@ func (s *Service) passkeyFailed(ctx context.Context, userID string, meta core.Re
 	if userID != "" {
 		if u, err := s.users.Get(ctx, userID); err == nil {
 			e = asUser(e, u, core.ViaSession)
-			s.countFailure(ctx, u, meta)
+			guess, _ := s.funnelAttempt(ctx, ratelimit.BucketAuthFunnelUser, u, meta)
+			s.countFailure(ctx, u, meta, guess)
 		}
 	}
 	s.record(ctx, withMeta(e, meta))

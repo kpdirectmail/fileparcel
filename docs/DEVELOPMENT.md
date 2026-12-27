@@ -9,11 +9,11 @@ refer to it. Where this guide and DESIGN.md disagree, DESIGN.md wins — report 
 
 ## 1. Setup
 
-FileParcel is pure Go (no cgo, no npm). Toolchain: **Go 1.27.1** in `~/sdk/go1.27.1`, `GOTOOLCHAIN=local`.
+FileParcel is pure Go (no cgo, no npm). Toolchain: **Go 1.27.5** in `~/sdk/go1.27.5`, `GOTOOLCHAIN=local`.
 
 ```sh
 git clone https://github.com/kpdirectmail/fileparcel && cd fileparcel
-scripts/get-go.sh 1.27.1          # once: downloads go1.27.1 for this OS/arch into ~/sdk (SHA-256 verified)
+scripts/get-go.sh 1.27.5          # once: downloads go1.27.5 for this OS/arch into ~/sdk (SHA-256 verified)
 . scripts/env.sh                  # every shell: puts ~/sdk/go*/bin (newest first) on PATH if `go` is missing
                                   # or older than 1.26, exports GOTOOLCHAIN=local
 ```

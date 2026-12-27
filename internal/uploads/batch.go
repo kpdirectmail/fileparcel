@@ -306,23 +306,22 @@ func (svc *Service) checkZipFits(ctx context.Context, b *core.UploadBatch) error
 	if err != nil {
 		return err
 	}
-	limit, used, err := svc.spaceQuota(ctx, spaceID)
+	room, err := svc.roomIn(ctx, spaceID, b.UserID)
 	if err != nil {
 		return err
 	}
-	if limit > 0 && addSat(used, need) > limit {
-		avail := max(limit-used, 0)
-		if b.ShareID != "" { // as in checkSpaceQuota: a visitor learns only what the upload needs
+	if avail, limited, byPayer := room.left(0, 0); limited && need > avail {
+		if b.ShareID != "" { // as in checkRoom: a visitor learns only what the upload needs
 			svc.log.Warn("zip upload refused: space quota exceeded", "share", b.ShareID, "space", spaceID,
 				"need", need, "available", avail)
 			return core.Errorf(core.ErrQuota,
 				"not enough storage space: this upload needs %s and the file request cannot take it right now",
 				humanBytes(need))
 		}
-		return core.Errorf(core.ErrQuota, "not enough storage space: the .zip needs %s, %s %s available",
-			humanBytes(need), humanBytes(avail), isAre(avail))
+		return core.Errorf(core.ErrQuota, "not enough storage space: the .zip needs %s, %s %s available%s",
+			humanBytes(need), humanBytes(avail), isAre(avail), room.ownLimit(byPayer))
 	}
-	return svc.checkDisk(need)
+	return svc.checkDisk(ctx, need, b.ID) // its own reservation is what it needs now
 }
 
 // zipBound bounds the size of the .zip upload.zip builds from what a batch

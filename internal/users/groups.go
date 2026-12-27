@@ -13,22 +13,23 @@ import (
 
 // Group memberships are direct (group_members) or through a custom role
 // (role_groups: every holder of the role is a member or manager of the
-// group). The view effective_group_members lists both; every read that asks
-// "who is in this group" or "which groups is this user in" uses it, and a
-// user in a group both ways counts once, as manager when either row says so.
+// group); every account is in the public workspace (workspace.go). The view
+// effective_group_members lists all of them; every read that asks "who is in
+// this group" or "which groups is this user in" uses it, and a user in a
+// group in several ways counts once, with the strongest role.
 
 // groupCols selects a groups row (alias g) plus the number of distinct
 // effective members, the space id and the number of member roles.
 const groupCols = `g.id, g.name, g.description, g.created_at, g.created_by,
 	(SELECT count(DISTINCT e.user_id) FROM effective_group_members e WHERE e.group_id = g.id),
 	(SELECT sp.id FROM spaces sp WHERE sp.group_id = g.id AND sp.kind = 'group'),
-	(SELECT count(*) FROM role_groups rg WHERE rg.group_id = g.id)`
+	(SELECT count(*) FROM role_groups rg WHERE rg.group_id = g.id), g.everyone`
 
 func scanGroup(sc scanner, extra ...any) (*core.Group, error) {
 	var g core.Group
 	var created int64
 	var createdBy, spaceID sql.NullString
-	dest := append([]any{&g.ID, &g.Name, &g.Description, &created, &createdBy, &g.MemberCount, &spaceID, &g.RoleCount}, extra...)
+	dest := append([]any{&g.ID, &g.Name, &g.Description, &created, &createdBy, &g.MemberCount, &spaceID, &g.RoleCount, &g.Everyone}, extra...)
 	if err := sc.Scan(dest...); err != nil {
 		return nil, err
 	}
@@ -275,6 +276,9 @@ func (s *Service) DeleteGroup(ctx context.Context, by *core.Principal, id string
 		if err != nil {
 			return err
 		}
+		if cur.Everyone {
+			return core.Errorf(core.ErrConflict, "the public workspace cannot be deleted; to close it, set the access of its roles to none")
+		}
 		var files, bytes int64
 		if cur.SpaceID != "" {
 			if err := tx.QueryRowContext(ctx, `SELECT count(*), COALESCE(SUM(size), 0) FROM nodes WHERE space_id = ? AND kind = 'file'`,
@@ -305,6 +309,7 @@ func (s *Service) DeleteGroup(ctx context.Context, by *core.Principal, id string
 	if err != nil {
 		return err
 	}
+	s.sweepLocks(ctx)
 	for _, r := range roleIDs {
 		s.publishAuthz(core.AuthzChangedEvent{RoleID: r, Reason: core.AuthzRoleGroups})
 	}
@@ -325,6 +330,7 @@ func (s *Service) Members(ctx context.Context, groupID string) ([]core.GroupMemb
 				COALESCE(e.via_role_id, ''), COALESCE(r.name, ''),
 				CASE e.source
 					WHEN 'direct' THEN (SELECT m.added_at FROM group_members m WHERE m.group_id = e.group_id AND m.user_id = e.user_id)
+					WHEN 'everyone' THEN u.created_at
 					ELSE (SELECT rg.added_at FROM role_groups rg WHERE rg.group_id = e.group_id AND rg.role_id = e.via_role_id)
 				END
 			FROM effective_group_members e JOIN users u ON u.id = e.user_id LEFT JOIN roles r ON r.id = e.via_role_id
@@ -340,7 +346,7 @@ func (s *Service) Members(ctx context.Context, groupID string) ([]core.GroupMemb
 			if err := rows.Scan(&gm.UserID, &gm.Username, &gm.DisplayName, &m.role, &m.source, &m.roleID, &m.roleName, &added); err != nil {
 				return err
 			}
-			// Rows come per user, the direct one first ("direct" < "role").
+			// Rows come per user, the direct one first ("direct" < "everyone" < "role").
 			n := len(out)
 			if n == 0 || out[n-1].UserID != gm.UserID {
 				gm.GroupID, gm.AddedAt = groupID, db.FromMs(added)
@@ -350,6 +356,7 @@ func (s *Service) Members(ctx context.Context, groupID string) ([]core.GroupMemb
 			if t := db.FromMs(added); !cur.Direct && t.Before(cur.AddedAt) {
 				cur.AddedAt = t
 			}
+			cur.Everyone = cur.Everyone || m.source == sourceEveryone
 			m.mergeInto(&cur.Role, &cur.Direct, &cur.DirectRole, &cur.ViaRoles)
 		}
 		return rows.Err()
@@ -433,6 +440,9 @@ func (s *Service) RemoveMember(ctx context.Context, by *core.Principal, groupID,
 			case !db.IsNoRows(err):
 				return err
 			}
+			if g.Everyone && username != "" {
+				return core.Errorf(core.ErrConflict, "everyone is in the public workspace; change what the role of “%s” may do there instead", username)
+			}
 			return core.NotFoundf("the user is not a member of this group")
 		}
 		return s.auditByTx(ctx, tx, by, core.AuditEntry{
@@ -462,15 +472,16 @@ func (s *Service) GroupIDsOf(ctx context.Context, userID string) ([]string, erro
 }
 
 // MyGroups lists the principal's groups (direct or through their custom
-// role) by name with the effective membership role (MyRole, manager wins),
-// how they belong to it (Via: "direct" when a direct membership exists,
-// else "role"), the member count and the space id.
+// role, and the public workspace) by name with the effective membership role
+// (MyRole, the strongest one), how they belong to it (Via: "direct" when a
+// direct membership exists, else "everyone" or "role"), the member count and
+// the space id.
 func (s *Service) MyGroups(ctx context.Context, p *core.Principal) ([]core.Group, error) {
 	out := []core.Group{}
 	if p == nil || p.UserID == "" {
 		return out, nil
 	}
-	rows, err := s.env.DB.Query(ctx, `SELECT `+groupCols+`, MAX(CASE e.role WHEN 'manager' THEN 2 ELSE 1 END), MIN(e.source)
+	rows, err := s.env.DB.Query(ctx, `SELECT `+groupCols+`, MAX(CASE e.role WHEN 'manager' THEN 3 WHEN 'member' THEN 2 ELSE 1 END), MIN(e.source)
 		FROM groups g JOIN effective_group_members e ON e.group_id = g.id
 		WHERE e.user_id = ? GROUP BY g.id ORDER BY g.name, g.id`, p.UserID)
 	if err != nil {
@@ -484,10 +495,7 @@ func (s *Service) MyGroups(ctx context.Context, p *core.Principal) ([]core.Group
 		if err != nil {
 			return nil, err
 		}
-		g.MyRole, g.Via = core.GroupRoleMember, via
-		if rank == 2 {
-			g.MyRole = core.GroupRoleManager
-		}
+		g.MyRole, g.Via = [...]string{1: core.GroupRoleViewer, 2: core.GroupRoleMember, 3: core.GroupRoleManager}[rank], via
 		out = append(out, *g)
 	}
 	return out, rows.Err()

@@ -33,6 +33,7 @@
    lines stays taller. Covers /admin/users, /admin/groups and the /admin/groups/{id} member list. */
 @media (pointer: coarse) {
   .row-link { min-height: var(--fp-touch); align-content: center; }
+  .cell-actions > a.btn { min-width: var(--fp-touch); }
 }
 /* The identity column carries the row's meaning, so it gets a floor: its name and sub-line are
    nowrap + ellipsis inside min-width:0 boxes, so auto table layout would otherwise shrink the column to the
@@ -91,6 +92,9 @@
 .quota-field { display: grid; gap: var(--fp-space-2); }
 .cron-field { display: grid; gap: var(--fp-space-2); }
 .grid-keep { display: grid; gap: var(--fp-space-3); grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); }
+
+/* All files: icon, name and badge of a place */
+.space-link { display: flex; align-items: center; gap: var(--fp-space-2); min-width: 0; }
 
 /* user picker (combobox) */
 .picker { position: relative; }

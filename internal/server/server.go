@@ -79,6 +79,13 @@ const (
 	// for the client (rolling, see bodyTimeout): a stalled sender is torn
 	// down, a slow but steady one is not.
 	bodyIdleTimeout = 30 * time.Second
+	// bodyGrace and bodyMinRate bound how long a request body may take in
+	// all: this long, and a second more for every bodyMinRate bytes.
+	bodyGrace   = 60 * time.Second
+	bodyMinRate = 1 << 10
+	// writeIdleTimeout bounds how long pacedChunk bytes of a response may
+	// take over the ingress listeners (paced).
+	writeIdleTimeout = 60 * time.Second
 	// ShutdownTimeout bounds the graceful drain on stop/restart. The job
 	// runner stops in the same window (jobs still running after
 	// ShutdownTimeout-jobsCancelGrace are cancelled), which leaves the
@@ -280,7 +287,7 @@ func (r *runner) serve(srv *http.Server, ln net.Listener) {
 // speak HTTP/1.1 only.
 func newHTTPServer(h http.Handler, errorLog *slogWriterLog, tls bool) *http.Server {
 	srv := &http.Server{
-		Handler:           bodyTimeout(bodyIdleTimeout)(h),
+		Handler:           bodyTimeout(bodyIdleTimeout, bodyGrace)(h),
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,

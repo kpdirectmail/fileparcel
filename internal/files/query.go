@@ -33,11 +33,14 @@ func (svc *Service) Spaces(ctx context.Context, p *core.Principal) ([]core.Space
 			args = []any{o.a.userID, o.a.userID}
 		}
 		rows, err := o.q.QueryContext(o.ctx, `SELECT s.id, s.kind, COALESCE(s.owner_user_id, ''), COALESCE(s.group_id, ''),
-			s.name, s.used_bytes, s.created_at, COALESCE(r.id, '')
+			s.name, s.used_bytes, s.created_at, COALESCE(r.id, ''), COALESCE(NULLIF(u.display_name, ''), u.username, ''),
+			COALESCE(g.everyone, 0)
 			FROM spaces s LEFT JOIN nodes r ON r.space_id = s.id AND r.parent_id IS NULL
+			LEFT JOIN users u ON u.id = s.owner_user_id LEFT JOIN groups g ON g.id = s.group_id
 			WHERE `+where+`
-			ORDER BY CASE WHEN s.kind = 'user' AND s.owner_user_id = ? THEN 0 WHEN s.kind = 'group' THEN 1 ELSE 2 END,
-				s.name COLLATE NOCASE, s.id`, append(args, o.a.userID)...)
+			ORDER BY CASE WHEN s.kind = 'user' AND s.owner_user_id = ? THEN 0 WHEN COALESCE(g.everyone, 0) = 1 THEN 1
+				WHEN s.kind = 'group' THEN 2 ELSE 3 END,
+				CASE s.kind WHEN 'user' THEN COALESCE(NULLIF(u.display_name, ''), u.username, s.name) ELSE s.name END COLLATE NOCASE, s.id`, append(args, o.a.userID)...)
 		if err != nil {
 			return err
 		}
@@ -45,11 +48,13 @@ func (svc *Service) Spaces(ctx context.Context, p *core.Principal) ([]core.Space
 		for rows.Next() {
 			var s core.Space
 			var created int64
-			if err := rows.Scan(&s.ID, &s.Kind, &s.OwnerUserID, &s.GroupID, &s.Name, &s.UsedBytes, &created, &s.RootID); err != nil {
+			if err := rows.Scan(&s.ID, &s.Kind, &s.OwnerUserID, &s.GroupID, &s.Name, &s.UsedBytes, &created, &s.RootID,
+				&s.OwnerName, &s.Public); err != nil {
 				return err
 			}
 			s.CreatedAt = db.FromMs(created)
 			s.Perm = o.a.spacePerm(s.Kind, s.OwnerUserID, s.GroupID)
+			s.Member = !o.a.system && s.Perm > core.PermNone
 			if o.a.adminOK && s.Perm < core.PermManage {
 				s.Perm = core.PermManage
 			}
@@ -74,11 +79,12 @@ func (svc *Service) Spaces(ctx context.Context, p *core.Principal) ([]core.Space
 }
 
 // Get implements core.Files: one node (PermView; trashed nodes included)
-// with Perm, Starred, HasThumb and, for folders, ChildCount.
+// with Perm, Starred, HasThumb and, for folders, ChildCount. A locked item
+// itself is described without its password (Locked, LockOpen).
 func (svc *Service) Get(ctx context.Context, p *core.Principal, id string) (*core.Node, error) {
 	var out *nodeRow
 	err := svc.read(ctx, p, func(o *op) error {
-		n, err := o.authorize(id, core.PermView, authOpt{allowTrashed: true})
+		n, err := o.authorize(id, core.PermView, authOpt{allowTrashed: true, lock: lockItem})
 		if err != nil {
 			return err
 		}
@@ -97,10 +103,12 @@ func (svc *Service) Get(ctx context.Context, p *core.Principal, id string) (*cor
 // that is the level of sharing (the shares service's only use of it), whose
 // writes the shares scope guards — plus files:write, demanded by the shares
 // service itself, for a share that accepts uploads — so it needs files:read.
+// A locked item (its LockID is set) passes for PermManage without its
+// password; every other use needs the lock open.
 func (svc *Service) Authorize(ctx context.Context, p *core.Principal, id string, need core.Perm) (*core.Node, error) {
 	opt := authOpt{}
 	if need == core.PermManage {
-		opt.scope = core.ScopeFilesRead
+		opt.scope, opt.lock = core.ScopeFilesRead, lockItem
 	}
 	var out *nodeRow
 	err := svc.read(ctx, p, func(o *op) error {
@@ -148,7 +156,9 @@ func (o *op) listChildren(f *nodeRow, q core.ListQuery) (core.Page[core.Node], e
 	if f.TrashedAt != nil {
 		where = "n.parent_id = ? AND n.trash_root = 0 AND n.trashed_at IS NOT NULL"
 	}
-	rows, next, err := o.runList(listSpec{where: where + kcond, args: append([]any{f.ID}, kargs...),
+	lcond, largs := o.lockCond()
+	where += kcond + " AND " + lcond
+	rows, next, err := o.runList(listSpec{where: where, args: append(append([]any{f.ID}, kargs...), largs...),
 		sort: sort, desc: q.Desc, cursor: q.Cursor, limit: q.EffectiveLimit(), folderFirst: true})
 	if err != nil {
 		return core.Page[core.Node]{}, err
@@ -179,7 +189,7 @@ func (o *op) listChildren(f *nodeRow, q core.ListQuery) (core.Page[core.Node], e
 func (svc *Service) Breadcrumbs(ctx context.Context, p *core.Principal, id string) ([]core.Node, error) {
 	var out []core.Node
 	err := svc.read(ctx, p, func(o *op) error {
-		n, err := o.authorize(id, core.PermView, authOpt{allowTrashed: true})
+		n, err := o.authorize(id, core.PermView, authOpt{allowTrashed: true, lock: lockItem})
 		if err != nil {
 			return err
 		}
@@ -238,6 +248,9 @@ func (svc *Service) Breadcrumbs(ctx context.Context, p *core.Principal, id strin
 		}
 		if ordered, err = o.fillPerms(ordered); err != nil {
 			return err
+		}
+		for _, r := range ordered {
+			_ = o.lockVisible(r) // sets LockOpen
 		}
 		out = nodes(ordered)
 		return nil
@@ -366,6 +379,9 @@ func (svc *Service) Search(ctx context.Context, p *core.Principal, q core.Search
 			where += " AND n.space_id = ?"
 			args = append(args, q.SpaceID)
 		}
+		lcond, largs := o.lockCond()
+		where += " AND " + lcond
+		args = append(args, largs...)
 		rows, next, err := o.runList(listSpec{with: with, where: where + kcond, args: append(args, kargs...),
 			sort: sort, desc: q.Desc, cursor: q.Cursor, limit: q.EffectiveLimit(), folderFirst: true})
 		if err != nil {
@@ -402,9 +418,10 @@ func (svc *Service) Recent(ctx context.Context, p *core.Principal, limit int) ([
 		if err != nil {
 			return err
 		}
+		lcond, largs := o.lockCond()
 		rows, err := collectNodes(o.q.QueryContext(o.ctx, with+` SELECT `+nodeCols+nodeFrom+`
-			WHERE n.kind = 'file' AND n.trashed_at IS NULL AND `+scope+`
-			ORDER BY n.updated_at DESC, n.id DESC LIMIT ?`, append(args, limit)...))
+			WHERE n.kind = 'file' AND n.trashed_at IS NULL AND `+scope+` AND `+lcond+`
+			ORDER BY n.updated_at DESC, n.id DESC LIMIT ?`, append(append(args, largs...), limit)...))
 		if err != nil {
 			return err
 		}
@@ -434,7 +451,11 @@ func (svc *Service) Star(ctx context.Context, p *core.Principal, id string, on b
 		if o.a.userID == "" {
 			return core.Invalid("", "stars need a user")
 		}
-		n, err := o.authorize(id, core.PermView, authOpt{allowTrashed: !on, scope: core.ScopeFilesWrite})
+		mode := lockItem
+		if !on {
+			mode = lockAny
+		}
+		n, err := o.authorize(id, core.PermView, authOpt{allowTrashed: !on, scope: core.ScopeFilesWrite, lock: mode})
 		if err != nil {
 			return err
 		}
@@ -464,9 +485,10 @@ func (svc *Service) Starred(ctx context.Context, p *core.Principal, q core.ListQ
 		if err := o.checkScope(core.PermView); err != nil {
 			return err
 		}
+		lcond, largs := o.lockCond()
 		rows, next, err := o.runList(listSpec{
-			where: "n.trashed_at IS NULL AND n.id IN (SELECT node_id FROM stars WHERE user_id = ?)" + kcond,
-			args:  append([]any{o.a.userID}, kargs...),
+			where: "n.trashed_at IS NULL AND n.id IN (SELECT node_id FROM stars WHERE user_id = ?)" + kcond + " AND " + lcond,
+			args:  append(append([]any{o.a.userID}, kargs...), largs...),
 			sort:  sort, desc: q.Desc, cursor: q.Cursor, limit: q.EffectiveLimit(), folderFirst: true,
 		})
 		if err != nil {
@@ -513,8 +535,9 @@ func (svc *Service) SharedWithMe(ctx context.Context, p *core.Principal, q core.
 		where := `n.trashed_at IS NULL AND n.id IN (SELECT g.node_id FROM node_grants g WHERE ` + gcond + `)
 			AND NOT (s.kind = 'user' AND s.owner_user_id = ?)
 			AND NOT (s.kind = 'group' AND s.group_id IN (SELECT group_id FROM effective_group_members WHERE user_id = ?))`
-		args := append(gargs, o.a.userID, o.a.userID)
-		rows, next, err := o.runList(listSpec{where: where + kcond, args: append(args, kargs...),
+		lcond, largs := o.lockCond()
+		args := append(append(gargs, o.a.userID, o.a.userID), kargs...)
+		rows, next, err := o.runList(listSpec{where: where + kcond + " AND " + lcond, args: append(args, largs...),
 			sort: sort, desc: q.Desc, cursor: q.Cursor, limit: q.EffectiveLimit(), folderFirst: true})
 		if err != nil {
 			return err
@@ -564,9 +587,11 @@ func (svc *Service) Stats(ctx context.Context, p *core.Principal, id string) (*c
 	return &st, nil
 }
 
-// Usage implements core.Files: the storage usage of a user's personal space
-// (all versions, trash included), the trash share, open upload reservations
-// and the effective quota (0 = unlimited). Guests have no personal space.
+// Usage implements core.Files: what counts toward a user's quota — their
+// personal space (all versions, trash included) plus everything they
+// uploaded to group folders (SharedBytes) —, the trash share, open upload
+// reservations and the effective quota (0 = unlimited). Guests have no
+// personal space.
 func (svc *Service) Usage(ctx context.Context, userID string) (*core.Usage, error) {
 	if !ids.Valid(ids.PrefixUser, userID) {
 		return nil, core.NotFoundf("user not found")
@@ -574,7 +599,8 @@ func (svc *Service) Usage(ctx context.Context, userID string) (*core.Usage, erro
 	u := &core.Usage{UserID: userID}
 	err := svc.env.DB.Read(ctx, func(tx *sql.Tx) error {
 		var uq sql.NullInt64
-		err := tx.QueryRowContext(ctx, `SELECT quota_bytes FROM users WHERE id = ?`, userID).Scan(&uq)
+		err := tx.QueryRowContext(ctx, `SELECT quota_bytes, shared_used_bytes FROM users WHERE id = ?`, userID).
+			Scan(&uq, &u.SharedBytes)
 		if db.IsNoRows(err) {
 			return core.NotFoundf("user not found")
 		}
@@ -599,6 +625,7 @@ func (svc *Service) Usage(ctx context.Context, userID string) (*core.Usage, erro
 				return err
 			}
 		}
+		u.UsedBytes += u.SharedBytes
 		// MAX(…, 0) per row: a reservation that somehow went negative must
 		// never make the reported usage smaller than it is.
 		return tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(MAX(reserved_bytes, 0)), 0) FROM upload_batches

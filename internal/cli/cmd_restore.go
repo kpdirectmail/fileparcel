@@ -121,6 +121,9 @@ moved to <HOME>/pre-restore-<date>/ like in a full restore.`,
 				return errors.New(`the server is running; stop it first ("fileparcel service stop"), then run the restore again` +
 					"\n  hint: while the server runs, a restore can be scheduled from the web UI (Admin → Backups), which restarts the server")
 			}
+			if err := undoInterruptedRestore(h, cmd.ErrOrStderr()); err != nil {
+				return err
+			}
 			// Do not ask for a confirmation of a restore that cannot run
 			// (the lock is checked again when it is taken).
 			if h.Exists() && lcHomeBusy(h) {

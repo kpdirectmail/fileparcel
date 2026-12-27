@@ -327,8 +327,8 @@ var paramRe = regexp.MustCompile(`\{[^}]+\}`)
 func TestRouteProtectionSweep(t *testing.T) {
 	te := newTestEnv(t)
 	rs := routes(t, te.d)
-	if len(rs) != 37 {
-		t.Fatalf("expected 37 routes, got %d: %v", len(rs), rs)
+	if len(rs) != 39 {
+		t.Fatalf("expected 39 routes, got %d: %v", len(rs), rs)
 	}
 	pending := te.principal(te.admin, true)
 	pending.AuthLevel = core.AuthLevelPassword
@@ -721,8 +721,8 @@ func TestSelfServiceRoutes(t *testing.T) {
 	if strings.Contains(raw, "email") || strings.Contains(raw, "role") {
 		t.Fatalf("lookup leaks: %s", raw)
 	}
-	if st, _ := mem.do(t, "GET", "/api/v1/users/lookup?q=o", nil, nil); st != 422 {
-		t.Fatalf("short lookup: %d", st)
+	if st, _ := mem.do(t, "GET", "/api/v1/users/lookup", nil, &refs); st != 200 || len(refs.Items) < 2 {
+		t.Fatalf("lookup without a search text: %d %+v", st, refs)
 	}
 	if st, _ := te.as(te.principal(te.guest, false)).do(t, "GET", "/api/v1/users/lookup?q=own", nil, nil); st != 403 {
 		t.Fatalf("guest lookup: %d", st)

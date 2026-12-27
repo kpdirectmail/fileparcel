@@ -23,6 +23,8 @@
 //	GET               /admin/groups/{id}/members         Cap(users.view)
 //	PUT               /admin/groups/{id}/members/{userId} {role}  Cap(groups.manage)
 //	DELETE            /admin/groups/{id}/members/{userId}         Cap(groups.manage)
+//	GET               /admin/workspace                   Cap(users.view)
+//	PUT               /admin/workspace                   Cap(groups.manage)
 //	GET               /admin/roles[/{id}]                Cap(users.view)
 //	POST              /admin/roles                       Adm, E
 //	PATCH/DELETE      /admin/roles/{id}                  Adm, E
@@ -30,7 +32,7 @@
 //	PUT/DELETE        /admin/roles/{id}/groups/{groupId} Cap(groups.manage)
 //	GET               /admin/capabilities                Cap(users.view)
 //	GET               /groups                            (F) my groups
-//	GET               /users/lookup?q=                   (F) min 2 chars; id, username, display_name
+//	GET               /users/lookup?q=                   (F) id, username, display_name (no q: the first ones by name)
 //	GET               /roles                             (F) custom roles for the pickers
 //	GET               /activity                          (F) own audit events
 //
@@ -51,7 +53,8 @@
 // …/password core.PasswordResetInput → core.PasswordReset; POST
 // /admin/invites core.InviteInput → 201 core.InviteCreated; POST/PATCH
 // /admin/groups core.GroupInput → core.Group; PUT …/members/{userId}
-// core.RoleInput → 204; GET /admin/roles/{id} → core.RoleDef (built-in
+// core.RoleInput → 204; GET /admin/workspace → core.Workspace; PUT
+// /admin/workspace core.WorkspaceInput → core.Workspace; GET /admin/roles/{id} → core.RoleDef (built-in
 // words work); POST /admin/roles core.RoleDefInput → 201 core.RoleDef; PATCH
 // /admin/roles/{id} core.RoleDefUpdate → core.RoleDef; DELETE
 // /admin/roles/{id} takes ?reassign_to=<member|guest|rol_…> → 204; PUT
@@ -111,6 +114,7 @@ func Mount(api chi.Router, d *app.Deps) {
 		r.Get("/admin/groups", h.listGroups)
 		r.Get("/admin/groups/{id}", h.getGroup)
 		r.Get("/admin/groups/{id}/members", h.listMembers)
+		r.Get("/admin/workspace", h.workspace)
 		r.Get("/admin/roles", h.listRoles)
 		r.Get("/admin/roles/{id}", h.getRole)
 		r.Get("/admin/roles/{id}/groups", h.roleGroups)
@@ -148,6 +152,7 @@ func Mount(api chi.Router, d *app.Deps) {
 		r.Delete("/admin/groups/{id}", h.deleteGroup)
 		r.Put("/admin/groups/{id}/members/{userId}", h.setMember)
 		r.Delete("/admin/groups/{id}/members/{userId}", h.removeMember)
+		r.Put("/admin/workspace", h.setWorkspace)
 		r.Put("/admin/roles/{id}/groups/{groupId}", h.setRoleGroup)
 		r.Delete("/admin/roles/{id}/groups/{groupId}", h.removeRoleGroup)
 	})
@@ -812,6 +817,40 @@ func (h *handlers) updateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.OK(w, g)
+}
+
+// workspace returns the public workspace and what each role may do in it.
+func (h *handlers) workspace(w http.ResponseWriter, r *http.Request) {
+	us, err := h.users(r)
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	ws, err := us.Workspace(r.Context())
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	httpx.OK(w, ws)
+}
+
+func (h *handlers) setWorkspace(w http.ResponseWriter, r *http.Request) {
+	in, err := httpx.Decode[core.WorkspaceInput](r, 0)
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	us, err := h.users(r)
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	ws, err := us.SetWorkspace(r.Context(), mw.Principal(r), in)
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	httpx.OK(w, ws)
 }
 
 func (h *handlers) deleteGroup(w http.ResponseWriter, r *http.Request) {

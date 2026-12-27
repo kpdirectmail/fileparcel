@@ -620,6 +620,8 @@ func explainError(err error) error {
 		hint = "the session still needs its second factor"
 	case core.ErrNotImplemented.Code:
 		hint = "this feature is not available in this build of the server"
+	case core.ErrNodeLocked.Code:
+		hint = `enter its password first: fileparcel files lock open <path> (the running server remembers it for the next commands)`
 	case core.ErrRateLimited.Code:
 		hint = "too many requests; wait a minute and try again"
 	case core.ErrQuota.Code:

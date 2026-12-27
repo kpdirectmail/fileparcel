@@ -9,6 +9,7 @@
  *   downloadNodes(nodes)                  → single file: content download; otherwise a zip via POST /archives
  *   spaces()                              → cached GET /spaces (refreshed on demand)
  *   zipProtectionLabel(node)              → "Password-protected .zip (AES-256)" or '' (lock badges)
+ *   lockLabel(node)                       → "Locked with a password" or '' (password locks, DESIGN §7.9)
  * Every URL is same-origin; downloads use a hidden <a download> so an error page never replaces the app.
  * @module core/nodes
  */
@@ -40,6 +41,9 @@ import { session } from './store.js';
  * @property {string} [path]
  * @property {number} [child_count]
  * @property {'aes256' | 'zipcrypto'} [zip_encryption] a .zip the upload made password-protected (current version)
+ * @property {string} [lock_id] the password lock covering the item: its own, or that of a folder above it
+ * @property {boolean} [locked] the item the password was put on
+ * @property {boolean} [lock_open] this session has entered the password
  */
 
 /**
@@ -53,6 +57,9 @@ import { session } from './store.js';
  * @property {number} [used_bytes]
  * @property {string} root_id
  * @property {string | number} [perm]
+ * @property {string} [owner_name] whose files these are (personal spaces)
+ * @property {boolean} [public] the public workspace
+ * @property {boolean} [member] the user belongs to it; false = an administrator's access to all files
  */
 
 /** Permission levels (core.Perm; JSON uses the names). */
@@ -246,6 +253,23 @@ export function zipProtectionLabel(n) {
 }
 
 /**
+ * Accessible description of an item with a password of its own (the lock badges); '' for any other item.
+ * @param {Pick<Node, 'locked' | 'lock_open'>} n
+ * @returns {string}
+ */
+export function lockLabel(n) {
+  return !n.locked ? '' : n.lock_open ? 'Password-protected, open for you now' : 'Locked with a password';
+}
+
+/**
+ * Whether the content of a node needs its password first.
+ * @param {Pick<Node, 'lock_id' | 'lock_open'> | null | undefined} n
+ */
+export function isClosed(n) {
+  return !!n?.lock_id && !n.lock_open;
+}
+
+/**
  * Start a browser download of `url` without leaving the page (hidden <a download>; the router ignores it).
  * @param {string} url
  * @param {string} [filename] suggested name (the server's Content-Disposition wins)
@@ -297,7 +321,8 @@ let spacesPromise = null;
 let spacesAt = 0;
 
 /**
- * The spaces the user can see (personal space first, then team folders), cached for 60 s.
+ * The spaces the user can see (personal space first, then the public workspace and team folders; for administrators
+ * also everyone else's), cached for 60 s.
  * @param {{fresh?: boolean}} [opts]
  * @returns {Promise<Space[]>}
  */
@@ -308,7 +333,7 @@ export function spaces(opts = {}) {
       .then((res) => {
         const list = /** @type {Space[]} */ (itemsOf(res)).map((s) => ({ ...s, root_id: s.root_id || /** @type {any} */ (s).root_node_id || '' }));
         const me = session.peek()?.user?.id;
-        list.sort((a, b) => rankSpace(a, me) - rankSpace(b, me) || a.name.localeCompare(b.name));
+        list.sort((a, b) => rankSpace(a, me) - rankSpace(b, me) || spaceLabel(a).localeCompare(spaceLabel(b)));
         return list;
       })
       .catch((err) => {
@@ -322,8 +347,17 @@ export function spaces(opts = {}) {
 /** @param {Space} s @param {string | undefined} me */
 function rankSpace(s, me) {
   if (s.kind === 'user' && (!me || s.owner_user_id === me || !s.owner_user_id)) return 0;
-  if (s.kind === 'group') return 1;
-  return 2;
+  if (s.public) return 1;
+  if (s.kind === 'group') return s.member === false ? 3 : 2;
+  return 4;
+}
+
+/**
+ * Whether a space is the user's own or a group's (false: somebody else's personal files).
+ * @param {Space} s
+ */
+export function isSharedOrOwn(s) {
+  return s.kind === 'group' || !s.owner_user_id || s.owner_user_id === session.peek()?.user?.id;
 }
 
 /**
@@ -338,14 +372,15 @@ export async function homeSpace() {
 }
 
 /**
- * Display name for a space root: "My files" for the personal space, the team name otherwise.
+ * Display name for a space root: "My files" for the personal space, "Alice’s files" for somebody else's, the group
+ * name otherwise.
  * @param {Space | null | undefined} space
  */
 export function spaceLabel(space) {
   if (!space) return 'Files';
-  const me = session.peek()?.user?.id;
-  if (space.kind === 'user' && (!space.owner_user_id || space.owner_user_id === me)) return 'My files';
-  return space.name || 'Team folder';
+  if (space.kind !== 'user') return space.name || 'Team folder';
+  if (isSharedOrOwn(space)) return 'My files';
+  return space.owner_name ? `${space.owner_name}’s files` : space.name;
 }
 
 /**

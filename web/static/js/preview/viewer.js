@@ -5,7 +5,7 @@
  *   openPreview({items: files, index, onShare, onChanged}) → {close()}
  *
  * Renderers: image (zoom/pan/pinch) · video/audio (native controls, Range seeking) · PDF (iframe) · text/code (≤ 2 MiB,
- * line numbers) · anything else → a details card with a download button.
+ * line numbers) · anything else → a details card with a download button. A file locked with a password asks for it.
  * Keyboard (unmodified keys only — Ctrl/⌘/Alt combinations are left to the browser): ←/→ previous/next (they scroll
  * a focused text preview instead) · Esc close · +/−/0/1 zoom (images) · i info panel · d download.
  * Touch: swipe left/right to change file (not while zoomed), swipe down to close.
@@ -17,7 +17,8 @@ import { h, icon, trapFocus, announce } from '../core/dom.js';
 import { pushOverlay } from '../core/router.js';
 import { claimToasts, releaseToasts } from '../components/toast.js';
 import { bytes, dateTime, relTime, fileIcon } from '../core/format.js';
-import { contentURL, previewKind, opensInline, typeLabel, triggerDownload, can } from '../core/nodes.js';
+import { contentURL, previewKind, opensInline, typeLabel, triggerDownload, can, isClosed } from '../core/nodes.js';
+import { ensureOpen } from '../components/lock.js';
 import { imageRenderer } from './image.js';
 import { videoRenderer, audioRenderer, pdfRenderer } from './media.js';
 import { textRenderer } from './text.js';
@@ -79,7 +80,11 @@ export function openPreview(opts) {
   const nextBtn = h('button', { class: 'pv-nav pv-nav--next', attrs: { type: 'button', 'aria-label': 'Next file', title: 'Next (→)' }, on: { click: () => go(1) } }, icon('chevron-right', { size: 28 }));
   const infoBtn = tool('info', 'File information (i)', () => toggleInfo(), 'pv-info-btn');
   infoBtn.setAttribute('aria-pressed', 'false');
-  const downloadBtn = tool('download', 'Download (d)', () => triggerDownload(contentURL(files[index]), files[index].name));
+  /** The browser fetches the file itself: ask for the password of a locked one before that. @param {Node} n */
+  const download = async (n) => {
+    if (await ensureOpen(n)) triggerDownload(contentURL(n), n.name);
+  };
+  const downloadBtn = tool('download', 'Download (d)', () => { download(files[index]); });
   // .pv-tab-btn is the hook preview.css uses to drop this one tool on phones (Share and Download stay).
   const openTabBtn = tool('external', 'Open in new tab', () => window.open(contentURL(files[index], { inline: true }), '_blank', 'noopener'), 'pv-tab-btn');
   const shareBtn = opts.onShare ? tool('share', 'Share', () => opts.onShare?.(files[index])) : null;
@@ -104,11 +109,28 @@ export function openPreview(opts) {
       h('div', { class: 'pv-fallback-meta', text: `${typeLabel(n)} · ${bytes(n.size)} · Modified ${relTime(n.updated_at)}` }),
       h('p', { class: 'pv-fallback-text', text: msg }),
       h('div', { class: 'cluster pv-fallback-actions' },
-        h('button', { class: 'btn btn--primary', attrs: { type: 'button' }, on: { click: () => triggerDownload(contentURL(n), n.name) } }, icon('download'), h('span', { text: 'Download' })),
+        h('button', { class: 'btn btn--primary', attrs: { type: 'button' }, on: { click: () => { download(n); } } }, icon('download'), h('span', { text: 'Download' })),
         previewKind(n) === 'pdf'
           ? h('a', { class: 'btn btn--secondary', href: contentURL(n, { inline: true }), attrs: { target: '_blank', rel: 'noopener', 'data-native': true } }, icon('external'), h('span', { text: 'Open' }))
           : null));
   };
+
+  /** A file with a password of its own, reached with the arrow keys. @param {Node} n */
+  const lockedCard = (n) => h('div', { class: 'pv-fallback' },
+    h('div', { class: 'pv-fallback-icon' }, icon('lock', { size: 48 })),
+    h('div', { class: 'pv-fallback-name', text: n.name }),
+    h('p', { class: 'pv-fallback-text', text: 'This file is locked with a password.' }),
+    h('div', { class: 'cluster pv-fallback-actions' },
+      h('button', {
+        class: 'btn btn--primary',
+        attrs: { type: 'button' },
+        on: {
+          click: async () => {
+            if (!(await ensureOpen(n)) || closed) return;
+            if (files[index] === n) show();
+          },
+        },
+      }, icon('unlock'), h('span', { text: 'Enter the password' }))));
 
   /** @param {{zoomIn: () => void, zoomOut: () => void, reset: () => void, actual: () => void}} c */
   const zoomControls = (c) => h('div', { class: 'pv-zoom', attrs: { role: 'group', 'aria-label': 'Zoom' } },
@@ -127,7 +149,8 @@ export function openPreview(opts) {
     nextBtn.hidden = files.length < 2;
     prevBtn.disabled = index === 0;
     nextBtn.disabled = index === files.length - 1;
-    const kind = previewKind(n);
+    const locked = isClosed(n);
+    const kind = locked ? '' : previewKind(n);
     openTabBtn.hidden = !kind || !opensInline(n); // HTML/SVG/XML/JS are previewed as text but never served inline
     if (shareBtn) shareBtn.hidden = !can(n, 'manage');
     const ctx = {
@@ -147,7 +170,7 @@ export function openPreview(opts) {
       case 'audio': renderer = audioRenderer(n, ctx); break;
       case 'pdf': renderer = pdfRenderer(n, ctx); break;
       case 'text': renderer = textRenderer(n, ctx); break;
-      default: renderer = { el: fallbackCard('There is no preview for this type of file.'), destroy() {} };
+      default: renderer = { el: locked ? lockedCard(n) : fallbackCard('There is no preview for this type of file.'), destroy() {} };
     }
     stage.dataset.kind = kind || 'none';
     stage.replaceChildren(renderer.el);
@@ -184,7 +207,7 @@ export function openPreview(opts) {
   const preloadNeighbours = () => {
     for (const j of [index + 1, index - 1]) {
       const n = files[j];
-      if (n && previewKind(n) === 'image' && n.size < 25 * 1024 * 1024) {
+      if (n && !isClosed(n) && previewKind(n) === 'image' && n.size < 25 * 1024 * 1024) {
         const img = new Image();
         img.decoding = 'async';
         img.src = contentURL(n, { inline: true });

@@ -278,6 +278,9 @@ func (h *handlers) logout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.clearSession(w)
+	if l, ok := h.d.Files.(core.FileLocks); ok { // forget the passwords entered in this session
+		l.ForgetLocks(mw.Principal(r))
+	}
 	if err := h.d.Auth.Logout(r.Context(), mw.Principal(r)); err != nil {
 		httpx.Error(w, r, err)
 		return

@@ -103,7 +103,12 @@ func (svc *Service) PutPart(ctx context.Context, a core.UploadActor, uploadID st
 		}
 		return resend(have, sha, n)
 	}
-	pb, err := svc.partedBlob(ctx, f.ID)
+	if b.ShareID != "" { // a visitor's upload reserves nothing: every part has to fit
+		if err := svc.checkFloor(want, 0); err != nil {
+			return err
+		}
+	}
+	pb, err := svc.partedBlob(ctx, f.ID, b.ShareID != "")
 	if err != nil {
 		return err
 	}
@@ -158,8 +163,10 @@ func (svc *Service) PutPart(ctx context.Context, a core.UploadActor, uploadID st
 
 // partedBlob returns the parted blob of an upload, creating it on the first
 // part. Creation is serialised per upload so parallel first parts share one
-// blob.
-func (svc *Service) partedBlob(ctx context.Context, uploadID string) (core.PartedBlob, error) {
+// blob. It takes the disk space of the whole file, after checking once more
+// that the server keeps its free-space floor — except for a visitor's upload
+// (sparse), which takes space only as its parts arrive.
+func (svc *Service) partedBlob(ctx context.Context, uploadID string, sparse bool) (core.PartedBlob, error) {
 	unlock, err := svc.locks.Lock(ctx, fileKey(uploadID))
 	if err != nil {
 		return nil, err
@@ -175,7 +182,7 @@ func (svc *Service) partedBlob(ctx context.Context, uploadID string) (core.Parte
 	if f.BlobID != "" {
 		return svc.blobs.OpenParted(ctx, f.BlobID)
 	}
-	pb, err := svc.blobs.CreateParted(ctx, f.Size)
+	pb, err := svc.allocate(ctx, f.Size, sparse)
 	if err != nil {
 		return nil, err
 	}
@@ -202,6 +209,18 @@ func (svc *Service) partedBlob(ctx context.Context, uploadID string) (core.Parte
 		return nil, err
 	}
 	return pb, nil
+}
+
+func (svc *Service) allocate(ctx context.Context, size int64, sparse bool) (core.PartedBlob, error) {
+	if sb, ok := svc.blobs.(core.SparseBlobStore); ok && sparse {
+		return sb.CreatePartedSparse(ctx, size)
+	}
+	svc.alloc.Lock()
+	defer svc.alloc.Unlock()
+	if err := svc.checkFloor(size, 0); err != nil {
+		return nil, err
+	}
+	return svc.blobs.CreateParted(ctx, size)
 }
 
 // PutSmall implements core.Uploads: the whole content of a file of at most
@@ -237,6 +256,11 @@ func (svc *Service) PutSmall(ctx context.Context, a core.UploadActor, batchID, c
 		return st, err
 	}
 
+	if b.ShareID != "" { // as in PutPart
+		if err := svc.checkFloor(f.Size, 0); err != nil {
+			return nil, err
+		}
+	}
 	w, err := svc.blobs.Create(ctx)
 	if err != nil {
 		return nil, err
@@ -370,7 +394,14 @@ func (svc *Service) smallResent(ctx context.Context, a core.UploadActor, batchID
 	case err != nil:
 		return nil, true, err
 	case have == nil:
-		return nil, false, nil
+		// The digest of a file that went into a locked folder is not kept
+		// (forgetDigests): a repeated send of it gets the file's state.
+		f, err := svc.fileByID(ctx, svc.env.DB.Reader(), uploadID)
+		if err != nil || f.State != core.UploadCommitted {
+			return nil, err != nil, err
+		}
+		st, err = svc.fileState(ctx, f.ID)
+		return st, true, err
 	}
 	if err := resend(have, sha, 0); err != nil {
 		return nil, true, err
@@ -640,7 +671,7 @@ func (svc *Service) commitNode(ctx context.Context, a core.UploadActor, b *core.
 				return err
 			}
 		}
-		return nil
+		return forgetDigests(ctx, tx, `id = ?`, f.ID)
 	})
 	if txErr != nil {
 		// The node exists but a database failure kept the upload row from
@@ -656,6 +687,16 @@ func (svc *Service) commitNode(ctx context.Context, a core.UploadActor, b *core.
 		return nil, err
 	}
 	return svc.fileState(ctx, f.ID)
+}
+
+// forgetDigests drops the part digests of the committed files that match cond
+// and are now protected by a password lock: a digest identifies known
+// content, which a lock hides (DESIGN §7.9). Files locked later lose theirs
+// then (files.relock).
+func forgetDigests(ctx context.Context, tx *sql.Tx, cond string, args ...any) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM upload_parts WHERE upload_id IN (SELECT f.id FROM upload_files f
+		JOIN nodes n ON n.id = f.node_id WHERE f.`+cond+` AND f.state = 'committed' AND n.lock_id IS NOT NULL)`, args...)
+	return err
 }
 
 // commitDir creates the folder of a directory entry (mode=files).

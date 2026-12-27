@@ -71,6 +71,8 @@ var routeCaps = map[string]routeGuard{
 	"DELETE /api/v1/admin/groups/{id}":                  capG(core.CapGroupsManage),
 	"GET /api/v1/admin/groups/{id}/members":             capG(core.CapUsersView),
 	"PUT /api/v1/admin/groups/{id}/members/{userId}":    capG(core.CapGroupsManage),
+	"GET /api/v1/admin/workspace":                       capG(core.CapUsersView),
+	"PUT /api/v1/admin/workspace":                       capG(core.CapGroupsManage),
 	"DELETE /api/v1/admin/groups/{id}/members/{userId}": capG(core.CapGroupsManage),
 	"GET /api/v1/admin/roles":                           capG(core.CapUsersView),
 	"POST /api/v1/admin/roles":                          admE,

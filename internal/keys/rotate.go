@@ -56,6 +56,9 @@ var sealedColumns = []sealedColumn{
 	// The .zip passwords of protected uploads in flight (wiped to NULL when
 	// the batch finishes; the compare-and-swap never brings one back).
 	{table: "upload_batches", pk: "id", col: "zip_password_enc", aadPrefix: "upload_batches.zip_password_enc|"},
+	// The private keys of password locks; the value inside is sealed with the
+	// password as well.
+	{table: "node_locks", pk: "id", col: "private_key_enc", aadPrefix: "node_locks.private_key_enc|"},
 }
 
 // secretSettingKeys lists the registered secret settings stored in the
@@ -529,11 +532,14 @@ func (s *Service) rewrapBlobs(ctx context.Context, target string, progress func(
 			}
 			for _, r := range batch {
 				last = r.id
-				var w []byte
+				w := []byte{}
 				err := s.withMaterial(func(m *material) error {
 					k := m.keks[target]
 					if k == nil {
 						return errLocked
+					}
+					if len(r.wrapped) == 0 {
+						return nil // locked with a password: no key of ours to re-wrap (DESIGN §7.9)
 					}
 					aad := []byte("fp-dek|" + r.id)
 					dek, err := unwrapWith(m, r.kek, r.wrapped, aad)

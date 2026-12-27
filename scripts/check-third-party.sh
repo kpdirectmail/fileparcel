@@ -42,7 +42,7 @@ done
 
 # shellcheck source=scripts/env.sh
 . "$SCRIPT_DIR/env.sh" 2>/dev/null || true
-command -v go >/dev/null 2>&1 || die "no Go toolchain found (scripts/get-go.sh 1.27.1)"
+command -v go >/dev/null 2>&1 || die "no Go toolchain found (scripts/get-go.sh 1.27.5)"
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/fp-3p.XXXXXX")
 cleanup() { rm -rf "$TMP"; }

@@ -151,7 +151,7 @@ func (m *ingressManager) open1(kind, network, address string, peerUIDs []int, on
 		return err
 	}
 	st := &streams{}
-	srv := newHTTPServer(st.wrap(ingressHandler(m.d, m.h, kind, m.log)), m.errorLog, false)
+	srv := newHTTPServer(st.wrap(paced(writeIdleTimeout)(ingressHandler(m.d, m.h, kind, m.log))), m.errorLog, false)
 	l.srv, l.streams = srv, st
 	m.open[key] = l
 	m.wg.Add(1)

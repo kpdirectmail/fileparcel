@@ -36,7 +36,9 @@ import (
 	"log/slog"
 	"math"
 	"mime"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -61,6 +63,11 @@ const (
 	// browser client sends requests in batches of 1000).
 	MaxFilesPerBatch      = 100_000
 	MaxFilesPerShareBatch = 10_000
+	// MaxEntriesPerShare caps what one file request takes over its whole
+	// life, counted in files, folders and uploads. Empty files and folders
+	// pass every size limit, so without it an anonymous visitor could fill
+	// the database.
+	MaxEntriesPerShare = 50_000
 	// MaxOpenBatchesPerUser is the per-user cap of open (or finalizing) batches.
 	MaxOpenBatchesPerUser = 20
 	// MaxOpenBatchesPerShareClient caps open batches of one file request per
@@ -112,6 +119,9 @@ type Service struct {
 	// diskFree reports free/total bytes of the blob store's file system
 	// (replaceable in tests).
 	diskFree func(path string) (free, total uint64, err error)
+	// alloc serialises the last free-space check with the allocation that
+	// follows it (partedBlob).
+	alloc sync.Mutex
 }
 
 var _ core.Uploads = (*Service)(nil)
@@ -629,46 +639,89 @@ func (svc *Service) loadShare(ctx context.Context, q querier, id string) (*share
 
 // ---------- quota ----------
 
-// spaceQuota returns the effective quota (0 = unlimited) and the used bytes
-// of a space. Personal spaces use Files.Usage of the owner when available
-// (the files service defines usage); otherwise, and for group spaces, the
-// spaces/users columns are used (users.quota_bytes NULL = the
-// storage.default_quota_gb default, 0 = unlimited).
-func (svc *Service) spaceQuota(ctx context.Context, spaceID string) (limit, used int64, err error) {
-	var (
-		kind            string
-		owner           sql.NullString
-		spQuota, uQuota sql.NullInt64
-		spUsed          int64
-	)
-	err = svc.env.DB.QueryRow(ctx, `SELECT s.kind, s.owner_user_id, s.quota_bytes, s.used_bytes, u.quota_bytes
-		FROM spaces s LEFT JOIN users u ON u.id = s.owner_user_id WHERE s.id = ?`, spaceID).
-		Scan(&kind, &owner, &spQuota, &spUsed, &uQuota)
+// room is what limits an upload into a space (0 = unlimited): the limit of
+// the space itself, and the quota of the account that pays for the bytes —
+// the owner of a personal space, the uploader in a group space (for a file
+// request: its creator). The quota covers the payer's personal space and
+// everything they uploaded to group spaces (core.Usage).
+type room struct {
+	spaceID string
+	limit   int64 // of the space alone
+	used    int64
+	payer   string
+	quota   int64 // of the payer
+	usage   int64
+	group   bool
+}
+
+// roomIn loads the room for an upload of the account userID into spaceID.
+// The payer's usage and quota come from Files.Usage when available (the
+// files service defines them); otherwise from the users and spaces columns
+// (users.quota_bytes NULL = storage.default_quota_gb, 0 = unlimited).
+func (svc *Service) roomIn(ctx context.Context, spaceID, userID string) (*room, error) {
+	r := &room{spaceID: spaceID}
+	var kind string
+	var owner sql.NullString
+	var spQuota sql.NullInt64
+	err := svc.env.DB.QueryRow(ctx, `SELECT kind, owner_user_id, quota_bytes, used_bytes FROM spaces WHERE id = ?`, spaceID).
+		Scan(&kind, &owner, &spQuota, &r.used)
 	if db.IsNoRows(err) {
-		return 0, 0, core.NotFoundf("folder not found")
+		return nil, core.NotFoundf("folder not found")
 	}
 	if err != nil {
-		return 0, 0, err
+		return nil, err
 	}
-	used = spUsed
-	if kind == core.SpaceUser && owner.Valid {
-		if u, uerr := svc.files.Usage(ctx, owner.String); uerr == nil && u != nil {
-			limit, used = u.QuotaBytes, u.UsedBytes
-		} else {
-			switch {
-			case !uQuota.Valid:
-				if gb := svc.settingInt(settingDefaultQuotaGB, 0); gb > 0 {
-					limit = gb * gib
-				}
-			case uQuota.Int64 > 0:
-				limit = uQuota.Int64
-			}
+	r.used, r.limit = max(r.used, 0), max(spQuota.Int64, 0)
+	r.payer, r.group = owner.String, kind == core.SpaceGroup
+	if r.group {
+		r.payer = userID
+	}
+	if r.payer == "" {
+		return r, nil
+	}
+	if u, uerr := svc.files.Usage(ctx, r.payer); uerr == nil && u != nil {
+		r.quota, r.usage = max(u.QuotaBytes, 0), max(u.UsedBytes, 0)
+		return r, nil
+	}
+	var uQuota sql.NullInt64
+	err = svc.env.DB.QueryRow(ctx, `SELECT u.quota_bytes, u.shared_used_bytes + COALESCE((SELECT s.used_bytes FROM spaces s
+		WHERE s.kind = 'user' AND s.owner_user_id = u.id), 0) FROM users u WHERE u.id = ?`, r.payer).Scan(&uQuota, &r.usage)
+	if err != nil && !db.IsNoRows(err) {
+		return nil, err
+	}
+	switch {
+	case !uQuota.Valid:
+		if gb := svc.settingInt(settingDefaultQuotaGB, 0); gb > 0 {
+			r.quota = gb * gib
+		}
+	case uQuota.Int64 > 0:
+		r.quota = uQuota.Int64
+	}
+	return r, nil
+}
+
+// left returns how many bytes still fit (limited false: no limit applies),
+// given the reservations of the space and of the payer, and whether the
+// payer's quota is what limits it.
+func (r *room) left(spaceReserved, payerReserved int64) (avail int64, limited, byPayer bool) {
+	if r.limit > 0 {
+		avail, limited = r.limit-r.used-spaceReserved, true
+	}
+	if r.quota > 0 {
+		if a := r.quota - r.usage - payerReserved; !limited || a < avail {
+			avail, limited, byPayer = a, true, true
 		}
 	}
-	if spQuota.Valid && spQuota.Int64 > 0 && (limit <= 0 || spQuota.Int64 < limit) {
-		limit = spQuota.Int64
+	return max(avail, 0), limited, byPayer
+}
+
+// ownLimit explains a refusal in a group folder caused by the uploader's
+// own quota, which its space says nothing about.
+func (r *room) ownLimit(byPayer bool) string {
+	if r.group && byPayer {
+		return "; what you upload to group folders counts toward your own storage limit"
 	}
-	return max(limit, 0), max(used, 0), nil
+	return ""
 }
 
 // errBadDeclaredSize is the answer of the quota and disk guards to a
@@ -677,49 +730,56 @@ func (svc *Service) spaceQuota(ctx context.Context, spaceID string) (limit, used
 // them.
 var errBadDeclaredSize = core.Errorf(core.ErrQuota, "the declared size of this upload is not valid")
 
-// checkSpaceQuota verifies inside tx that adding bytes to the reservations
-// of space keeps it within its quota. shareID is the file request the upload
-// arrives through, if any: the refusal then names what the upload needs but
-// not how much of the owner's quota is left, exactly as checkDisk reasons,
-// because httpx.Error returns the message verbatim to the visitor.
-func (svc *Service) checkSpaceQuota(ctx context.Context, tx *sql.Tx, spaceID, shareID string, limit, used, add int64) error {
+// checkRoom verifies inside tx that adding bytes to the open reservations
+// keeps the space within its limit and the payer within their quota.
+// shareID is the file request the upload arrives through, if any: the
+// refusal then names what the upload needs but not how much of the owner's
+// quota is left, exactly as checkDisk reasons, because httpx.Error returns
+// the message verbatim to the visitor.
+func (svc *Service) checkRoom(ctx context.Context, tx *sql.Tx, r *room, shareID string, add int64) error {
 	if add < 0 {
 		return errBadDeclaredSize
 	}
-	if limit <= 0 || add == 0 {
+	if (r.limit <= 0 && r.quota <= 0) || add == 0 {
 		return nil
 	}
 	// MAX(…, 0) per row: a reservation that somehow went negative must never
 	// buy room for another batch.
-	var reserved int64
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(MAX(b.reserved_bytes, 0)), 0) FROM upload_batches b
-		JOIN nodes n ON n.id = b.folder_id WHERE n.space_id = ? AND b.state IN ('open','finalizing')`, spaceID).
-		Scan(&reserved); err != nil {
+	var inSpace, ofPayer int64
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN s.id = ?1 THEN MAX(b.reserved_bytes, 0) END), 0),
+			COALESCE(SUM(CASE WHEN (s.kind = 'user' AND s.owner_user_id = ?2) OR (s.kind = 'group' AND b.user_id = ?2)
+				THEN MAX(b.reserved_bytes, 0) END), 0)
+		FROM upload_batches b JOIN nodes n ON n.id = b.folder_id JOIN spaces s ON s.id = n.space_id
+		WHERE b.state IN ('open','finalizing')`, r.spaceID, r.payer).Scan(&inSpace, &ofPayer); err != nil {
 		return err
 	}
-	if used+reserved+add > limit {
-		avail := max(limit-used-reserved, 0)
-		if shareID != "" {
-			// The admin keeps every number in the log; the visitor only
-			// learns that their own declared size does not fit.
-			svc.log.Warn("upload refused: space quota exceeded", "share", shareID, "space", spaceID,
-				"need", add, "available", avail)
-			return core.Errorf(core.ErrQuota,
-				"not enough storage space: this upload needs %s and the file request cannot take it right now",
-				humanBytes(add))
-		}
-		msg := fmt.Sprintf("not enough storage space: the upload needs %s, %s %s available", humanBytes(add),
-			humanBytes(avail), isAre(avail))
-		if reserved > 0 {
-			// A killed CLI upload or a closed tab keeps its reservation until
-			// the batch is cancelled or expires: say so, or the refusal of an
-			// empty-looking space makes no sense.
-			msg += fmt.Sprintf(" (unfinished uploads hold %s until they finish, are cancelled or expire)",
-				humanBytes(reserved))
-		}
-		return core.Errorf(core.ErrQuota, "%s", msg)
+	avail, limited, byPayer := r.left(inSpace, ofPayer)
+	if !limited || add <= avail {
+		return nil
 	}
-	return nil
+	if shareID != "" {
+		// The admin keeps every number in the log; the visitor only
+		// learns that their own declared size does not fit.
+		svc.log.Warn("upload refused: space quota exceeded", "share", shareID, "space", r.spaceID,
+			"need", add, "available", avail)
+		return core.Errorf(core.ErrQuota,
+			"not enough storage space: this upload needs %s and the file request cannot take it right now",
+			humanBytes(add))
+	}
+	msg := fmt.Sprintf("not enough storage space: the upload needs %s, %s %s available", humanBytes(add),
+		humanBytes(avail), isAre(avail)) + r.ownLimit(byPayer)
+	reserved := inSpace
+	if byPayer {
+		reserved = ofPayer
+	}
+	if reserved > 0 {
+		// A killed CLI upload or a closed tab keeps its reservation until
+		// the batch is cancelled or expires: say so, or the refusal of an
+		// empty-looking space makes no sense.
+		msg += fmt.Sprintf(" (unfinished uploads hold %s until they finish, are cancelled or expire)",
+			humanBytes(reserved))
+	}
+	return core.Errorf(core.ErrQuota, "%s", msg)
 }
 
 // isAre is the verb of "<size> are available": "1 B is".
@@ -728,6 +788,52 @@ func isAre(n int64) string {
 		return "is"
 	}
 	return "are"
+}
+
+// createdBy returns how many files and folders entries can create: each
+// entry and every folder on the way to it, counted once.
+func createdBy(entries []entry) int {
+	paths := make([]string, 0, len(entries))
+	for i := range entries {
+		if !entries[i].skipped {
+			paths = append(paths, entries[i].relPath)
+		}
+	}
+	// Sorted, all paths below one folder are neighbours: a folder is new
+	// unless the path before leads through it too.
+	slices.Sort(paths)
+	n, prev := len(paths), ""
+	for _, p := range paths {
+		common := 0
+		for common < len(p) && common < len(prev) && p[common] == prev[common] {
+			common++
+		}
+		for i := common; i < len(p); i++ {
+			if p[i] == '/' {
+				n++
+			}
+		}
+		prev = p
+	}
+	return n
+}
+
+// takeShareEntries counts n more entries of the file request inside tx, and
+// refuses them past MaxEntriesPerShare. They are not given back: cancelled
+// uploads would otherwise be free to repeat.
+func takeShareEntries(ctx context.Context, tx *sql.Tx, shareID string, n int) error {
+	if n <= 0 {
+		return nil
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE shares SET upload_entries = upload_entries + ?1
+		WHERE id = ?2 AND upload_entries + ?1 <= ?3`, n, shareID, MaxEntriesPerShare)
+	if err != nil {
+		return err
+	}
+	if c, err := res.RowsAffected(); err != nil || c > 0 {
+		return err
+	}
+	return core.Errorf(core.ErrQuota, "this file request cannot take that many more files and folders; ask its owner for a new one")
 }
 
 // checkShareQuota verifies inside tx the upload quota of a file request.
@@ -758,9 +864,40 @@ func checkShareQuota(ctx context.Context, tx *sql.Tx, shareID string, add int64)
 	return nil
 }
 
+// promised returns the disk space that open uploads of signed-in users were
+// granted and have not taken yet: files without a blob (partedBlob allocates
+// the whole file with its first part) and the .zip an upload will become.
+// except names a batch to leave out. Uploads of visitors are not promised
+// anything: they get space part by part (checkFloor).
+func (svc *Service) promised(ctx context.Context, except string) (int64, error) {
+	var files, zips int64
+	err := svc.env.DB.QueryRow(ctx, `SELECT
+		COALESCE((SELECT SUM(f.size) FROM upload_batches b JOIN upload_files f ON f.batch_id = b.id
+			WHERE b.state IN ('open','finalizing') AND b.share_id IS NULL AND b.id <> ?1
+			AND f.kind = 'file' AND f.blob_id IS NULL AND f.state IN ('pending','uploading')), 0),
+		COALESCE((SELECT SUM(MAX(b.reserved_bytes, 0)) FROM upload_batches b
+			WHERE b.state IN ('open','finalizing') AND b.share_id IS NULL AND b.id <> ?1 AND b.mode = 'zip'), 0)`,
+		except).Scan(&files, &zips)
+	return addSat(files, zips), err
+}
+
 // checkDisk refuses uploads that would leave less than 1 GiB or 2 % of the
-// blob store's file system free.
-func (svc *Service) checkDisk(need int64) error {
+// blob store's file system free, once the other open uploads have taken what
+// they were promised.
+func (svc *Service) checkDisk(ctx context.Context, need int64, except string) error {
+	if need <= 0 {
+		return svc.checkFloor(need, 0)
+	}
+	promised, err := svc.promised(ctx, except)
+	if err != nil {
+		return err
+	}
+	return svc.checkFloor(need, promised)
+}
+
+// checkFloor is the free-space check itself: need more bytes now, next to
+// what is promised to others.
+func (svc *Service) checkFloor(need, promised int64) error {
 	if need < 0 {
 		return errBadDeclaredSize
 	}
@@ -773,14 +910,17 @@ func (svc *Service) checkDisk(need int64) error {
 		return nil
 	}
 	reserve := max(minFreeBytes, int64(total/100*minFreePct))
-	if int64(free)-need < reserve {
+	if free > math.MaxInt64 {
+		free = math.MaxInt64
+	}
+	if int64(free)-promised < reserve || int64(free)-promised-need < reserve {
 		// The admin needs every number to tell the reserve floor from a
 		// genuinely full disk; the message itself is returned verbatim to
 		// anonymous file-request visitors (httpx.Error), so it names what
 		// the upload needs and the floor the server keeps, but not how
 		// much room is actually left.
 		svc.log.Warn("upload refused: not enough free disk space",
-			"need", need, "free", free, "total", total, "reserve", reserve)
+			"need", need, "free", free, "promised", promised, "total", total, "reserve", reserve)
 		return core.Errorf(core.ErrQuota,
 			"not enough free disk space: this upload needs %s of disk space and the server always keeps %s free",
 			humanBytes(need), humanBytes(reserve))
@@ -964,12 +1104,12 @@ func (svc *Service) CreateBatch(ctx context.Context, a core.UploadActor, in core
 		return nil, core.Invalid("files", fmt.Sprintf("a batch holds at most %d entries", capN))
 	}
 	// Taken names, before anything is reserved or sent (preflight.go).
-	zipSkipped, err := svc.preflight(ctx, b, entries, false)
+	zipSkipped, err := svc.preflight(ctx, a, b, entries, false)
 	if err != nil {
 		return nil, err
 	}
 	need := sendBytes(entries)
-	limit, used, err := svc.spaceQuota(ctx, folder.SpaceID)
+	room, err := svc.roomIn(ctx, folder.SpaceID, b.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -985,7 +1125,7 @@ func (svc *Service) CreateBatch(ctx context.Context, a core.UploadActor, in core
 		}
 		diskNeed = addSat(need, reserve) // staged parts + the zip, until the job deletes the parts
 	}
-	if err := svc.checkDisk(diskNeed); err != nil {
+	if err := svc.checkDisk(ctx, diskNeed, ""); err != nil {
 		return nil, err
 	}
 	b.DeclaredFiles, b.DeclaredBytes, b.ReservedBytes = len(entries), total, reserve
@@ -1000,11 +1140,14 @@ func (svc *Service) CreateBatch(ctx context.Context, a core.UploadActor, in core
 		if err := checkOpenCap(ctx, tx, b.UserID, b.ShareID, b.ActorSession, svc.expiry()); err != nil {
 			return err
 		}
-		if err := svc.checkSpaceQuota(ctx, tx, folder.SpaceID, b.ShareID, limit, used, reserve); err != nil {
+		if err := svc.checkRoom(ctx, tx, room, b.ShareID, reserve); err != nil {
 			return err
 		}
 		if share != nil {
 			if err := checkShareQuota(ctx, tx, share.ID, need); err != nil {
+				return err
+			}
+			if err := takeShareEntries(ctx, tx, share.ID, 1+createdBy(entries)); err != nil {
 				return err
 			}
 		}
@@ -1128,11 +1271,11 @@ func (svc *Service) AddFiles(ctx context.Context, a core.UploadActor, batchID st
 		}
 		zipSkipped = n > 0
 	}
-	if zipSkipped, err = svc.preflight(ctx, b, entries, zipSkipped); err != nil {
+	if zipSkipped, err = svc.preflight(ctx, a, b, entries, zipSkipped); err != nil {
 		return nil, err
 	}
 	need := sendBytes(entries)
-	limit, used, err := svc.spaceQuota(ctx, folder.SpaceID)
+	room, err := svc.roomIn(ctx, folder.SpaceID, b.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -1140,7 +1283,7 @@ func (svc *Service) AddFiles(ctx context.Context, a core.UploadActor, batchID st
 	if b.Mode == core.UploadModeZip && !zipSkipped {
 		diskNeed = addSat(twice(need), zipOverhead(entries)) // staged parts + the zip, as in CreateBatch
 	}
-	if err := svc.checkDisk(diskNeed); err != nil {
+	if err := svc.checkDisk(ctx, diskNeed, ""); err != nil {
 		return nil, err
 	}
 	now := svc.env.Now()
@@ -1195,11 +1338,14 @@ func (svc *Service) AddFiles(ctx context.Context, a core.UploadActor, batchID st
 				return err
 			}
 		}
-		if err := svc.checkSpaceQuota(ctx, tx, folder.SpaceID, b.ShareID, limit, used, reserve); err != nil {
+		if err := svc.checkRoom(ctx, tx, room, b.ShareID, reserve); err != nil {
 			return err
 		}
 		if b.ShareID != "" {
 			if err := checkShareQuota(ctx, tx, b.ShareID, add); err != nil {
+				return err
+			}
+			if err := takeShareEntries(ctx, tx, b.ShareID, createdBy(fresh)); err != nil {
 				return err
 			}
 		}

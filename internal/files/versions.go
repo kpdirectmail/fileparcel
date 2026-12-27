@@ -107,6 +107,7 @@ func (svc *Service) RestoreVersion(ctx context.Context, p *core.Principal, id, v
 	var pre *nodeRow
 	var blobID string
 	var size int64
+	var lk lockRef
 	err := svc.read(ctx, p, func(o *op) error {
 		n, err := o.authorize(id, core.PermEdit, authOpt{})
 		if err != nil {
@@ -115,7 +116,7 @@ func (svc *Service) RestoreVersion(ctx context.Context, p *core.Principal, id, v
 		if n.IsDir() {
 			return core.Invalid("id", "folders have no versions")
 		}
-		pre = n
+		pre, lk = n, o.lockRefOf(n)
 		if versionID == n.VersionID {
 			return nil
 		}
@@ -132,7 +133,7 @@ func (svc *Service) RestoreVersion(ctx context.Context, p *core.Principal, id, v
 	if versionID == pre.VersionID {
 		return &pre.Node, nil
 	}
-	head := svc.readHead(ctx, blobID, size) // version rows never change their blob
+	head := svc.readHead(ctx, blobID, size, lk) // version rows never change their blob
 
 	var out *nodeRow
 	err = svc.write(ctx, p, func(o *op) error {
@@ -149,14 +150,16 @@ func (svc *Service) RestoreVersion(ctx context.Context, p *core.Principal, id, v
 			return nil
 		}
 		b := blobRow{}
-		err = o.q.QueryRowContext(o.ctx, `SELECT blob_id, size, COALESCE(content_hash, ''), COALESCE(zip_encryption, '')
-			FROM file_versions WHERE id = ? AND node_id = ?`, versionID, n.ID).Scan(&b.id, &b.size, &b.hash, &b.zipEnc)
+		var payer sql.NullString // whoever uploaded it keeps paying for it
+		err = o.q.QueryRowContext(o.ctx, `SELECT blob_id, size, COALESCE(content_hash, ''), COALESCE(zip_encryption, ''), charged_to
+			FROM file_versions WHERE id = ? AND node_id = ?`, versionID, n.ID).Scan(&b.id, &b.size, &b.hash, &b.zipEnc, &payer)
 		if db.IsNoRows(err) {
 			return core.NotFoundf("version not found")
 		}
 		if err != nil {
 			return err
 		}
+		b.payer = &payer
 		// The type of the restored bytes, for the name the file has now (a
 		// rename may have come in between). Content that could not be read
 		// is never given an inline type.
@@ -244,10 +247,25 @@ func (svc *Service) pruneAllVersions(ctx context.Context) (int64, error) {
 	}
 }
 
-// reconcileUsage recomputes spaces.used_bytes from the stored versions
-// (self-healing after crashes or manual database edits) and returns the
-// number of corrected spaces.
+// reconcileUsage recomputes spaces.used_bytes and users.shared_used_bytes
+// from the stored versions (self-healing after crashes or manual database
+// edits) and returns the number of corrected spaces and accounts.
 func (svc *Service) reconcileUsage(ctx context.Context) (int, error) {
+	res, err := svc.env.DB.Exec(ctx, `UPDATE users SET shared_used_bytes =
+			COALESCE((SELECT SUM(v.size) FROM file_versions v WHERE v.charged_to = users.id), 0)
+		WHERE shared_used_bytes <> COALESCE((SELECT SUM(v.size) FROM file_versions v WHERE v.charged_to = users.id), 0)`)
+	if err != nil {
+		return 0, err
+	}
+	users, _ := res.RowsAffected()
+	if users > 0 {
+		svc.log.Warn("storage usage of accounts corrected (uploads to group folders)", "accounts", users)
+	}
+	spaces, err := svc.reconcileSpaces(ctx)
+	return int(users) + spaces, err
+}
+
+func (svc *Service) reconcileSpaces(ctx context.Context) (int, error) {
 	type fix struct {
 		id         string
 		have, want int64

@@ -173,8 +173,11 @@ func renderWhoami(w io.Writer, v *whoamiView) error {
 		var groups []string
 		for _, g := range v.Groups {
 			name := g.Name
-			if g.MyRole == core.GroupRoleManager {
+			switch {
+			case g.MyRole == core.GroupRoleManager:
 				name += " (manager)"
+			case g.MyRole == core.GroupRoleViewer:
+				name += " (view only)"
 			}
 			groups = append(groups, name)
 		}

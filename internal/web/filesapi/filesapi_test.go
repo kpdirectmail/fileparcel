@@ -44,6 +44,8 @@ func TestRouteTable(t *testing.T) {
 		"DELETE /nodes/{id}/grants/{gid}", "PUT /nodes/{id}/star", "DELETE /nodes/{id}/star", "GET /trash",
 		"POST /trash/restore", "POST /trash/purge", "DELETE /trash", "GET /search", "GET /recent", "GET /starred",
 		"GET /shared-with-me", "POST /archives", "GET /archives/{ticket}", "GET /admin/grants",
+		"GET /nodes/{id}/lock", "POST /nodes/{id}/lock", "PATCH /nodes/{id}/lock", "POST /nodes/{id}/lock/open",
+		"POST /nodes/{id}/lock/close", "POST /nodes/{id}/lock/remove",
 	}
 	for _, w := range want {
 		if !got[w] {

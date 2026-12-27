@@ -1841,6 +1841,13 @@ Every `fileparcel` command, generated from the program itself. Run `fileparcel <
   - [`fileparcel files cp`](#fileparcel-files-cp) — Copy files and folders
   - [`fileparcel files get`](#fileparcel-files-get) — Download a file, or a folder as a zip or tar file
   - [`fileparcel files info`](#fileparcel-files-info) — Show details of a file or folder
+  - [`fileparcel files lock`](#fileparcel-files-lock) — Protect files and folders with a password
+    - [`fileparcel files lock close`](#fileparcel-files-lock-close) — Forget the password entered for an item
+    - [`fileparcel files lock edit`](#fileparcel-files-lock-edit) — Change the password or the hint of a locked item
+    - [`fileparcel files lock open`](#fileparcel-files-lock-open) — Enter the password of a locked item
+    - [`fileparcel files lock remove`](#fileparcel-files-lock-remove) — Remove the password from a file or folder
+    - [`fileparcel files lock set`](#fileparcel-files-lock-set) — Lock a file or folder with a password
+    - [`fileparcel files lock show`](#fileparcel-files-lock-show) — Show whether an item is locked and open
   - [`fileparcel files ls`](#fileparcel-files-ls) — List the contents of a folder
   - [`fileparcel files mkdir`](#fileparcel-files-mkdir) — Create folders
   - [`fileparcel files mv`](#fileparcel-files-mv) — Move or rename files and folders
@@ -1886,6 +1893,9 @@ Every `fileparcel` command, generated from the program itself. Run `fileparcel <
   - [`fileparcel group remove-member`](#fileparcel-group-remove-member) — Remove users from a group
   - [`fileparcel group rename`](#fileparcel-group-rename) — Rename a group (its team folder follows)
   - [`fileparcel group show`](#fileparcel-group-show) — Show a group, its team folder and its members
+  - [`fileparcel group workspace`](#fileparcel-group-workspace) — Show or change who may do what in the public workspace
+    - [`fileparcel group workspace set`](#fileparcel-group-workspace-set) — Set what a role may do in the public workspace
+    - [`fileparcel group workspace show`](#fileparcel-group-workspace-show) — Show what each role may do in the public workspace
 - [`fileparcel invite`](#fileparcel-invite) — Invite people to create their own account
   - [`fileparcel invite create`](#fileparcel-invite-create) — Create an invitation link
   - [`fileparcel invite list`](#fileparcel-invite-list) — List invitation links
@@ -4276,6 +4286,7 @@ fileparcel files <command>
 | [`cp`](#fileparcel-files-cp) | Copy files and folders |
 | [`get`](#fileparcel-files-get) | Download a file, or a folder as a zip or tar file |
 | [`info`](#fileparcel-files-info) | Show details of a file or folder |
+| [`lock`](#fileparcel-files-lock) | Protect files and folders with a password |
 | [`ls`](#fileparcel-files-ls) | List the contents of a folder |
 | [`mkdir`](#fileparcel-files-mkdir) | Create folders |
 | [`mv`](#fileparcel-files-mv) | Move or rename files and folders |
@@ -4409,6 +4420,245 @@ fileparcel files info <path> [flags]
 fileparcel files info "/My files/report.pdf"
 fileparcel files info /Team/Design --json
 fileparcel files info nod_01j9zq3x4k6m8p0r2t4v6x8z0b
+```
+
+#### fileparcel files lock
+
+Protect files and folders with a password.
+
+Put a password on a file or folder that is already stored. Its content is
+encrypted with a key only the password opens: nobody can read it without the
+password, not even an administrator or someone with a copy of the disk.
+
+After you enter the password ("files lock open") the item works like any
+other until you close it again, do not use it for a while (setting
+storage.lock_idle_min) or the server restarts.
+
+There is no way to recover a forgotten password.
+
+**Usage**
+
+```
+fileparcel files lock [flags]
+fileparcel files lock <command>
+```
+
+**Subcommands**
+
+| Command | Description |
+|---|---|
+| [`close`](#fileparcel-files-lock-close) | Forget the password entered for an item |
+| [`edit`](#fileparcel-files-lock-edit) | Change the password or the hint of a locked item |
+| [`open`](#fileparcel-files-lock-open) | Enter the password of a locked item |
+| [`remove`](#fileparcel-files-lock-remove) | Remove the password from a file or folder |
+| [`set`](#fileparcel-files-lock-set) | Lock a file or folder with a password |
+| [`show`](#fileparcel-files-lock-show) | Show whether an item is locked and open |
+
+**Examples**
+
+```sh
+fileparcel files lock set "/My files/Taxes" --hint "the usual one"
+fileparcel files lock open "/My files/Taxes"
+fileparcel files lock close "/My files/Taxes"
+fileparcel files lock remove "/My files/Taxes"
+```
+
+##### fileparcel files lock close
+
+Forget the password entered for an item.
+
+Close a locked file or folder that you opened with "fileparcel files lock
+open": its content needs the password again. People who opened it themselves
+are not affected.
+
+Paths look like "/My files/Docs/a.pdf", "/Team/Design/…" or nod_…; put quotes
+around paths with spaces. More: fileparcel help paths.
+
+**Usage**
+
+```
+fileparcel files lock close <path> [flags]
+```
+
+**Examples**
+
+```sh
+fileparcel files lock close "/My files/Taxes"
+fileparcel files lock close nod_01j9zq3x4k6m8p0r2t4v6x8z0b
+```
+
+##### fileparcel files lock edit
+
+Change the password or the hint of a locked item.
+
+Change the password of a locked file or folder, its hint, or both. This needs
+the current password, and you must be allowed to lock the item. A new password
+closes the item for everyone else who had opened it, and drops the old hint
+unless you give one.
+
+Without a terminal, give the current password with --password-stdin or
+--password-file and the new one with --new-password-file.
+
+Paths look like "/My files/Docs/a.pdf", "/Team/Design/…" or nod_…; put quotes
+around paths with spaces. More: fileparcel help paths.
+
+**Usage**
+
+```
+fileparcel files lock edit <path> [flags]
+```
+
+**Flags**
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--hint` | string |  | new hint ("" clears it) |
+| `--new-password` |  |  | ask for the new password on the terminal (twice) |
+| `--new-password-file` | string |  | read the new password from the first line of `FILE` |
+| `--new-password-stdin` |  |  | read the new password from the first line of standard input |
+| `--password-file` | string |  | read the current password from the first line of `FILE` |
+| `--password-stdin` |  |  | read the current password from the first line of standard input |
+
+**Examples**
+
+```sh
+fileparcel files lock edit "/My files/Taxes" --new-password
+fileparcel files lock edit "/My files/Taxes" --hint "the new one"
+fileparcel files lock edit /Team/Design/Contracts --password-file old.txt --new-password-file new.txt
+```
+
+##### fileparcel files lock open
+
+Enter the password of a locked item.
+
+Enter the password of a locked file or folder, so that the following commands
+can use its content. This counts only for the account (or API token) the
+command acts as. Close it again with "fileparcel files lock close".
+
+The password is asked for on the terminal; scripts use --password-stdin or
+--password-file.
+
+Paths look like "/My files/Docs/a.pdf", "/Team/Design/…" or nod_…; put quotes
+around paths with spaces. More: fileparcel help paths.
+
+**Usage**
+
+```
+fileparcel files lock open <path> [flags]
+```
+
+**Flags**
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--password-file` | string |  | read the password from the first line of `FILE` |
+| `--password-stdin` |  |  | read the password from the first line of standard input |
+
+**Examples**
+
+```sh
+fileparcel files lock open "/My files/Taxes"
+fileparcel files lock open /Team/Design/Contracts --password-stdin < pw.txt
+```
+
+##### fileparcel files lock remove
+
+Remove the password from a file or folder.
+
+Remove the password of a locked file or folder: it becomes an ordinary item
+again that everyone with access can open. This needs the password, and you
+must be allowed to lock the item.
+
+The password is asked for on the terminal; scripts use --password-stdin or
+--password-file.
+
+Paths look like "/My files/Docs/a.pdf", "/Team/Design/…" or nod_…; put quotes
+around paths with spaces. More: fileparcel help paths.
+
+**Usage**
+
+```
+fileparcel files lock remove <path> [flags]
+```
+
+**Flags**
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--password-file` | string |  | read the password from the first line of `FILE` |
+| `--password-stdin` |  |  | read the password from the first line of standard input |
+
+**Examples**
+
+```sh
+fileparcel files lock remove "/My files/Taxes"
+fileparcel files lock remove /Team/Design/Contracts --password-file pw.txt
+```
+
+##### fileparcel files lock set
+
+Lock a file or folder with a password.
+
+Lock a file or folder with a password. A folder is locked with everything in
+it, and with everything added to it later. You can lock your own files, and
+what is in the team folders of groups you manage; administrators can lock
+what is in every team folder. Nobody can lock the personal files of someone
+else.
+
+Links and file requests to the item stop working while it is locked. Names,
+sizes and dates of the items inside are hidden from people without the
+password but are not encrypted on disk. Backups made before still contain the
+readable content.
+
+The password is asked for on the terminal; scripts use --password-stdin or
+--password-file.
+
+Paths look like "/My files/Docs/a.pdf", "/Team/Design/…" or nod_…; put quotes
+around paths with spaces. More: fileparcel help paths.
+
+**Usage**
+
+```
+fileparcel files lock set <path> [flags]
+```
+
+**Flags**
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--hint` | string |  | a hint shown to everyone who can see the item |
+| `--password-file` | string |  | read the password from the first line of `FILE` |
+| `--password-stdin` |  |  | read the password from the first line of standard input |
+
+**Examples**
+
+```sh
+fileparcel files lock set "/My files/Taxes"
+fileparcel files lock set /Team/Design/Contracts --hint "ask bob"
+fileparcel files lock set "/My files/backup.zip" --password-file pw.txt
+```
+
+##### fileparcel files lock show
+
+Show whether an item is locked and open.
+
+Show the password lock on a file or folder: the item the password was put on
+(it may be a folder above), its hint, and whether it is open for you.
+
+Paths look like "/My files/Docs/a.pdf", "/Team/Design/…" or nod_…; put quotes
+around paths with spaces. More: fileparcel help paths.
+
+**Usage**
+
+```
+fileparcel files lock show <path> [flags]
+```
+
+**Examples**
+
+```sh
+fileparcel files lock show "/My files/Taxes"
+fileparcel files lock show "/My files/Taxes" --json
 ```
 
 #### fileparcel files ls
@@ -4816,6 +5066,9 @@ A group bundles users. Every group has a team folder, "/Team/\<group>", that
 all its members can open; managers of the group can also share it and change
 who has access to it. Name groups by name or by id (grp_…).
 
+One group is built in: the public workspace, which every account is in. What
+each role may do there is set with "fileparcel group workspace".
+
 To let another group or single users into a team folder without making them
 members, see "fileparcel access".
 
@@ -4841,6 +5094,7 @@ fileparcel group <command>
 | [`remove-member`](#fileparcel-group-remove-member) | Remove users from a group |
 | [`rename`](#fileparcel-group-rename) | Rename a group (its team folder follows) |
 | [`show`](#fileparcel-group-show) | Show a group, its team folder and its members |
+| [`workspace`](#fileparcel-group-workspace) | Show or change who may do what in the public workspace |
 
 **Examples**
 
@@ -4986,9 +5240,10 @@ List the members of a group.
 
 List the members of a group with their role in the group: member, or
 manager (may also share the team folder and change who has access to it).
-SOURCE says how they became members: "direct" when they were added, and
+SOURCE says how they became members: "direct" when they were added,
 "role:\<name>" when a role makes its people members ("fileparcel role
-add-group").
+add-group"), and "everyone" in the public workspace, where the role "viewer"
+means they may only look ("fileparcel group workspace").
 
 **Usage**
 
@@ -5068,6 +5323,82 @@ fileparcel group show <group> [flags]
 ```sh
 fileparcel group show Design
 fileparcel group show grp_01j9zq3x4k6m8p0r2t4v6x8z0b --json
+```
+
+#### fileparcel group workspace
+
+Show or change who may do what in the public workspace.
+
+The public workspace is a team folder every account is in without being added.
+What people may do there depends on their role: nothing (none), look and
+download (view), also upload and change (edit), or also share and set access
+(manage). Owners and admins always manage it; a custom role gets what its base
+role gets until you set it.
+
+Members start with edit, guests with view. To switch the workspace off, set
+both to none.
+
+**Usage**
+
+```
+fileparcel group workspace [flags]
+fileparcel group workspace <command>
+```
+
+**Subcommands**
+
+| Command | Description |
+|---|---|
+| [`set`](#fileparcel-group-workspace-set) | Set what a role may do in the public workspace |
+| [`show`](#fileparcel-group-workspace-show) | Show what each role may do in the public workspace |
+
+**Examples**
+
+```sh
+fileparcel group workspace
+fileparcel group workspace set member view
+fileparcel group workspace set guest none
+```
+
+##### fileparcel group workspace set
+
+Set what a role may do in the public workspace.
+
+Set what the people with a role may do in the public workspace. "default" makes
+a custom role follow its base role again. The change applies at once.
+
+**Usage**
+
+```
+fileparcel group workspace set <role> <none|view|edit|manage|default> [flags]
+```
+
+**Examples**
+
+```sh
+fileparcel group workspace set member view
+fileparcel group workspace set Marketing manage
+fileparcel group workspace set Marketing default
+```
+
+##### fileparcel group workspace show
+
+Show what each role may do in the public workspace.
+
+Show the public workspace and what each role may do in it. "fileparcel group
+workspace" alone does the same.
+
+**Usage**
+
+```
+fileparcel group workspace show [flags]
+```
+
+**Examples**
+
+```sh
+fileparcel group workspace show
+fileparcel group workspace show --json
 ```
 
 ### fileparcel healthcheck
@@ -8844,8 +9175,9 @@ fileparcel user sessions alice --json
 
 Set how much storage a user may use.
 
-Set the storage quota of a user's personal files. Sizes use binary units
-(500M, 10G, 1.5T). "unlimited" removes the limit; "default" falls back to the
+Set the storage quota of a user. It counts their personal files and
+everything they uploaded to team folders. Sizes use binary units (500M, 10G,
+1.5T). "unlimited" removes the limit; "default" falls back to the
 server-wide default (storage.default_quota_gb).
 
 **Usage**

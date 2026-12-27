@@ -54,7 +54,7 @@ if [ "$fp_env_need" -eq 1 ]; then
         PATH="$fp_env_path:$PATH"
         export PATH
     elif ! command -v go >/dev/null 2>&1; then
-        echo "scripts/env.sh: no Go toolchain found on PATH or in ~/sdk (run scripts/get-go.sh 1.27.1)" >&2
+        echo "scripts/env.sh: no Go toolchain found on PATH or in ~/sdk (run scripts/get-go.sh 1.27.5)" >&2
     fi
     unset fp_env_path fp_env_bin
 fi

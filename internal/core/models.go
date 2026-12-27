@@ -169,6 +169,9 @@ type Session struct {
 const (
 	GroupRoleMember  = "member"
 	GroupRoleManager = "manager"
+	// GroupRoleViewer exists only in the public workspace (Group.Everyone): a
+	// role that may look but not change anything there (DESIGN §6c).
+	GroupRoleViewer = "viewer"
 )
 
 // Group is a user group; each group owns a "Team folder" space.
@@ -181,10 +184,11 @@ type Group struct {
 	// Derived:
 	MemberCount int         `json:"member_count"` // distinct users, direct or through a role
 	SpaceID     string      `json:"space_id,omitempty"`
-	MyRole      string      `json:"my_role,omitempty"` // for MyGroups: the effective GroupRoleMember | GroupRoleManager (manager wins)
-	RoleCount   int         `json:"role_count"`        // role_groups rows
-	Roles       []RoleGroup `json:"roles,omitempty"`   // GetGroup only
-	Via         string      `json:"via,omitempty"`     // MyGroups: "direct" | "role" ("direct" when both)
+	MyRole      string      `json:"my_role,omitempty"`  // for MyGroups: the effective GroupRoleMember | GroupRoleManager (manager wins)
+	RoleCount   int         `json:"role_count"`         // role_groups rows
+	Roles       []RoleGroup `json:"roles,omitempty"`    // GetGroup only
+	Via         string      `json:"via,omitempty"`      // MyGroups: "direct" | "everyone" | "role" (the first that applies)
+	Everyone    bool        `json:"everyone,omitempty"` // the public workspace: every account is in it (DESIGN §6c)
 }
 
 // GroupInput creates or updates a group. On update, Name "" and Description
@@ -200,11 +204,26 @@ type GroupMember struct {
 	UserID      string    `json:"user_id"`
 	Username    string    `json:"username"`
 	DisplayName string    `json:"display_name"`
-	Role        string    `json:"role"` // effective (direct or through a role; manager wins): GroupRoleMember | GroupRoleManager
+	Role        string    `json:"role"` // effective (the strongest of all memberships): GroupRoleManager | GroupRoleMember | GroupRoleViewer
 	AddedAt     time.Time `json:"added_at"`
 	Direct      bool      `json:"direct"`                // a direct membership (group_members) exists
 	DirectRole  string    `json:"direct_role,omitempty"` // its role
 	ViaRoles    []RoleRef `json:"via_roles,omitempty"`   // the custom roles that make the user a member (MemberRole set)
+	Everyone    bool      `json:"everyone,omitempty"`    // a member of the public workspace like every account
+}
+
+// GroupRoleRank orders the group membership roles: manager > member > viewer
+// > none.
+func GroupRoleRank(role string) int {
+	switch role {
+	case GroupRoleManager:
+		return 3
+	case GroupRoleMember:
+		return 2
+	case GroupRoleViewer:
+		return 1
+	}
+	return 0
 }
 
 // Invite statuses (derived).
@@ -473,6 +492,15 @@ type Space struct {
 	// Derived:
 	RootID string `json:"root_id"` // root folder node
 	Perm   Perm   `json:"perm"`    // the principal's permission on the root
+	// OwnerName is the display name (else the username) of a personal
+	// space's owner: every personal space is called "My files".
+	OwnerName string `json:"owner_name,omitempty"`
+	// Public marks the public workspace (DESIGN §6c).
+	Public bool `json:"public,omitempty"`
+	// Member says whether the principal belongs to the space by itself — their
+	// own files, or a group they are in — rather than through the
+	// administrators' access to all files.
+	Member bool `json:"member"`
 }
 
 // Node kinds.
@@ -515,6 +543,14 @@ type Node struct {
 	// ZipEncryption is the protection of the current version (derived):
 	// ZipEncAES256 | ZipEncZipCrypto, "" when not a protected zip.
 	ZipEncryption string `json:"zip_encryption,omitempty"`
+	// LockID is the password lock covering the node (DESIGN §7.9): its own or
+	// that of a folder above it. Locked marks the item the password was put
+	// on; LockOpen says whether this session has entered it; CanLock whether
+	// the principal may set, change or remove a password here.
+	LockID   string `json:"lock_id,omitempty"`
+	Locked   bool   `json:"locked,omitempty"`
+	LockOpen bool   `json:"lock_open,omitempty"`
+	CanLock  bool   `json:"can_lock,omitempty"`
 }
 
 // IsDir reports whether n is a folder.
@@ -623,8 +659,12 @@ type FolderStats struct {
 type Usage struct {
 	UserID  string `json:"user_id"`
 	SpaceID string `json:"space_id,omitempty"`
-	// UsedBytes counts live files and trash of the personal space.
-	UsedBytes     int64 `json:"used_bytes"`
+	// UsedBytes is everything that counts toward the quota: the personal
+	// space (live files, earlier versions, trash) plus SharedBytes.
+	UsedBytes int64 `json:"used_bytes"`
+	// SharedBytes is the part of UsedBytes that the user uploaded to group
+	// folders and the public workspace.
+	SharedBytes   int64 `json:"shared_bytes"`
 	TrashBytes    int64 `json:"trash_bytes"`
 	ReservedBytes int64 `json:"reserved_bytes"` // open upload reservations
 	// QuotaBytes is the effective quota; 0 = unlimited.
@@ -653,6 +693,9 @@ type ArchiveTicket struct {
 	Name      string    `json:"name"` // file name including extension
 	CreatedAt time.Time `json:"created_at"`
 	ExpiresAt time.Time `json:"expires_at"`
+	// LockHolder is the session whose opened password locks apply to the
+	// download (kept in memory only, never stored).
+	LockHolder string `json:"-"`
 }
 
 // ======================= uploads =======================
@@ -798,6 +841,7 @@ type Share struct {
 	Message             string     `json:"message,omitempty"`
 	PasswordHash        string     `json:"-"`
 	PasswordVersion     int        `json:"-"`
+	ViaAdmin            bool       `json:"-"` // made with the administrators' access to everyone's files, and works while that lasts
 	AllowDownload       bool       `json:"allow_download"`
 	AllowPreview        bool       `json:"allow_preview"`
 	AllowUpload         bool       `json:"allow_upload"`

@@ -266,9 +266,10 @@ function preUploadDialog(scan, dest, prev = null) {
     });
     const quotaNote = h('p', { class: 'alert alert--warning up-quota', hidden: true });
     let quotaSeq = 0;
-    // Advisory (the server checks when the batch is declared), against the space the files go to: the personal
-    // space (GET /me/usage: its quota minus what is stored and reserved by open uploads), or a team or shared space
-    // (GET /spaces: its own effective quota; null = unlimited, not listed = unknown). Re-run on every destination.
+    // Advisory (the server checks when the batch is declared): the user's own quota (GET /me/usage: minus what is
+    // stored and reserved by open uploads), which also covers what they add to group folders, and the quota of the
+    // group's space (GET /spaces; null = unlimited). In a folder shared by someone else the owner's quota counts,
+    // which the user cannot see. Re-run on every destination.
     const checkQuota = async () => {
       const seq = ++quotaSeq;
       quotaNote.hidden = true;
@@ -278,13 +279,15 @@ function preUploadDialog(scan, dest, prev = null) {
         // the folder being viewed comes without its space: look it up once
         if (!dest.space_id) dest.space_id = (await api.get(`/nodes/${encodeURIComponent(dest.id)}`, { handle: false }))?.space_id || '';
         const u = await api.get('/me/usage', { handle: false });
-        if (!dest.space_id || dest.space_id === u?.space_id) {
+        const own = !dest.space_id || dest.space_id === u?.space_id;
+        /** @type {any} */
+        const sp = own ? null : itemsOf(await api.get('/spaces', { handle: false })).find((s) => s.id === dest.space_id);
+        if (own || sp?.kind === 'group') {
           const quota = Number(u?.quota_bytes || 0);
           const free = quota - Number(u?.used_bytes || 0) - Number(u?.reserved_bytes || 0);
-          if (quota && scan.bytes > free) msg = `This upload (${bytes(scan.bytes)}) is larger than your free space (${bytes(Math.max(0, free))}). It will fail unless you free up space or upload to a team folder.`;
-        } else {
-          /** @type {any} */
-          const sp = itemsOf(await api.get('/spaces', { handle: false })).find((s) => s.id === dest.space_id);
+          if (quota && scan.bytes > free) msg = `This upload (${bytes(scan.bytes)}) is larger than your free space (${bytes(Math.max(0, free))}).${own ? '' : ' What you add to group folders counts too.'} It will fail unless you free up space.`;
+        }
+        if (sp && !msg) {
           const quota = Number(sp?.quota_bytes || 0);
           const free = quota - Number(sp?.used_bytes || 0);
           if (quota && scan.bytes > free) msg = `This upload (${bytes(scan.bytes)}) is larger than the free space in “${spaceLabel(sp)}” (${bytes(Math.max(0, free))}). It will fail unless space is freed there.`;

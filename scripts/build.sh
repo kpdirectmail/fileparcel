@@ -123,7 +123,7 @@ OUT=$(CDPATH='' cd -- "$OUT" && pwd -P)
 # shellcheck source=scripts/env.sh
 . "$SCRIPT_DIR/env.sh" 2>/dev/null || true
 if ! command -v go >/dev/null 2>&1; then
-    printf '%s: no Go toolchain found on PATH or in ~/sdk (install Go >= 1.26, e.g. scripts/get-go.sh 1.27.1)\n' "$PROG" >&2
+    printf '%s: no Go toolchain found on PATH or in ~/sdk (install Go >= 1.26, e.g. scripts/get-go.sh 1.27.5)\n' "$PROG" >&2
     exit 3
 fi
 GOTOOLCHAIN=local

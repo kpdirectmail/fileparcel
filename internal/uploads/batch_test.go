@@ -322,10 +322,21 @@ func TestDiskFreeCheck(t *testing.T) {
 	free := uint64(10 * gib)
 	f.svc.diskFree = func(string) (uint64, uint64, error) { return free, total, nil }
 	// 2 % of 100 GiB = 2 GiB reserve: 8 GiB fit, 8 GiB + 1 does not.
-	f.batch(a, core.BatchInput{FolderID: f.aliceRoot, Files: []core.UploadFileInput{{ClientRef: "f", RelPath: "a", Size: 8 * gib}}})
+	first := f.batch(a, core.BatchInput{FolderID: f.aliceRoot, Files: []core.UploadFileInput{{ClientRef: "f", RelPath: "a", Size: 8 * gib}}})
 	_, err := f.svc.CreateBatch(f.ctx, a, core.BatchInput{FolderID: f.aliceRoot,
 		Files: []core.UploadFileInput{{ClientRef: "f", RelPath: "a", Size: 8*gib + 1}}})
 	wantCode(t, err, core.ErrQuota)
+	// What an open upload was promised is taken, although nothing of it has
+	// arrived; cancelling it gives the space back.
+	small := core.BatchInput{FolderID: f.aliceRoot, Files: []core.UploadFileInput{{ClientRef: "f", RelPath: "b", Size: 1}}}
+	_, err = f.svc.CreateBatch(f.ctx, f.actor(f.bob), core.BatchInput{FolderID: f.bobRoot, Files: small.Files})
+	wantCode(t, err, core.ErrQuota)
+	if err := f.svc.AbortBatch(f.ctx, a, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.AbortBatch(f.ctx, a, f.batch(a, small).ID); err != nil {
+		t.Fatal(err)
+	}
 	// Zip mode needs twice the space, and a little more for the zip format.
 	_, err = f.svc.CreateBatch(f.ctx, a, core.BatchInput{FolderID: f.aliceRoot, Mode: core.UploadModeZip,
 		Files: []core.UploadFileInput{{ClientRef: "f", RelPath: "a", Size: 4 * gib}}})
@@ -1181,4 +1192,48 @@ func TestZipResultName(t *testing.T) {
 	if res.Name != "Photos (1).zip" || res.NodeID != node.ID {
 		t.Fatalf("result %s, want the name and node of %q (%s)", job.Result, "Photos (1).zip", node.ID)
 	}
+}
+
+// TestQuotaReservationInGroups: uploads to a group folder are held to the
+// uploader's own limit, together with their personal files and everything
+// they have unfinished anywhere; another member's uploads do not count.
+func TestQuotaReservationInGroups(t *testing.T) {
+	f := setup(t)
+	now := db.Ms(f.Clock.Now())
+	gid, sid, root := ids.New(ids.PrefixGroup), ids.New(ids.PrefixSpace), ids.New(ids.PrefixNode)
+	f.Exec(`INSERT INTO groups (id, name, created_at) VALUES (?, 'Design', ?)`, gid, now)
+	f.Exec(`INSERT INTO spaces (id, kind, group_id, name, created_at) VALUES (?, 'group', ?, 'Design', ?)`, sid, gid, now)
+	f.Exec(`INSERT INTO nodes (id, space_id, kind, name, name_key, created_at, updated_at) VALUES (?, ?, 'folder', 'Design', 'design', ?, ?)`, root, sid, now, now)
+	bob, _ := f.User("bobby", core.RoleMember)
+	for _, u := range []string{f.alice, bob} {
+		f.Files.Grant(u, root, core.PermEdit) // the double knows no groups
+	}
+	q := int64(100)
+	f.SetQuota(f.alice, &q)
+	f.SetQuota(bob, &q)
+	a, b := f.actor(f.alice), f.actor(bob)
+	one := func(folder string, n int64) core.BatchInput {
+		return core.BatchInput{FolderID: folder, Files: []core.UploadFileInput{{ClientRef: "x", RelPath: ids.New("x") + ".bin", Size: n}}}
+	}
+
+	f.PutFile(f.aliceRoot, "existing.txt", make([]byte, 10))
+	team := f.batch(a, one(root, 40)) // 10 used, 40 reserved in the group
+	_, err := f.svc.CreateBatch(f.ctx, a, one(root, 51))
+	wantCode(t, err, core.ErrQuota)
+	_, err = f.svc.CreateBatch(f.ctx, a, one(f.aliceRoot, 51)) // … and at home
+	wantCode(t, err, core.ErrQuota)
+	f.batch(b, one(root, 100)) // bob has their own limit
+	f.small(a, team.ID, "x", make([]byte, 40))
+	if n := f.Int(`SELECT shared_used_bytes FROM users WHERE id = ?`, f.alice); n != 40 {
+		t.Fatalf("charged %d bytes", n)
+	}
+	_, err = f.svc.CreateBatch(f.ctx, a, one(f.aliceRoot, 51))
+	wantCode(t, err, core.ErrQuota)
+	home := f.batch(a, one(f.aliceRoot, 50))
+	_, err = f.svc.CreateBatch(f.ctx, a, one(root, 1)) // reserved at home counts in the group
+	wantCode(t, err, core.ErrQuota)
+	if err := f.svc.AbortBatch(f.ctx, a, home.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.batch(a, one(root, 50))
 }

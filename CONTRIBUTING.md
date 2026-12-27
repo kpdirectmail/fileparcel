@@ -44,7 +44,7 @@ You need `git`, a POSIX shell and Go 1.26 or newer. No C compiler, Node.js or da
 ```sh
 git clone https://github.com/kpdirectmail/fileparcel
 cd fileparcel
-scripts/get-go.sh 1.27.1    # optional: installs Go 1.27.1 into ~/sdk, checksum-verified
+scripts/get-go.sh 1.27.5    # optional: installs Go 1.27.5 into ~/sdk, checksum-verified
 . scripts/env.sh            # in every shell: puts that Go on PATH and sets GOTOOLCHAIN=local
 make build                  # bin/fileparcel for this machine
 make dev                    # a dev server on https://127.0.0.1:18443 with a scratch home

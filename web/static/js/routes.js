@@ -50,6 +50,7 @@ export const routes = [
   { path: '/admin/invites', nav: 'admin-invites', perm: 'invites.manage', title: 'Invites', load: () => import('./pages/admin/invites.js') },
   { path: '/admin/groups', nav: 'admin-groups', perm: 'users.view', title: 'Groups', load: () => import('./pages/admin/groups.js') },
   { path: '/admin/groups/:id', nav: 'admin-groups', perm: 'users.view', title: 'Group', load: () => import('./pages/admin/group.js') },
+  { path: '/admin/files', nav: 'admin-files', admin: true, title: 'All files', load: () => import('./pages/admin/files.js') },
   { path: '/admin/roles', nav: 'admin-roles', perm: 'users.view', title: 'Roles', load: () => import('./pages/admin/roles.js') },
   { path: '/admin/roles/:id', nav: 'admin-roles', perm: 'users.view', title: 'Role', load: () => import('./pages/admin/role.js') },
   { path: '/admin/settings', nav: 'admin-settings', perm: SETTINGS_PERMS, title: 'Settings', load: () => import('./pages/admin/settings.js') },

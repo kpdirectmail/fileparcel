@@ -6,7 +6,7 @@
  * Controls follow the caller's role (DESIGN §6a): editing needs "Manage accounts" and an account the caller may
  * manage (UserAccess.manageable), the sign-in controls "Reset sign-in"; everything else is shown read-only.
  *   GET    /admin/users/{id}                 → User
- *   GET    /admin/users/{id}/access          → UserAccess {role, permissions, groups, grants, hidden_grants, manageable, …}
+ *   GET    /admin/users/{id}/access          → UserAccess {role, permissions, groups, grants, hidden_grants, manageable, usage, …}
  *   PATCH  /admin/users/{id}                 UserUpdate {display_name, email, role_id (E), quota_bytes (null|0|n), must_change_password}
  *   POST   /admin/users/{id}/password (E)    PasswordResetInput {password | generate, must_change} → PasswordReset {password?}
  *   POST   /admin/users/{id}/reset-mfa (E) · /unlock · /disable · /enable
@@ -21,7 +21,8 @@ import { api, ApiError, itemsOf, errorMessage } from '../../core/api.js';
 import { navigate, setTitle } from '../../core/router.js';
 import { isAdmin, can } from '../../core/store.js';
 import { isServerPermission } from '../../core/perms.js';
-import { dateTime, plural } from '../../core/format.js';
+import { bytes, dateTime, pct, plural } from '../../core/format.js';
+import { spaces } from '../../core/nodes.js';
 import { card } from '../../components/card.js';
 import { button } from '../../components/button.js';
 import { badge } from '../../components/badge.js';
@@ -62,6 +63,8 @@ export async function mount(root, ctx) {
   let roles = [];
   /** The permission catalog (labels and groups of the Access card); null when it cannot be read. @type {any} */
   let catalog = null;
+  /** Root folder of their files when the caller can open them (administrators). */
+  let rootId = '';
   /** The Access card needs a server with roles (GET …/access, /admin/capabilities). */
   const withAccess = rolesSupported();
 
@@ -76,6 +79,7 @@ export async function mount(root, ctx) {
         // the role picker, and whether the account's custom role may be managed by a delegate (customRole())
         (can('users.manage') || can('users.credentials')) && !roles.length ? loadRolesOrBuiltins().then((r) => { roles = r; }) : null,
         !withAccess || catalog ? null : loadCatalog().then((c) => { catalog = c; }, () => {}),
+        isAdmin() ? spaces().then((sp) => { rootId = sp.find((s) => s.owner_user_id === id)?.root_id || ''; }, () => {}) : null,
       ]);
     } catch (err) {
       if (err instanceof ApiError && err.aborted) return;
@@ -123,7 +127,8 @@ export async function mount(root, ctx) {
         user.status === 'disabled' ? badge({ text: 'Disabled', kind: 'neutral' }) : badge({ text: 'Active', kind: 'success' }),
         locked() ? badge({ text: 'Locked', kind: 'warning', icon: 'lock' }) : null,
         user.mfa_enabled ? badge({ text: '2FA on', kind: 'info', icon: 'shield-check' }) : badge({ text: '2FA off', kind: 'neutral' })),
-      actions: isSelf() ? h('a', { class: 'btn btn--secondary', href: '/settings/profile' }, icon('user'), h('span', { text: 'Your profile' })) : null,
+      actions: isSelf() ? h('a', { class: 'btn btn--secondary', href: '/settings/profile' }, icon('user'), h('span', { text: 'Your profile' }))
+        : rootId ? h('a', { class: 'btn btn--secondary', href: `/files/${encodeURIComponent(rootId)}` }, icon('folder-open'), h('span', { text: 'Open files' })) : null,
     });
     const creds = credentials();
     const sessionsBody = h('div', { class: 'stack-sm' }, creds ? skeleton(2)
@@ -206,8 +211,18 @@ export async function mount(root, ctx) {
   };
 
   // ------------------------------------------------------------------------------------------ role & quota
+  /** " · 3.1 GB used (31%), 1 GB of it in group folders" (core.Usage); '' when it could not be read. */
+  const usedText = () => {
+    const u = access?.usage;
+    if (!u) return '';
+    const used = Number(u.used_bytes) || 0;
+    const quota = Number(u.quota_bytes) || 0;
+    const shared = Number(u.shared_bytes) || 0;
+    return ` · ${bytes(used)} used${quota ? ` (${pct(used, quota)})` : ''}${shared ? `, ${bytes(shared)} of it in group folders` : ''}`;
+  };
+
   const roleCard = () => {
-    const quotaNow = h('p', { class: 'muted text-sm' }, 'Current quota: ', h('strong', { text: quotaText(user.quota_bytes) }));
+    const quotaNow = h('p', { class: 'muted text-sm' }, 'Current quota: ', h('strong', { text: quotaText(user.quota_bytes) }), usedText());
     if (!manageable()) {
       const ownerOnly = user.role === 'owner' && self?.role !== 'owner';
       const why = !can('users.manage') ? null
@@ -218,7 +233,7 @@ export async function mount(root, ctx) {
         title: 'Role & storage',
         body: h('div', { class: 'stack' }, why, kv([
           ['Role', roleBadge(user)],
-          ['Storage quota', quotaText(user.quota_bytes)],
+          ['Storage quota', h('span', null, quotaText(user.quota_bytes), usedText())],
           ['New password at next sign-in', user.must_change_password ? 'Required' : 'Not required'],
         ])),
       });
@@ -232,7 +247,7 @@ export async function mount(root, ctx) {
       disabled: isSelf(),
       help: isSelf() ? 'You cannot change your own role.' : 'Changing the role asks you to confirm your identity.',
     });
-    const quota = quotaField({ label: 'Storage quota', name: 'quota_bytes', value: user.quota_bytes ?? null, help: 'Includes files in the trash.' });
+    const quota = quotaField({ label: 'Storage quota', name: 'quota_bytes', value: user.quota_bytes ?? null, help: 'Counts their files, earlier versions, the trash, and what they upload to group folders and the public workspace.' });
     const mustChange = toggle({ label: 'Require a new password at next sign-in', name: 'must_change_password', checked: !!user.must_change_password });
     const f = form({
       fields: [role, quota, mustChange],
@@ -284,7 +299,7 @@ export async function mount(root, ctx) {
     return card({
       title: 'Access',
       body: h('div', { class: 'stack' },
-        a.files_override ? alertEl('warning', 'Can open everyone’s files (audited)', 'Owners and admins may manage every space while “Administrators can access all files” is on in Settings → Sign-in & security.') : null,
+        a.files_override ? alertEl('info', 'Can open everyone’s files (audited)', 'Owners and admins may manage every space while “Administrators can access all files” is on in Settings → Sign-in & security. What is locked with a password stays closed to them.') : null,
         kv([
           ['Role', h('span', { class: 'cluster' }, roleBadge(roleDef.id ? roleDef : user),
             roleId ? h('a', { class: 'role-help-link', href: `/admin/roles/${encodeURIComponent(roleId)}`, text: 'What can this role do?' }) : null)],

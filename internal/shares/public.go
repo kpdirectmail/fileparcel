@@ -71,7 +71,7 @@ func (svc *Service) Resolve(ctx context.Context, token string) (*core.Share, *co
 		return nil, nil, errNotFound()
 	}
 	// The link stops working when its creator loses access to the node.
-	owner, err := svc.files.SysPrincipalFor(ctx, s.CreatedBy)
+	owner, err := svc.creator(ctx, s)
 	if err != nil {
 		if errors.Is(err, core.ErrNotFound) || errors.Is(err, core.ErrForbidden) {
 			return nil, nil, errNotFound()
@@ -125,7 +125,9 @@ func creatorNeeds(s *core.Share) core.Perm {
 // unaffected. Someone on the internet can thereby block a share's password
 // form over Funnel for up to an hour (documented).
 //
-// A refused attempt runs no argon2id verification.
+// The tokens for wrong passwords are set aside before the check and given
+// back when the password was right, so guesses sent at the same time cannot
+// share one. A refused attempt runs no argon2id verification.
 const (
 	bucketPwIP    = "share_pw"
 	bucketPwShare = "share_pw_all"
@@ -163,11 +165,15 @@ func (svc *Service) CheckPassword(ctx context.Context, s *core.Share, pw string,
 	}
 	acc := core.ShareAccess{IP: ipString(meta), UserAgent: meta.UserAgent}
 	funnel := meta.Ingress == core.IngressFunnel
+	var perShare, perFunnel *ratelimit.Attempt
 	if svc.limiter != nil {
 		svc.configurePwBuckets()
-		allowed := svc.limiter.Tokens(bucketPwShare, s.ID) >= 1
+		var allowed bool
+		perShare, allowed, _ = svc.limiter.Begin(bucketPwShare, s.ID)
+		defer perShare.Release()
 		if allowed && funnel {
-			allowed = svc.limiter.Tokens(ratelimit.BucketFunnelSharePW, s.ID) >= 1
+			perFunnel, allowed, _ = svc.limiter.Begin(ratelimit.BucketFunnelSharePW, s.ID)
+			defer perFunnel.Release()
 		}
 		if allowed {
 			allowed, _ = svc.limiter.Allow(bucketPwIP, s.ID+"|"+pwClientKey(meta))
@@ -191,12 +197,8 @@ func (svc *Service) CheckPassword(ctx context.Context, s *core.Share, pw string,
 		}
 	}
 	if !ok {
-		if svc.limiter != nil {
-			svc.limiter.Allow(bucketPwShare, s.ID)
-			if funnel {
-				svc.limiter.Allow(ratelimit.BucketFunnelSharePW, s.ID)
-			}
-		}
+		perShare.Spend()
+		perFunnel.Spend()
 		acc.Action = core.AccessPasswordFail
 		svc.RecordAccess(ctx, s, acc)
 		if svc.env.Audit != nil {
@@ -408,53 +410,11 @@ type UploadNotice struct {
 	Uploader  string    `json:"uploader"` // "" when anonymous
 	Bytes     int64     `json:"bytes"`    // bytes received in this upload
 	Files     int       `json:"files,omitempty"`
-	At        time.Time `json:"at"` // time of the upload
+	Uploads   int       `json:"uploads,omitempty"` // uploads this message stands for (see notices.go)
+	At        time.Time `json:"at"`                // time of the upload
 	OwnerName string    `json:"owner_name"`
 	// URL is the in-app link of the request's folder, "" when
 	// server.public_url is not configured (a relative path is useless in an
 	// e-mail). The template shows it as "Open the folder: …".
 	URL string `json:"url,omitempty"`
-}
-
-// notifyUpload e-mails the owner of a share with notify_owner after an
-// upload (asynchronously; failures are logged). It respects notify.events
-// ("share.upload") when that setting exists.
-func (svc *Service) notifyUpload(ctx context.Context, shareID string, a core.ShareAccess) {
-	if svc.notify == nil || !svc.notify.Enabled() {
-		return
-	}
-	if svc.env.Settings != nil {
-		if _, err := svc.env.Settings.Raw(settingNotifyEvents); err == nil &&
-			!slices.Contains(svc.env.Settings.Strings(settingNotifyEvents), NotifyTemplate) {
-			return
-		}
-	}
-	var (
-		notifyOwner            bool
-		title, folder, nodeID  sql.NullString
-		email, uname, dispName sql.NullString
-	)
-	err := svc.env.DB.QueryRow(ctx, `SELECT s.notify_owner, s.title, s.node_id, n.name, u.email, u.username, u.display_name
-		FROM shares s LEFT JOIN nodes n ON n.id = s.node_id LEFT JOIN users u ON u.id = s.created_by WHERE s.id = ?`, shareID).
-		Scan(&notifyOwner, &title, &nodeID, &folder, &email, &uname, &dispName)
-	if err != nil || !notifyOwner || email.String == "" {
-		return
-	}
-	// The request's own folder, not a.NodeID: a zip upload records the
-	// extracted node, which may be deeper in the tree.
-	data := UploadNotice{ShareID: shareID, Title: title.String, Folder: folder.String, Uploader: a.Uploader,
-		Bytes: a.Bytes, Files: a.Files, At: a.At, OwnerName: dispName.String, URL: svc.folderLink(nodeID.String)}
-	if data.OwnerName == "" {
-		data.OwnerName = uname.String
-	}
-	to := []string{email.String}
-	svc.bg.Add(1)
-	go func() {
-		defer svc.bg.Done()
-		sctx, cancel := context.WithTimeout(ctx, notifyTimeout)
-		defer cancel()
-		if err := svc.notify.Send(sctx, to, NotifyTemplate, data); err != nil {
-			svc.log.Warn("notify share owner", "share", shareID, "err", err)
-		}
-	}()
 }

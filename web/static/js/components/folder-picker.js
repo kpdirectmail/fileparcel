@@ -7,16 +7,18 @@
  * spaces (My files, team folders) and folders shared with them, then sub-folders via
  * GET /nodes/{id}/children?kind=folder. Folders in `exclude` (the items being moved) cannot be entered, so a folder
  * can never be moved into itself or a descendant. Folders the user may not write to (`need`, default "edit") can be
- * browsed but not chosen. "New folder" creates a sub-folder in place.
+ * browsed but not chosen. "New folder" creates a sub-folder in place. A folder locked with a password asks for it.
+ * Administrators also see everyone else's spaces, after their own.
  * @module components/folder-picker
  */
 import { h, icon } from '../core/dom.js';
-import { api, getAll, errorMessage } from '../core/api.js';
-import { spaces, spaceLabel, can } from '../core/nodes.js';
+import { api, getAll, errorMessage, ApiError } from '../core/api.js';
+import { spaces, spaceLabel, isSharedOrOwn, can } from '../core/nodes.js';
 import { dialog, prompt } from './dialog.js';
 import { button } from './button.js';
 import { toast } from './toast.js';
 import { spinner } from './progress.js';
+import { withUnlock } from './lock.js';
 
 /**
  * @typedef {import('../core/nodes.js').Node} Node
@@ -119,7 +121,8 @@ export function pickFolder(opts = {}) {
         const rows = [];
         for (const s of sp) {
           if (!s.root_id) continue;
-          rows.push(row(spaceLabel(s), s.kind === 'group' ? 'users' : 'folder', () => enterRoot(s.root_id, spaceLabel(s), s.perm)));
+          rows.push(row(spaceLabel(s), s.public ? 'globe' : s.kind === 'group' ? 'users' : isSharedOrOwn(s) ? 'folder' : 'user', () => enterRoot(s.root_id, spaceLabel(s), s.perm),
+            { hint: s.member === false ? 'As administrator' : '' }));
         }
         const sharedFolders = shared.filter((n) => n.kind === 'folder');
         for (const n of sharedFolders) rows.push(row(n.name, 'folder-shared', () => enter(n), { hint: 'Shared with you', disabled: exclude.has(n.id) }));
@@ -164,14 +167,21 @@ export function pickFolder(opts = {}) {
       syncConfirm();
       listEl.replaceChildren(h('li', { class: 'fp-picker-loading' }, spinner()));
       try {
-        const kids = await getAll(`/nodes/${encodeURIComponent(folder.id)}/children`, { query: { kind: 'folder', sort: 'name' }, handle: false, max: 2000 });
+        const kids = await withUnlock([folder.id], () => getAll(`/nodes/${encodeURIComponent(folder.id)}/children`, { query: { kind: 'folder', sort: 'name' }, handle: false, max: 2000 }));
         if (my !== seq) return;
         const folders = kids.filter((n) => n.kind === 'folder');
         setRows(folders.length
-          ? folders.map((n) => row(n.name, 'folder', () => enter({ ...n, perm: n.perm ?? folder.perm }), { disabled: exclude.has(n.id), hint: exclude.has(n.id) ? 'Selected' : '' }))
+          ? folders.map((n) => row(n.name, n.locked ? 'lock' : 'folder', () => enter({ ...n, perm: n.perm ?? folder.perm }), { disabled: exclude.has(n.id), hint: exclude.has(n.id) ? 'Selected' : '' }))
           : [h('li', { class: 'muted text-sm fp-picker-empty', text: 'No sub-folders.' })]);
       } catch (err) {
-        if (my === seq) listEl.replaceChildren(h('li', { class: 'danger-text text-sm fp-picker-empty', text: errorMessage(err) }));
+        if (my !== seq) return;
+        // the password prompt was cancelled: back to where this folder was picked
+        if (err instanceof ApiError && err.aborted) {
+          if (trail.length > 1) await openAt(trail.length - 2);
+          else await showTop();
+          return;
+        }
+        listEl.replaceChildren(h('li', { class: 'danger-text text-sm fp-picker-empty', text: errorMessage(err) }));
       }
     }
 

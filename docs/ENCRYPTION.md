@@ -43,7 +43,7 @@ passphrase ──argon2id──► KDF key ─┐                   (sealed mode
 recovery key ──SHA-256──► RK key ─┤ AEAD-seal
                                    ▼
 MK  master key, 32 random bytes          keys/master.key
- ├── KEK[blob]   32 bytes, keyring row, AEAD-wrapped by MK ──► wraps one DEK per blob
+ ├── KEK[blob]   32 bytes, keyring row, AEAD-wrapped by MK ──► wraps one DEK per blob (not for locked content, §6.2)
  ├── KEK[field]  32 bytes, keyring row, AEAD-wrapped by MK ──► seals DB fields and key files
  └── KEK[mac]    32 bytes, keyring row, AEAD-wrapped by MK ──► HKDF subkeys for HMACs
 DEK  32 random bytes per blob, AEAD-wrapped by KEK[blob], stored only in the database
@@ -193,7 +193,8 @@ Properties:
 
 `content_hash = "fp1:" + hex(SHA-256(SHA-256(chunk_0) || SHA-256(chunk_1) || …))` over 8 MiB plaintext chunks
 (the empty blob hashes the empty concatenation). It is the same for parted and streamed blobs and is what the
-upload client computes; it is not a secret and is not used as a key.
+upload client computes; it is not a secret and is not used as a key. For content under a password lock it is removed from the database, because it
+would identify known content (§6.2).
 
 ## 6. Field encryption (`KEK[field]`)
 
@@ -210,6 +211,7 @@ The AAD binds each value to its row, so values cannot be moved between rows or c
 | `invites.token_enc` | `invites.token_enc\|<invite id>` |
 | `shares.token_enc` | `shares.token_enc\|<share id>` |
 | `upload_batches.zip_password_enc` | `upload_batches.zip_password_enc\|<batch id>` |
+| `node_locks.private_key_enc` (already sealed with the lock's password, §6.2) | `node_locks.private_key_enc\|<lock id>` |
 | `settings.value` of secret settings | `settings.value\|<setting key>` |
 | `certs/ca/ca.key.enc` (PKCS#8 DER) | `file\|certs/ca/ca.key` |
 | `certs/ca/client-ca.key.enc` | `file\|certs/ca/client-ca.key` |
@@ -236,6 +238,31 @@ is, and the zip password plays no part in FileParcel's key hierarchy. Which vers
 recorded in plain text (`file_versions.zip_encryption` = `aes256`|`zipcrypto`) for the lock badges; the
 names, sizes and times inside the .zip are readable to anyone who has the file (a limit of the zip format).
 SECURITY.md discusses the strength of both zip methods.
+
+### 6.2 Password locks
+
+A password on a stored file or folder (DESIGN §7.9) changes who can unwrap the DEKs of its blobs; the blob files are not
+rewritten.
+
+```
+X25519 key pair (sk, pk) per lock                                        node_locks.public_key = pk
+password ──NFC, argon2id(salt)──► PK
+private_key_enc = seal(KEK[field], AEAD(PK, sk, AAD = "fp-lock-key|" + lock id), AAD of §6)
+sealed_key      = HPKE-Seal(pk, info = "fileparcel node lock v1|" + lock id + "|" + blob id, DEK || content_hash)
+```
+
+- `sealed_key` (table `blob_locks`, one row per blob and lock) uses HPKE (RFC 9180) base mode with
+  DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM. The server can seal the DEK of a new file to `pk` at any time;
+  opening one takes `sk`, and so the password **and** `KEK[field]`.
+- `blobs.wrapped_dek` becomes empty, and `content_hash` NULL in `blobs`, `file_versions` and `nodes`, as soon as no
+  unlocked file uses the blob. SQLite overwrites the old values (`secure_delete`), and the write-ahead log is emptied after
+  that. A database from before v2 is rewritten once (VACUUM), because its free space may hold old wrappings. Copies of one blob inside and outside locks
+  keep the server's own wrapping for the unlocked copy.
+- The argon2id parameters, salt and AEAD are stored in `node_locks.kdf`. A new password re-seals `sk`; the key pair and
+  the sealed DEKs stay. Removing the lock opens every sealed DEK with `sk` and wraps it with `KEK[blob]` again (§5.1).
+- KEK rotation re-seals `private_key_enc` for `KEK[field]` and skips DEKs it has no wrapping for; data re-encryption skips
+  locked blobs, because it cannot read them.
+- An opened `sk` is kept in memory, per session, never on disk.
 
 ## 7. MACs and token storage (`KEK[mac]`)
 
@@ -329,7 +356,8 @@ A backup file (`*.fpbak`) is `age( zstd( tar ) )`:
   and `manifest.json` (last) with counts and the size and SHA-256 of every other member. Verification checks
   the manifest; deep verification also decrypts every blob with the restored keys (not possible when the
   backup's master key is sealed with a passphrase: the result then says the file contents were not
-  decrypted).
+  decrypted). Blobs under a password lock (§6.2) are in the backup in their locked form: verification checks that they are
+  complete and counts them (`blobs_locked`), and a restore brings them back locked.
 
 Consequence: a backup plus its age identity (or passphrase) is equivalent to the data — plus, in sealed mode,
 the master-key passphrase or recovery key. Protect the identity accordingly and keep it offline.
@@ -345,10 +373,11 @@ the master-key passphrase or recovery key. Protect the identity accordingly and 
 | Subkeys | HKDF-SHA256 |
 | MACs | HMAC-SHA256 with length framing |
 | Token lookup | SHA-256 |
+| Password locks (§6.2) | argon2id t=3, m=64 MiB, p=2; HPKE DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM |
 | Backups | age (X25519 or scrypt) over zstd over tar |
 | Password-protected zips (inside the .zip, §6.1) | WinZip AE-2: PBKDF2-HMAC-SHA1 × 1000, AES-256-CTR (little-endian counter), HMAC-SHA1-80; or legacy ZipCrypto |
 | TLS (in transit) | TLS 1.2/1.3, AEAD suites only, X25519MLKEM768 hybrid key exchange preferred; ECDSA P-256 local CA and leaf |
 
 Implementations: Go standard library (`crypto/aes`, `crypto/cipher`, `crypto/hkdf`, `crypto/hmac`,
-`crypto/sha256`, `crypto/tls`, `crypto/ecdsa`; `crypto/pbkdf2` and `crypto/sha1` for the zip encryption,
+`crypto/sha256`, `crypto/tls`, `crypto/ecdsa`, `crypto/hpke`; `crypto/pbkdf2` and `crypto/sha1` for the zip encryption,
 written in `internal/ziputil`), `golang.org/x/crypto` (argon2, chacha20poly1305), `filippo.io/age`.

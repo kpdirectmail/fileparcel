@@ -5,8 +5,8 @@
  * The details panel of the file browser (§13.5: info, versions, sharing, activity). `target` is one node, several
  * nodes (a summary with the total size) or null (nothing selected). The files page shows it as a side panel on wide
  * screens and in a dialog/sheet otherwise (openDetailsDialog).
- *   Info      type, protection (password-protected .zip), size (folders: GET /nodes/{id}/stats), location, dates,
- *             access level, content hash
+ *   Info      type, protection (password-protected .zip), password lock, size (folders: GET /nodes/{id}/stats),
+ *             location, dates, access level, content hash
  *   Versions  GET /nodes/{id}/versions (a lock on protected ones); download (content?version=) or restore
  *             (POST …/versions/{vid}/restore)
  *   Sharing   components/share-dialog.js sharingPanel (grants + public links)
@@ -14,9 +14,9 @@
  * @module components/details-panel
  */
 import { h, icon } from '../core/dom.js';
-import { api, itemsOf, errorMessage } from '../core/api.js';
+import { api, itemsOf, errorMessage, ApiError } from '../core/api.js';
 import { bytes, dateTime, relTime, number, fileIcon } from '../core/format.js';
-import { can, contentURL, thumbURL, typeLabel, triggerDownload, permLevel, spaces, spaceLabel, downloadNodes, zipProtectionLabel } from '../core/nodes.js';
+import { can, contentURL, thumbURL, typeLabel, triggerDownload, permLevel, spaces, spaceLabel, downloadNodes, zipProtectionLabel, isClosed } from '../core/nodes.js';
 import { tabs } from './tabs.js';
 import { button, iconButton } from './button.js';
 import { confirm, dialog } from './dialog.js';
@@ -25,6 +25,7 @@ import { spinner } from './progress.js';
 import { badge } from './badge.js';
 import { copyText } from './copy-field.js';
 import { activityRow } from './activity.js';
+import { closeLock, ensureOpen, lockInfo, openLock, openUntil, withUnlock } from './lock.js';
 
 /**
  * @typedef {import('../core/nodes.js').Node} Node
@@ -42,6 +43,19 @@ import { activityRow } from './activity.js';
  */
 
 const PERM_TEXT = ['No access', 'Can view', 'Can edit', 'Can manage', 'Owner'];
+
+/**
+ * Download, asking for the password of something locked first.
+ * @param {Node[]} nodes @param {{format?: 'zip' | 'tar'}} [o]
+ */
+async function download(nodes, o) {
+  try {
+    if (nodes.length === 1 && !(await ensureOpen(nodes[0]))) return;
+    await withUnlock(nodes.map((n) => n.id), () => downloadNodes(nodes, o));
+  } catch (err) {
+    if (!(err instanceof ApiError && err.aborted)) toast.error(err);
+  }
+}
 
 /** @param {string} k @param {import('../core/dom.js').Child} v */
 const kv = (k, v) => [h('dt', { text: k }), h('dd', null, v)];
@@ -75,7 +89,7 @@ export function nodeDetails(target, opts = {}) {
             h('p', { class: 'muted text-sm', text: [files.length ? `${number(files.length)} file${files.length === 1 ? '' : 's'} (${bytes(total)})` : '', folders ? `${number(folders)} folder${folders === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ') })),
           closeBtn),
         h('div', { class: 'details-actions' },
-          button({ label: 'Download as .zip', icon: 'download', size: 'sm', onClick: () => downloadNodes(target, { format: 'zip' }).catch((e) => toast.error(e)) }))),
+          button({ label: 'Download as .zip', icon: 'download', size: 'sm', onClick: () => download(target, { format: 'zip' }) }))),
       destroy() {},
     };
   }
@@ -123,7 +137,7 @@ export function nodeDetails(target, opts = {}) {
         h('p', { class: 'muted text-sm', text: isFile ? `${typeLabel(node)} · ${bytes(node.size)}` : 'Folder' })),
       h('div', { class: 'details-head-actions' }, starBtn, closeBtn)),
     h('div', { class: 'details-actions' },
-      button({ label: 'Download', icon: 'download', size: 'sm', onClick: () => downloadNodes([node]).catch((e) => toast.error(e)) }),
+      button({ label: 'Download', icon: 'download', size: 'sm', onClick: () => download([node]) }),
       opts.onShare && can(node, 'manage') ? button({ label: 'Share', icon: 'share', size: 'sm', onClick: () => opts.onShare?.(node) }) : null),
     t.el,
     panel);
@@ -156,6 +170,25 @@ function protectionBadge(node) {
 }
 
 /**
+ * The Password value of an item covered by a lock: its state, the folder the password belongs to, and a button that
+ * opens it or locks it again.
+ * @param {Node} node
+ */
+function lockValue(node) {
+  const closed = isClosed(node);
+  const b = badge({ text: closed ? 'Locked with a password' : 'Open for you', kind: closed ? 'primary' : 'warning', icon: closed ? 'lock' : 'unlock' });
+  b.classList.add('details-zip-badge');
+  const note = h('small', { class: 'muted details-lock-note' });
+  lockInfo(node.id).then((l) => {
+    if (!l) return;
+    note.textContent = [node.locked ? '' : `Set on the folder “${l.node_name}”.`, openUntil(l)].filter(Boolean).join(' ');
+  });
+  return h('div', { class: 'details-lock' }, b, note,
+    closed ? button({ label: 'Enter the password', icon: 'unlock', size: 'sm', onClick: () => { openLock(node); } })
+      : node.locked ? button({ label: 'Lock now', icon: 'lock', size: 'sm', onClick: () => { closeLock(node); } }) : null);
+}
+
+/**
  * @param {Node} node
  * @param {AbortSignal} signal
  */
@@ -166,6 +199,7 @@ function infoTab(node, signal) {
   const dl = h('dl', { class: 'kv details-kv' },
     kv('Type', typeLabel(node)),
     node.kind === 'file' && node.zip_encryption ? kv('Protection', protectionBadge(node)) : null,
+    node.lock_id ? kv('Password', lockValue(node)) : null,
     kv(node.kind === 'file' ? 'Size' : 'Contents', sizeDd),
     kv('Location', locDd),
     kv('Modified', h('span', { attrs: { title: dateTime(node.updated_at) }, text: `${dateTime(node.updated_at)} (${relTime(node.updated_at)})` })),
@@ -179,7 +213,8 @@ function infoTab(node, signal) {
         on: { click: () => copyText(String(node.content_hash), 'Checksum') },
       }, String(node.content_hash)))
       : null);
-  if (node.kind === 'folder') {
+  if (node.kind === 'folder' && isClosed(node)) sizeDd.textContent = 'Hidden while the folder is locked';
+  else if (node.kind === 'folder') {
     api.get(`/nodes/${encodeURIComponent(node.id)}/stats`, { signal, handle: false })
       .then((s) => {
         const parts = [];

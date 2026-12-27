@@ -54,6 +54,7 @@ import {
   session, events, can, isAdmin, isStaff, isFullSession, refreshMe, effect, untracked, jobs, upsertJob, forgetJob, isFinishedJob,
 } from './core/store.js';
 import { register } from './core/keys.js';
+import { spaces as loadSpaces } from './core/nodes.js';
 import { routes, forbidden, routeAllowed } from './routes.js';
 import { renderShell, openCommandPalette, triggerUpload, dispatchUpload, canUpload, adminItems } from './nav.js';
 import { toast } from './components/toast.js';
@@ -239,7 +240,8 @@ async function onAuthzChanged(d, shell) {
   if (r && routeAllowed(r) === guardBlocked) reload();
   if (!mine || d?.reason === 'role_details') return;
   toast.info('Your access was changed by an administrator.');
-  shell.refreshTeams(); // team folders come and go with roles and their groups
+  loadSpaces({ fresh: true }).catch(() => {}); // team folders come and go with roles and their groups
+  shell.refreshTeams();
   events.emit('files.changed', {});
 }
 
@@ -453,6 +455,11 @@ async function main() {
   const launch = takeLaunchParams();
   applyAccountGate(me);
   await start(routes, shell.outlet, { guard });
+
+  events.on('spaces.changed', () => { // the group pages: created, renamed, deleted, other access
+    loadSpaces({ fresh: true }).catch(() => {});
+    shell.refreshTeams();
+  });
 
   accountBanners(shell.banners);
   // The event stream and the shell's bootstrap fetches all sit behind mw.RequireFull, so in the required-2FA

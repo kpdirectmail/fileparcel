@@ -691,8 +691,25 @@ func (s *Service) Delete(ctx context.Context, by *core.Principal, id, transferTo
 	})
 	if err != nil {
 		s.auditDeniedUser(ctx, by, core.ActUserDelete, cur, err)
+		return err
 	}
-	return err
+	s.sweepLocks(ctx)
+	return nil
+}
+
+// sweepLocks runs after an account or a group was deleted with its files: a
+// copy of a password-locked file may have been among them, and with the last
+// unlocked copy the server's own key to that content has to go (DESIGN §7.9).
+func (s *Service) sweepLocks(ctx context.Context) {
+	s.mu.RLock()
+	l := s.locks
+	s.mu.RUnlock()
+	if l == nil {
+		return
+	}
+	if _, err := l.SweepLocks(context.WithoutCancel(ctx)); err != nil {
+		s.log.Warn("finish password locks after a deletion; the nightly maintenance tries again", "err", err)
+	}
 }
 
 // marshalGroupIDs renders a group id list for the invites.group_ids column.

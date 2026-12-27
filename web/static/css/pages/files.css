@@ -181,7 +181,7 @@
 .fv-badge { display: inline-grid; place-items: center; flex: none; }
 .fv-badge--star { color: var(--fp-warning); }
 .fv-badge--star .icon { fill: currentColor; }
-/* a password-protected .zip (DESIGN §13.6): the lock of the file view, the versions tab and the public share page */
+/* a password lock or a password-protected .zip (DESIGN §7.9, §13.6): the lock of the file view, the versions tab and the public share page */
 .fv-badge--lock, .version-lock, .share-zip-lock { color: var(--fp-text-muted); }
 .version-lock { display: inline-flex; }
 .share-zip-lock { display: inline-flex; vertical-align: -2px; margin-inline-end: var(--fp-space-1); }
@@ -382,6 +382,8 @@
 /* Protection of a password-protected .zip: wraps instead of clipping in the narrow value column of a phone; the
    radius is half a one-line badge, so one line is still a pill and two lines are a rounded box */
 .details-zip-badge { white-space: normal; overflow: visible; border-radius: calc(var(--fp-text-xs) * 0.75 + 2px); }
+.details-lock { display: grid; gap: var(--fp-space-2); justify-items: start; }
+.details-lock-note:empty { display: none; }
 .details-hash { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fp-text-xs); color: var(--fp-text-muted); text-align: start; }
 .details-hash:hover { color: var(--fp-text); text-decoration: underline; }
 .details-loading { display: grid; place-items: center; padding: var(--fp-space-5); }
@@ -499,7 +501,9 @@
 
 .subject-picker { position: relative; min-width: 0; }
 .subject-picker-icon { position: absolute; inset-inline-start: 12px; inset-block-start: calc(var(--fp-control-h) / 2); transform: translateY(-50%); color: var(--fp-text-subtle); pointer-events: none; width: 18px; height: 18px; }
-.subject-picker input { padding-inline-start: 40px; }
+.subject-picker input { padding-inline: 40px calc(var(--fp-control-h) + 4px); }
+.subject-picker-toggle { position: absolute; inset-inline-end: 4px; inset-block-start: calc(var(--fp-control-h) / 2); transform: translateY(-50%); }
+@media (pointer: coarse) { .subject-picker-toggle { inset-inline-end: 0; } }
 .subject-list {
   position: absolute;
   inset-inline: 0;
@@ -515,10 +519,29 @@
   background: var(--fp-surface);
   box-shadow: var(--fp-shadow-2);
 }
+/* room for the open list inside the dialog, which would clip it */
+.share-dialog .dialog-body { min-height: min(56dvh, 430px); }
+.subject-head { padding: var(--fp-space-2) var(--fp-space-2) var(--fp-space-1); font-size: var(--fp-text-xs); font-weight: var(--fp-weight-semibold); color: var(--fp-text-muted); }
 .subject-option { display: flex; align-items: center; gap: var(--fp-space-3); min-height: 44px; padding: 0 var(--fp-space-2); border-radius: var(--fp-radius-sm); cursor: pointer; }
 .subject-option[aria-selected="true"], .subject-option:hover { background: var(--fp-primary-soft); }
 .subject-text { display: grid; min-width: 0; line-height: 1.25; font-size: var(--fp-text-sm); }
 .subject-empty { padding: var(--fp-space-2) var(--fp-space-3); font-size: var(--fp-text-sm); }
+
+/* ================================================================== password locks (components/lock.js) */
+.lock-panel {
+  display: grid;
+  justify-items: center;
+  gap: var(--fp-space-3);
+  width: min(100%, 420px);
+  margin: clamp(var(--fp-space-5), 8vh, 96px) auto;
+  text-align: center;
+}
+.lock-panel .empty-title { overflow-wrap: anywhere; }
+.lock-panel .form { width: 100%; text-align: start; }
+.lock-hint { overflow-wrap: anywhere; font-size: var(--fp-text-sm); }
+.files-admin-note { display: flex; align-items: flex-start; gap: var(--fp-space-2); margin-block-end: var(--fp-space-3); }
+.files-admin-note .icon { flex: none; margin-block-start: 3px; }
+.files-admin-note[hidden] { display: none; }
 
 /* ================================================================== folder picker (components/folder-picker.js) */
 .fp-picker { display: grid; gap: var(--fp-space-3); min-width: 0; }

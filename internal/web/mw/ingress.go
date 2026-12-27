@@ -2,6 +2,7 @@ package mw
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/netip"
 	"path"
@@ -36,7 +37,8 @@ var ingressLimits = struct {
 	kind   int           // concurrent requests per kind
 	client int           // concurrent requests per Funnel client (core.IPLimitKey)
 	wait   time.Duration // how long a request over the per-client cap waits
-}{kind: 256, client: 64, wait: 5 * time.Second}
+	settle time.Duration // how long a request is safe from being displaced by another client's
+}{kind: 256, client: 64, wait: 5 * time.Second, settle: 30 * time.Second}
 
 // Answers of IngressGate.
 var (
@@ -69,7 +71,10 @@ const sealedMessage = "This server is temporarily unavailable. Please try again 
 //     terminates TLS, so no client certificate can arrive;
 //   - in-flight caps: ingressLimits.kind concurrent requests per kind, and
 //     for Funnel ingressLimits.client per client (waiting up to
-//     ingressLimits.wait for a slot) → 503 with Retry-After: 5.
+//     ingressLimits.wait for a slot) → 503 with Retry-After: 5. When a kind
+//     is full, a request of a client that uses less of it takes the place of
+//     one that uses more (slots.acquire), so a few clients with slow
+//     downloads or uploads cannot keep everybody else out.
 //
 // Funnel (the internet; every response carries X-Robots-Tag: noindex,
 // nofollow):
@@ -97,6 +102,9 @@ const sealedMessage = "This server is temporarily unavailable. Please try again 
 // client's tailnet address → 403 with Connection: close.
 func IngressGate(notFound http.Handler, page ErrorPage) Middleware {
 	g := &ingressGate{notFound: notFound, page: page, clients: clientSlots{m: map[string]*clientSlot{}}}
+	for i := range g.inflight {
+		g.inflight[i].init()
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			in := core.IngressFrom(r.Context())
@@ -113,7 +121,7 @@ func IngressGate(notFound http.Handler, page ErrorPage) Middleware {
 type ingressGate struct {
 	notFound http.Handler
 	page     ErrorPage
-	inflight [2]atomic.Int64 // funnel, serve
+	inflight [2]slots // funnel, serve
 	clients  clientSlots
 }
 
@@ -172,18 +180,28 @@ func (g *ingressGate) serve(w http.ResponseWriter, r *http.Request, in *core.Ing
 			return
 		}
 	}
-	clientKey := ""
-	if funnel {
-		clientKey = PerIP(r)
-	}
-	release, ok := g.acquire(r.Context(), kind, clientKey)
-	if !ok {
+	busy := func() {
 		w.Header().Set("Retry-After", "5")
 		httpx.Error(w, r, errIngressBusy)
+	}
+	client := PerIP(r)
+	if funnel {
+		release, ok := g.clients.acquire(r.Context(), client, ingressLimits.client, ingressLimits.wait)
+		if !ok {
+			busy()
+			return
+		}
+		defer release()
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	s := g.inflight[kind].acquire(client, w, cancel)
+	if s == nil {
+		busy()
 		return
 	}
-	defer release()
-	next.ServeHTTP(w, r)
+	defer g.inflight[kind].release(s)
+	next.ServeHTTP(s, r.WithContext(ctx))
 }
 
 // fail404 is the uniform "not found" of the ingress policy: the API's JSON
@@ -216,28 +234,119 @@ func (g *ingressGate) sealed(w http.ResponseWriter, r *http.Request) {
 	g.page(w, r, http.StatusServiceUnavailable, core.ErrKeysLocked.Code, sealedMessage)
 }
 
-// acquire takes an in-flight slot of the kind (index) and, when clientKey
-// is set, one of that client's (waiting up to ingressLimits.wait for it).
-func (g *ingressGate) acquire(ctx context.Context, kind int, clientKey string) (release func(), ok bool) {
-	var client func()
-	if clientKey != "" {
-		if client, ok = g.clients.acquire(ctx, clientKey, ingressLimits.client, ingressLimits.wait); !ok {
-			return nil, false
+// slots are the in-flight requests of one ingress kind.
+type slots struct {
+	mu      sync.Mutex
+	open    map[*slot]struct{}
+	clients map[string]int // open slots per client
+	leaving int            // displaced requests whose handler has not returned yet
+}
+
+// slot is one of them. It wraps the response so that a displaced request
+// cannot go on writing.
+type slot struct {
+	http.ResponseWriter
+	client string
+	start  time.Time
+	cancel context.CancelFunc
+	gone   atomic.Bool // displaced; set under slots.mu
+}
+
+var errDisplaced = errors.New("the request made room for another client's")
+
+func (s *slot) Write(p []byte) (int, error) {
+	if s.gone.Load() {
+		return 0, errDisplaced
+	}
+	return s.ResponseWriter.Write(p)
+}
+
+// Unwrap exposes the underlying writer to http.ResponseController.
+func (s *slot) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+func (t *slots) init() {
+	t.open, t.clients = map[*slot]struct{}{}, map[string]int{}
+}
+
+// acquire takes a slot for a request of client. With all of them taken,
+// another client's request makes room: the longest running one of the client
+// that holds the most, when that is more than a sixteenth of the slots and
+// more than this client would hold, or else the longest running one of all,
+// once it has had its ingressLimits.settle. The answer is nil when there is
+// no such request, and while too many displaced ones are still unwinding.
+//
+// Without this, whoever opens enough slow downloads or uploads would decide
+// who else can use the address. A displaced download resumes where it stopped
+// and a displaced upload repeats its last part.
+func (t *slots) acquire(client string, w http.ResponseWriter, cancel context.CancelFunc) *slot {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := time.Now()
+	if len(t.open) >= ingressLimits.kind {
+		v := t.victim(client, now)
+		if v == nil || t.leaving > ingressLimits.kind/4 {
+			return nil
+		}
+		t.remove(v)
+		t.leaving++
+		v.gone.Store(true)
+		v.cancel()
+		// A handler waiting for its client only notices the deadlines. The
+		// connection still belongs to it: release needs t.mu first.
+		rc := http.NewResponseController(v.ResponseWriter)
+		_ = rc.SetReadDeadline(now)
+		_ = rc.SetWriteDeadline(now)
+	}
+	s := &slot{ResponseWriter: w, client: client, start: now, cancel: cancel}
+	t.open[s] = struct{}{}
+	t.clients[client]++
+	return s
+}
+
+// victim picks the request that makes room for one of client (acquire), nil
+// = none. t.mu must be held.
+func (t *slots) victim(client string, now time.Time) *slot {
+	var most, oldest *slot
+	for s := range t.open {
+		if s.client == client {
+			continue
+		}
+		if most == nil || t.clients[s.client] > t.clients[most.client] ||
+			t.clients[s.client] == t.clients[most.client] && s.start.Before(most.start) {
+			most = s
+		}
+		if oldest == nil || s.start.Before(oldest.start) {
+			oldest = s
 		}
 	}
-	if g.inflight[kind].Add(1) > int64(ingressLimits.kind) {
-		g.inflight[kind].Add(-1)
-		if client != nil {
-			client()
-		}
-		return nil, false
+	switch {
+	case most == nil:
+		return nil
+	case t.clients[most.client] > max(ingressLimits.kind/16, t.clients[client]+1):
+		return most
+	case now.Sub(oldest.start) >= ingressLimits.settle:
+		return oldest
 	}
-	return func() {
-		g.inflight[kind].Add(-1)
-		if client != nil {
-			client()
-		}
-	}, true
+	return nil
+}
+
+// release ends s once its handler is done.
+func (t *slots) release(s *slot) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if s.gone.Load() {
+		t.leaving--
+		return
+	}
+	t.remove(s)
+}
+
+// remove takes s out of the table. t.mu must be held.
+func (t *slots) remove(s *slot) {
+	delete(t.open, s)
+	if t.clients[s.client]--; t.clients[s.client] == 0 {
+		delete(t.clients, s.client)
+	}
 }
 
 // clientSlots are the per-client in-flight slots of Funnel.

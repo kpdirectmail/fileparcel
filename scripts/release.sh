@@ -9,7 +9,7 @@
 #   - HEAD already tagged vN            -> rebuild vN (idempotent)
 #   - HEAD is an amend of a vK commit   -> reuse K (the tag moves, the zip is replaced)
 #   - otherwise                         -> N = 1 + the highest existing vN tag (first release: v1)
-# The zip contains fileparcel-vN/{README.md LICENSE NOTICE VERSION SHA256SUMS
+# The zip contains fileparcel-vN/{README.md CHANGELOG.md LICENSE NOTICE VERSION SHA256SUMS
 # install.sh uninstall.sh docker-compose.yml docs/ bin/ src/}, where src/ is
 # exactly the committed tree (git archive) and bin/ holds the binaries for
 # linux/amd64, linux/arm64, linux/arm (ARMv7), darwin/amd64 and darwin/arm64.
@@ -134,7 +134,7 @@ if [ -f "$TOP/scripts/env.sh" ]; then
     . "$TOP/scripts/env.sh" 2>/dev/null || true
 fi
 if ! command -v go >/dev/null 2>&1; then
-    warn "no Go toolchain found (PATH or ~/sdk/go*/bin); skipping the release build for $SHA12. Install Go >= 1.26 (scripts/get-go.sh 1.27.1) and run scripts/release.sh."
+    warn "no Go toolchain found (PATH or ~/sdk/go*/bin); skipping the release build for $SHA12. Install Go >= 1.26 (scripts/get-go.sh 1.27.5) and run scripts/release.sh."
     exit 0
 fi
 
@@ -300,7 +300,7 @@ if [ "$build_rc" -eq 3 ]; then
     # build.sh found no usable Go (older than 1.26, or no version): like a
     # missing toolchain, a warning and no release.
     tail -n 1 "$LOG" | sed 's/^/    /' >&2 || true
-    warn "no usable Go toolchain (>= 1.26, PATH or ~/sdk/go*/bin); skipping the release build for $SHA12. Install one (scripts/get-go.sh 1.27.1) and run scripts/release.sh."
+    warn "no usable Go toolchain (>= 1.26, PATH or ~/sdk/go*/bin); skipping the release build for $SHA12. Install one (scripts/get-go.sh 1.27.5) and run scripts/release.sh."
     exit 0
 fi
 if [ "$build_rc" -ne 0 ]; then
@@ -315,7 +315,7 @@ BUILD_TREE=""
 
 # ---------- top-level files ----------
 # No top-level Dockerfile: it needs the source tree as its build context.
-for f in README.md CONTRIBUTING.md LICENSE NOTICE install.sh uninstall.sh docker-compose.yml; do
+for f in README.md CHANGELOG.md CONTRIBUTING.md LICENSE NOTICE install.sh uninstall.sh docker-compose.yml; do
     if [ -f "$STAGE/src/$f" ]; then
         cp "$STAGE/src/$f" "$STAGE/$f"
     else

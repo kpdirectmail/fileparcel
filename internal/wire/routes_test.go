@@ -51,6 +51,7 @@ var designRoutes = []string{
 	"GET /api/v1/admin/groups/{id}", "PATCH /api/v1/admin/groups/{id}", "DELETE /api/v1/admin/groups/{id}",
 	"GET /api/v1/admin/groups/{id}/members",
 	"PUT /api/v1/admin/groups/{id}/members/{userId}", "DELETE /api/v1/admin/groups/{id}/members/{userId}",
+	"GET /api/v1/admin/workspace", "PUT /api/v1/admin/workspace",
 	"GET /api/v1/groups", "GET /api/v1/users/lookup", "GET /api/v1/activity",
 	"GET /api/v1/admin/roles", "POST /api/v1/admin/roles",
 	"GET /api/v1/admin/roles/{id}", "PATCH /api/v1/admin/roles/{id}", "DELETE /api/v1/admin/roles/{id}",
@@ -66,6 +67,8 @@ var designRoutes = []string{
 	"GET /api/v1/nodes/{id}/versions", "POST /api/v1/nodes/{id}/versions/{vid}/restore",
 	"GET /api/v1/nodes/{id}/grants", "POST /api/v1/nodes/{id}/grants", "DELETE /api/v1/nodes/{id}/grants/{gid}",
 	"PUT /api/v1/nodes/{id}/star", "DELETE /api/v1/nodes/{id}/star",
+	"GET /api/v1/nodes/{id}/lock", "POST /api/v1/nodes/{id}/lock", "PATCH /api/v1/nodes/{id}/lock",
+	"POST /api/v1/nodes/{id}/lock/open", "POST /api/v1/nodes/{id}/lock/close", "POST /api/v1/nodes/{id}/lock/remove",
 	"GET /api/v1/trash", "POST /api/v1/trash/restore", "POST /api/v1/trash/purge", "DELETE /api/v1/trash",
 	"GET /api/v1/search", "GET /api/v1/recent", "GET /api/v1/starred", "GET /api/v1/shared-with-me",
 	"POST /api/v1/archives", "GET /api/v1/archives/{ticket}",
@@ -284,7 +287,7 @@ func TestSettingsCatalogMatchesDesign(t *testing.T) {
 		"auth.webauthn_rp_id": `""`, "auth.webauthn_origins": `[]`,
 		"auth.session_idle_min": `720`, "auth.session_max_days": `30`,
 		"auth.lockout_threshold": `10`, "auth.lockout_base_min": `15`, "auth.stepup_min": `10`,
-		"auth.admin_can_access_files": `false`,
+		"auth.admin_can_access_files": `true`,
 		// ratelimit (B)
 		"ratelimit.login_per_min": `10`, "ratelimit.api_rps": `50`, "ratelimit.api_burst": `200`,
 		"ratelimit.share_per_min": `120`, "ratelimit.unlock_per_min": `5`,
@@ -293,7 +296,8 @@ func TestSettingsCatalogMatchesDesign(t *testing.T) {
 		"storage.default_quota_gb": `0`, "storage.max_file_gb": `0`, "storage.upload_parallel": `4`,
 		"storage.upload_expiry_hours": `48`, "storage.trash_days": `30`, "storage.versions_keep": `10`,
 		"storage.cipher": `"auto"`, "storage.zip_compression": `"auto"`, "storage.thumbnails": `true`,
-		"storage.fsync": `true`,
+		"storage.lock_idle_min": `30`,
+		"storage.fsync":         `true`,
 		// storage, v4 password-protected zips (uploads)
 		"storage.zip_password_min": `12`, "storage.zip_legacy_encryption": `true`,
 		// sharing (E)

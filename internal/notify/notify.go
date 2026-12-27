@@ -49,6 +49,10 @@ import (
 const (
 	// QueueSize bounds the number of queued messages.
 	QueueSize = 256
+	// uploadQueueShare is how many queued messages stop further upload
+	// notices: visitors of file-request links cause those, and a slow mail
+	// server must not leave invitations and security alerts without room.
+	uploadQueueShare = QueueSize / 2
 	// MaxRecipients bounds the recipients of one Send call.
 	MaxRecipients = 50
 	// dialTimeout bounds the TCP (and TLS) connection setup.
@@ -158,6 +162,10 @@ func (s *Service) Send(ctx context.Context, to []string, tmpl string, data any) 
 	case <-s.stop:
 		return core.Errorf(core.ErrUnavailable, "the mail service is shutting down")
 	default:
+	}
+	if r.category == EventShareUpload && len(s.queue)+len(rcpts) > uploadQueueShare {
+		s.log.Warn("notify: many messages are waiting; upload notice dropped", "waiting", len(s.queue))
+		return core.Errorf(core.ErrUnavailable, "too many messages are waiting; the upload notice was dropped")
 	}
 	queued := 0
 	for _, rc := range rcpts {

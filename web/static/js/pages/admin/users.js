@@ -282,8 +282,9 @@ export async function newUserDialog() {
   })));
   const mustChange = checkbox({ label: 'Ask for a new password at first sign-in', name: 'must_change_password', checked: true });
   const quota = quotaField({ label: 'Storage quota', name: 'quota_bytes', value: null, help: 'Server default comes from Settings → Storage.' });
-  const groupBoxes = groups.map((g) => ({ g, c: checkbox({ label: g.name, checked: false }) }));
-  const groupsEl = groups.length
+  // everyone is in the public workspace already
+  const groupBoxes = groups.filter((g) => !g.everyone).map((g) => ({ g, c: checkbox({ label: g.name, checked: false }) }));
+  const groupsEl = groupBoxes.length
     ? h('fieldset', { class: 'fieldset' }, h('legend', { class: 'fieldset-legend', text: 'Groups' }), h('div', { class: 'check-grid' }, groupBoxes.map((x) => x.c.el)))
     : null;
   const sync = () => {

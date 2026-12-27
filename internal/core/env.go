@@ -147,6 +147,12 @@ type Principal struct {
 	// must_change_password): until it is changed only the routes needed for
 	// that work (mw.RequireFull). Never set for tokens or the admin socket.
 	MustChangePassword bool
+
+	// OwnAccessOnly turns the administrators' access to everyone's files
+	// (auth.admin_can_access_files) off for this principal: public links act
+	// as their creator, and only a link made with that access uses it
+	// (Share.ViaAdmin).
+	OwnAccessOnly bool
 }
 
 // IsAdmin reports whether the principal is owner, admin or system (a

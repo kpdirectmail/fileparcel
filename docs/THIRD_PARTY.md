@@ -14,7 +14,7 @@ The module list is exactly the set of modules linked into the binary (`go versio
 
 | Component | Version | License | Used for |
 |---|---|---|---|
-| [Go standard library and runtime](https://go.dev) | go1.27.1 | BSD-3-Clause | everything (HTTP, TLS, crypto, SQL interface, images, archives, embedded time zone database) |
+| [Go standard library and runtime](https://go.dev) | go1.27.5 | BSD-3-Clause | everything (HTTP, TLS, crypto, SQL interface, images, archives, embedded time zone database) |
 | [filippo.io/age](https://pkg.go.dev/filippo.io/age) | v1.3.2 | BSD-3-Clause | backup encryption |
 | [filippo.io/hpke](https://pkg.go.dev/filippo.io/hpke) | v0.4.0 | BSD-3-Clause | HPKE for age (via age) |
 | [github.com/boombuler/barcode](https://pkg.go.dev/github.com/boombuler/barcode) | v1.1.0 | MIT | QR code matrices |
@@ -22,7 +22,7 @@ The module list is exactly the set of modules linked into the binary (`go versio
 | [github.com/caddyserver/zerossl](https://pkg.go.dev/github.com/caddyserver/zerossl) | v0.1.5 | MIT | via certmagic |
 | [github.com/dustin/go-humanize](https://pkg.go.dev/github.com/dustin/go-humanize) | v1.0.1 | MIT | via modernc.org/libc |
 | [github.com/fxamacker/cbor/v2](https://pkg.go.dev/github.com/fxamacker/cbor/v2) | v2.9.3 | MIT | CBOR for WebAuthn (via go-webauthn) |
-| [github.com/go-chi/chi/v5](https://pkg.go.dev/github.com/go-chi/chi/v5) | v5.3.2 | MIT | HTTP router |
+| [github.com/go-chi/chi/v5](https://pkg.go.dev/github.com/go-chi/chi/v5) | v5.5.0 | MIT | HTTP router |
 | [github.com/go-viper/mapstructure/v2](https://pkg.go.dev/github.com/go-viper/mapstructure/v2) | v2.5.0 | MIT | via go-webauthn |
 | [github.com/go-webauthn/webauthn](https://pkg.go.dev/github.com/go-webauthn/webauthn) | v0.18.1 | BSD-3-Clause | passkeys (WebAuthn) |
 | [github.com/go-webauthn/x](https://pkg.go.dev/github.com/go-webauthn/x) | v0.3.1 | BSD-3-Clause | via go-webauthn |
@@ -30,7 +30,7 @@ The module list is exactly the set of modules linked into the binary (`go versio
 | [github.com/golang-jwt/jwt/v5](https://pkg.go.dev/github.com/golang-jwt/jwt/v5) | v5.3.1 | MIT | WebAuthn metadata (via go-webauthn) |
 | [github.com/google/go-tpm](https://pkg.go.dev/github.com/google/go-tpm) | v0.9.8 | Apache-2.0 | TPM attestation parsing (via go-webauthn) |
 | [github.com/google/uuid](https://pkg.go.dev/github.com/google/uuid) | v1.6.0 | BSD-3-Clause | via go-webauthn |
-| [github.com/klauspost/compress](https://pkg.go.dev/github.com/klauspost/compress) | v1.20.0 | BSD-3-Clause AND Apache-2.0 AND MIT | zstd (backups, static assets), Deflate for zips |
+| [github.com/klauspost/compress](https://pkg.go.dev/github.com/klauspost/compress) | v1.20.2 | BSD-3-Clause AND Apache-2.0 AND MIT | zstd (backups, static assets), Deflate for zips |
 | [github.com/klauspost/cpuid/v2](https://pkg.go.dev/github.com/klauspost/cpuid/v2) | v2.3.0 | MIT | via certmagic |
 | [github.com/libdns/cloudflare](https://pkg.go.dev/github.com/libdns/cloudflare) | v0.2.2 | MIT | ACME DNS-01 via Cloudflare |
 | [github.com/libdns/libdns](https://pkg.go.dev/github.com/libdns/libdns) | v1.1.1 | MIT | via certmagic / libdns providers |
@@ -51,12 +51,12 @@ The module list is exactly the set of modules linked into the binary (`go versio
 | [go.uber.org/multierr](https://pkg.go.dev/go.uber.org/multierr) | v1.11.0 | MIT | via zap |
 | [go.uber.org/zap](https://pkg.go.dev/go.uber.org/zap) | v1.27.1 | MIT | logging inside certmagic |
 | [go.uber.org/zap/exp](https://pkg.go.dev/go.uber.org/zap/exp) | v0.3.0 | MIT | zap → slog bridge (via certmagic) |
-| [golang.org/x/crypto](https://pkg.go.dev/golang.org/x/crypto) | v0.57.0 | BSD-3-Clause | argon2id, ChaCha20-Poly1305 |
+| [golang.org/x/crypto](https://pkg.go.dev/golang.org/x/crypto) | v0.62.0 | BSD-3-Clause | argon2id, ChaCha20-Poly1305 |
 | [golang.org/x/image](https://pkg.go.dev/golang.org/x/image) | v0.46.0 | BSD-3-Clause | WebP/BMP decoding, image scaling (thumbnails) |
-| [golang.org/x/net](https://pkg.go.dev/golang.org/x/net) | v0.59.0 | BSD-3-Clause | multicast sockets (mDNS) |
-| [golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys) | v0.48.0 | BSD-3-Clause | flock, peer credentials, mlock, statfs, CPU features |
-| [golang.org/x/term](https://pkg.go.dev/golang.org/x/term) | v0.46.0 | BSD-3-Clause | password prompts |
-| [golang.org/x/text](https://pkg.go.dev/golang.org/x/text) | v0.42.0 | BSD-3-Clause | Unicode normalisation, case folding |
+| [golang.org/x/net](https://pkg.go.dev/golang.org/x/net) | v0.65.0 | BSD-3-Clause | multicast sockets (mDNS) |
+| [golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys) | v0.51.0 | BSD-3-Clause | flock, peer credentials, mlock, statfs, CPU features |
+| [golang.org/x/term](https://pkg.go.dev/golang.org/x/term) | v0.49.0 | BSD-3-Clause | password prompts |
+| [golang.org/x/text](https://pkg.go.dev/golang.org/x/text) | v0.45.0 | BSD-3-Clause | Unicode normalisation, case folding |
 | [golang.org/x/time](https://pkg.go.dev/golang.org/x/time) | v0.16.0 | BSD-3-Clause | rate limiting |
 | [modernc.org/libc](https://pkg.go.dev/modernc.org/libc) | v1.75.7 | BSD-3-Clause (includes MIT-licensed musl code) | C runtime for the pure-Go SQLite |
 | [modernc.org/mathutil](https://pkg.go.dev/modernc.org/mathutil) | v1.7.1 | BSD-3-Clause | via modernc.org/libc |
@@ -75,7 +75,7 @@ pytest) are never distributed.
 
 ### Container image
 
-The Docker image (`Dockerfile`) is built with the official `golang:1.27.1` image (build stage only) and runs on
+The Docker image (`Dockerfile`) is built with the official `golang:1.27.5` image (build stage only) and runs on
 `gcr.io/distroless/static-debian12:nonroot` (the distroless project is Apache-2.0), which contains a few Debian
 packages such as `base-files`, `netbase`, `tzdata` and `ca-certificates` under their own licenses; their copyright
 files are in `/usr/share/doc/*/copyright` inside the image.
@@ -345,7 +345,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### github.com/go-chi/chi/v5 v5.3.2
+### github.com/go-chi/chi/v5 v5.5.0
 
 `LICENSE`:
 
@@ -546,7 +546,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### github.com/klauspost/compress v1.20.0
+### github.com/klauspost/compress v1.20.2
 
 `LICENSE`:
 
@@ -1436,7 +1436,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### golang.org/x/crypto v0.57.0
+### golang.org/x/crypto v0.62.0
 
 `LICENSE`:
 
@@ -1504,7 +1504,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### golang.org/x/net v0.59.0
+### golang.org/x/net v0.65.0
 
 `LICENSE`:
 
@@ -1538,7 +1538,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### golang.org/x/sys v0.48.0
+### golang.org/x/sys v0.51.0
 
 `LICENSE`:
 
@@ -1572,7 +1572,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### golang.org/x/term v0.46.0
+### golang.org/x/term v0.49.0
 
 `LICENSE`:
 
@@ -1606,7 +1606,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### golang.org/x/text v0.42.0
+### golang.org/x/text v0.45.0
 
 `LICENSE`:
 

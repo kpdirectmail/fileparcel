@@ -334,10 +334,12 @@ export function nodeListPage(root, ctx, spec) {
   }).catch(() => {});
 
   let refreshTimer = 0;
-  cleanups.push(events.on('files.changed', () => {
-    clearTimeout(refreshTimer);
-    refreshTimer = window.setTimeout(() => load(true), 250);
-  }));
+  for (const topic of ['files.changed', 'files.locks']) {
+    cleanups.push(events.on(topic, () => {
+      clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => load(true), 250);
+    }));
+  }
   cleanups.push(register('v', () => {
     const m = viewPref.peek() === 'grid' ? 'list' : 'grid';
     viewPref.value = m;

@@ -144,7 +144,7 @@ if [ "$BUILD" -eq 1 ]; then
     if [ "$RACE" -eq 1 ]; then
         # shellcheck source=scripts/env.sh
         . "$SCRIPT_DIR/env.sh"
-        command -v go >/dev/null 2>&1 || die "no Go toolchain found (scripts/get-go.sh 1.27.1)"
+        command -v go >/dev/null 2>&1 || die "no Go toolchain found (scripts/get-go.sh 1.27.5)"
         say "Building bin/fileparcel with -race"
         mkdir -p "$REPO/bin"
         (cd "$REPO" && go build -race -o "$BIN" ./cmd/fileparcel) || die "build failed"

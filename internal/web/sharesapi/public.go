@@ -150,6 +150,7 @@ func (sr *shareReq) owner(r *http.Request) (*core.Principal, error) {
 		return nil, err
 	}
 	p = p.Clone()
+	p.OwnAccessOnly = !sr.s.ViaAdmin // as in Shares.Resolve
 	m := httpx.Meta(r)
 	p.IP, p.UserAgent, p.RequestID = m.IP, m.UserAgent, m.RequestID
 	return p, nil

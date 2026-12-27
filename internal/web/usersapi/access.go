@@ -24,7 +24,7 @@ const settingAdminFiles = "auth.admin_can_access_files"
 // of live admin-scope API tokens is filled only for callers holding
 // users.credentials (the ones who could revoke them), and manageable says
 // whether the caller may act on the account (core.CheckManage with
-// users.manage).
+// users.manage). usage is what the account has stored against its quota.
 func (h *handlers) userAccess(w http.ResponseWriter, r *http.Request) {
 	us, err := h.users(r)
 	if err != nil {
@@ -57,7 +57,13 @@ func (h *handlers) userAccess(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, r, err)
 		return
 	}
+	usage, err := d.Files.Usage(ctx, u.ID)
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
 	out := core.UserAccess{
+		Usage:         usage,
 		User:          core.UserRef{ID: u.ID, Username: u.Username, DisplayName: u.DisplayName},
 		Role:          *role,
 		Permissions:   u.Permissions,

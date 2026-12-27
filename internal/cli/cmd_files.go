@@ -41,7 +41,7 @@ they act as the token's user.
 	put, restore := newFilesPutCmd(), newFilesRestoreCmd()
 	cmd.AddCommand(newFilesLsCmd(), newFilesTreeCmd(), put, newFilesGetCmd(), newFilesMkdirCmd(),
 		newFilesMoveCmd(false), newFilesMoveCmd(true), newFilesRmCmd(), restore, newFilesTrashCmd(),
-		newFilesInfoCmd(), newFilesSearchCmd(), newFilesVersionsCmd())
+		newFilesInfoCmd(), newFilesSearchCmd(), newFilesVersionsCmd(), newFilesLockCmd())
 	setListHint(cmd, "fileparcel files ls {parent}")
 	setListHint(put, "fileparcel files ls {parent:last}") // the remote folder is the last argument
 	setListHint(restore, "fileparcel files trash")
@@ -71,11 +71,18 @@ func nodeName(n *core.Node) string {
 }
 
 func nodeSize(n *core.Node) string {
+	locked := n.Locked && !n.LockOpen // needs its password first
 	if n.IsDir() {
-		if n.ChildCount != nil {
+		switch {
+		case locked:
+			return "locked"
+		case n.ChildCount != nil:
 			return Plural(*n.ChildCount, "item")
 		}
 		return ""
+	}
+	if locked {
+		return HumanBytes(n.Size) + ", locked"
 	}
 	return HumanBytes(n.Size)
 }
@@ -282,7 +289,7 @@ flat list of {node, path, depth} entries (parents before children).
 							kp = rel + "/" + k.Name
 						}
 						entries = append(entries, core.WalkEntry{Node: *k, Path: kp, Depth: d - 1})
-						if k.IsDir() {
+						if k.IsDir() && (!k.Locked || k.LockOpen) { // what is in a closed one needs its password
 							if err := walk(k, kp, d+1); err != nil {
 								return err
 							}
@@ -1316,6 +1323,12 @@ bytes in it (all levels).
 							kv.Add("Protection", "password ("+zipEncLabel(n.ZipEncryption)+")")
 						}
 						kv.Add("Client modified", n.ClientMtime)
+					}
+					switch {
+					case n.Locked && !n.LockOpen:
+						kv.Add("Password", "locked (enter it with \"fileparcel files lock open\")")
+					case n.Locked:
+						kv.Add("Password", "locked, open for you")
 					}
 					kv.Add("Created", n.CreatedAt)
 					kv.Add("Modified", n.UpdatedAt)

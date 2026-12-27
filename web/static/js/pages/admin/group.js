@@ -4,7 +4,8 @@
  * membership comes from (direct, or through a custom role that is a member of the group), the roles in the group,
  * add/remove members and roles, delete the group (and its team folder). Changing anything needs "Manage groups";
  * without it the page is read-only. Memberships that come from a role are changed on the role (or here, in "Roles in
- * this group"), never per person.
+ * this group"), never per person. The public workspace (Group.everyone, DESIGN §6c) has everyone in it instead: here
+ * its access is set per role, and it cannot be deleted.
  *   GET    /admin/groups/{id}                          → Group (+ roles: RoleGroup[])
  *   PATCH  /admin/groups/{id} {name, description}      → Group
  *   DELETE /admin/groups/{id}
@@ -14,13 +15,16 @@
  *   PUT    /admin/roles/{roleId}/groups/{id} {member_role: member|manager} → RoleGroup
  *   DELETE /admin/roles/{roleId}/groups/{id}
  *   GET    /admin/roles                                (Add a role: the custom roles)
+ *   GET    /admin/workspace · PUT /admin/workspace {access: {role: none|view|edit|manage, "" = like its base role}}
+ *   GET    /spaces                                     (Open files: administrators can open every group)
  * Owned by unit J2.
  * @module pages/admin/group
  */
 import { h, icon, replace, append } from '../../core/dom.js';
 import { api, ApiError, itemsOf } from '../../core/api.js';
 import { navigate, setTitle } from '../../core/router.js';
-import { can } from '../../core/store.js';
+import { can, events } from '../../core/store.js';
+import { spaces } from '../../core/nodes.js';
 import { plural } from '../../core/format.js';
 import { button, iconButton } from '../../components/button.js';
 import { badge } from '../../components/badge.js';
@@ -65,6 +69,10 @@ export async function mount(root, ctx) {
   let group = null;
   /** @type {any[]} */
   let members = [];
+  /** The public workspace: what each role may do (core.WorkspaceAccess). @type {any[]} */
+  let access = [];
+  /** Root folder of the group's files when the caller can open them. */
+  let rootId = '';
 
   const t = table({
     caption: 'Members',
@@ -82,6 +90,7 @@ export async function mount(root, ctx) {
         render: (m) => h('span', { class: 'cluster' },
           // a server without roles sends no "direct": every membership is direct there
           // "(manager)" only where a role could also make them one; otherwise the Manager column says it
+          m.everyone ? badge({ text: 'Through their role', kind: 'info', icon: 'globe' }) : null,
           m.direct !== false ? badge({ text: m.direct_role === 'manager' && viaRoles(m).length ? 'Direct (manager)' : 'Direct', kind: 'neutral', icon: 'user' }) : null,
           viaRoles(m).map((r) => badge({ text: `Role: ${r.name || 'a role'}${r.member_role === 'manager' ? ' (manager)' : ''}`, kind: 'primary', icon: 'shield' }))),
       },
@@ -89,6 +98,10 @@ export async function mount(root, ctx) {
         key: 'role',
         label: 'Manager',
         render: (m) => {
+          // public workspace: what the role gives; the switch only for a membership of their own that decides
+          if (group?.everyone && (m.direct === false || (m.role === 'manager' && m.direct_role !== 'manager'))) {
+            return h('span', { class: 'muted', text: m.role === 'manager' ? 'Yes, through their role' : m.role === 'viewer' ? 'Can only view' : 'No' });
+          }
           const via = viaRoles(m);
           const direct = m.direct !== false;
           // A role that makes them a manager decides; an individual change could not undo it.
@@ -109,7 +122,7 @@ export async function mount(root, ctx) {
       {
         key: 'actions', label: 'Actions', srOnlyLabel: true, class: 'cell-actions',
         render: (m) => {
-          if (!mayManage) return null;
+          if (!mayManage || (group?.everyone && m.direct === false)) return null;
           if (m.direct === false) {
             return iconButton({ icon: 'x', label: `Remove ${m.username} from the group`, size: 'sm', disabled: true, attrs: { title: `Set by the role ${roleNames(viaRoles(m))} — change it on the role` } });
           }
@@ -122,8 +135,14 @@ export async function mount(root, ctx) {
 
   const load = async () => {
     try {
-      const [g, m] = await Promise.all([api.get(path, { signal: ctx.signal }), api.get(`${path}/members`, { signal: ctx.signal })]);
+      const [g, m, sp] = await Promise.all([
+        api.get(path, { signal: ctx.signal }),
+        api.get(`${path}/members`, { signal: ctx.signal }),
+        spaces().catch(() => []),
+      ]);
       group = g;
+      rootId = sp.find((s) => s.group_id === id)?.root_id || '';
+      access = g.everyone ? (await api.get('/admin/workspace', { signal: ctx.signal }))?.access || [] : [];
       members = itemsOf(m).sort((a, b) => Number(b.role === 'manager') - Number(a.role === 'manager') || String(a.username).localeCompare(String(b.username)));
     } catch (err) {
       if (err instanceof ApiError && err.aborted) return;
@@ -142,11 +161,23 @@ export async function mount(root, ctx) {
       title: group.name,
       subtitle: group.description || `${plural(members.length, 'member')} · created ${new Date(group.created_at).toLocaleDateString()}`,
       crumbs: [{ label: 'Groups', href: '/admin/groups' }],
-      actions: mayManage ? [
-        button({ label: 'Edit', icon: 'edit', onClick: edit }),
-        button({ label: 'Add members', icon: 'user-plus', variant: 'primary', onClick: add }),
-      ] : null,
+      actions: [
+        rootId ? h('a', { class: 'btn btn--secondary', href: `/files/${encodeURIComponent(rootId)}` }, icon('folder-open'), h('span', { text: 'Open files' })) : null,
+        mayManage ? button({ label: 'Edit', icon: 'edit', onClick: edit }) : null,
+        mayManage ? button({ label: group.everyone ? 'Give someone more access' : 'Add members', icon: 'user-plus', variant: 'primary', onClick: add }) : null,
+      ].filter(Boolean),
     });
+    if (group.everyone) {
+      t.setRows(members);
+      replace(body,
+        mayManage ? null : alertEl('info', 'Read-only', 'Changing who can use the public workspace needs the “Manage groups” permission.'),
+        accessCard(),
+        h('section', { class: 'page-section' },
+          h('h2', { class: 'text-lg', text: `Who can open it now (${members.length})` }),
+          h('p', { class: 'muted text-sm', text: 'What each person can do follows from their role above. Someone you add yourself can always add and edit files here, or manage it, whatever their role allows.' }),
+          t.el));
+      return;
+    }
     t.setRows(members);
     const viaRoleOnly = members.filter((m) => m.direct === false).length;
     replace(body,
@@ -164,6 +195,50 @@ export async function mount(root, ctx) {
             h('strong', { text: 'Delete this group' }),
             h('span', { class: 'muted text-sm', text: 'The group and its team folder — including every file in it — are deleted.' })),
           button({ label: 'Delete group', icon: 'trash', variant: 'danger', onClick: del }))) : null);
+  };
+
+  // ------------------------------------------------------------------------------------------ public workspace
+  const LEVELS = [['none', 'No access'], ['view', 'Can view'], ['edit', 'Can add and edit'], ['manage', 'Can manage and share']];
+
+  const accessCard = () => {
+    const baseName = (/** @type {string} */ base) => access.find((a) => a.role === base)?.name || base;
+    /** @param {any} a core.WorkspaceAccess */
+    const row = (a) => {
+      const now = a.inherited ? '' : a.access;
+      const sel = h('select', {
+        class: 'access-level',
+        attrs: { 'aria-label': `Access of the role ${a.name}` },
+        disabled: !mayManage || a.fixed,
+        on: {
+          change: async () => {
+            try {
+              const ws = await api.put('/admin/workspace', { access: { [a.role]: sel.value } });
+              access = ws?.access || access;
+              toast.success(`Access of the role ${a.name} saved`);
+              events.emit('spaces.changed', {});
+              await load();
+            } catch (err) {
+              sel.value = now;
+              toast.error(err);
+            }
+          },
+        },
+      },
+      a.base ? h('option', { attrs: { value: '' }, text: `Same as ${baseName(a.base)}`, selected: a.inherited }) : null,
+      LEVELS.map(([v, l]) => h('option', { attrs: { value: v }, text: l, selected: v === now })));
+      return h('li', { class: 'access-row' },
+        h('span', { class: 'access-icon', attrs: { 'aria-hidden': 'true' } }, icon('shield')),
+        h('span', { class: 'access-main' },
+          h('a', { class: 'access-name', href: `/admin/roles/${encodeURIComponent(a.role)}`, text: a.name }),
+          a.fixed ? h('span', { class: 'access-sub', text: 'Always manages the public workspace' }) : null),
+        h('span', { class: 'access-actions' }, sel));
+    };
+    return card({
+      title: 'Access by role',
+      body: h('div', { class: 'stack-sm' },
+        h('p', { class: 'muted text-sm', text: 'The public workspace is a folder for everyone on this server. Choose what each role can do in it. A change applies at once.' }),
+        h('ul', { class: 'access-list', attrs: { role: 'list' } }, access.map(row))),
+    });
   };
 
   // ------------------------------------------------------------------------------------------ roles in the group
@@ -279,6 +354,7 @@ export async function mount(root, ctx) {
     const g = await groupDialog(group);
     if (!g) return;
     toast.success('Group saved');
+    events.emit('spaces.changed', {});
     await load();
   };
 
@@ -369,6 +445,7 @@ export async function mount(root, ctx) {
     try {
       await api.del(path);
       toast.success(`Group “${group.name}” deleted`);
+      events.emit('spaces.changed', {});
       clearRoleCache();
       navigate('/admin/groups');
     } catch (err) {

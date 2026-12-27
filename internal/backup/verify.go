@@ -28,13 +28,17 @@ type verifyParams struct {
 
 // VerifyResult is the result of a backup.verify job.
 type VerifyResult struct {
-	BackupID      string   `json:"backup_id"`
-	OK            bool     `json:"ok"`
-	Deep          bool     `json:"deep"`
-	Members       int      `json:"members"`
-	Blobs         int64    `json:"blobs"`
-	BlobsVerified int64    `json:"blobs_verified"`
-	BlobsFailed   int64    `json:"blobs_failed"`
+	BackupID      string `json:"backup_id"`
+	OK            bool   `json:"ok"`
+	Deep          bool   `json:"deep"`
+	Members       int    `json:"members"`
+	Blobs         int64  `json:"blobs"`
+	BlobsVerified int64  `json:"blobs_verified"`
+	BlobsFailed   int64  `json:"blobs_failed"`
+	// BlobsLocked counts the files that are locked with a password: without it
+	// their content cannot be decrypted, so a deep verification checks only
+	// that they are complete (DESIGN §7.9).
+	BlobsLocked   int64    `json:"blobs_locked,omitempty"`
 	SchemaVersion int      `json:"schema_version"`
 	Notes         []string `json:"notes,omitempty"`
 	Error         string   `json:"error,omitempty"`
@@ -333,6 +337,10 @@ func (d *deepVerifier) member(ctx context.Context, m memberInfo, r io.Reader, re
 		if verr != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if errors.Is(verr, core.ErrNodeLocked) {
+				res.BlobsLocked++
+				return nil
 			}
 			res.BlobsFailed++
 			if len(d.errs) < maxBlobErrors {

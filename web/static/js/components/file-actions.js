@@ -5,7 +5,8 @@
  *   open · preview · download (file, or .zip/.tar via POST /archives) · share · rename (PATCH /nodes/{id}) ·
  *   move / copy (POST /nodes/move|copy; 409 → "keep both / replace / skip") · star (PUT/DELETE /nodes/{id}/star) ·
  *   trash (POST /nodes/trash, with Undo → POST /trash/restore) · restore · purge (POST /trash/purge) · empty trash ·
- *   new folder (POST /nodes/{id}/folders) · details
+ *   new folder (POST /nodes/{id}/folders) · details · password locks (components/lock.js)
+ * Something locked with a password asks for it first; the request then runs again (withUnlock).
  * menuItems(nodes) builds the context menu / action sheet for a selection, filtered by the user's permission.
  * After a change the page's `refresh()` runs and the in-app event "files.changed" is emitted.
  * @module components/file-actions
@@ -21,6 +22,7 @@ export { nameError };
 import { dialog, confirm, prompt } from './dialog.js';
 import { toast } from './toast.js';
 import { pickFolder } from './folder-picker.js';
+import { ensureOpen, lockMenuItems, withUnlock } from './lock.js';
 
 /**
  * @typedef {import('../core/nodes.js').Node} Node
@@ -71,6 +73,10 @@ export function conflictDialog(message, o) {
  * @param {ActionsContext} ctx
  */
 export function fileActions(ctx) {
+  /** A cancelled password prompt is not an error worth a message. @param {unknown} err */
+  const showError = (err) => {
+    if (!(err instanceof ApiError && err.aborted)) toast.error(err);
+  };
   const changed = (/** @type {any} */ detail = {}) => {
     events.emit('files.changed', { folderId: ctx.folder?.()?.id || '', ...detail });
   };
@@ -86,6 +92,7 @@ export function fileActions(ctx) {
 
   /** @param {Node} node */
   const preview = async (node) => {
+    if (!(await ensureOpen(node))) return;
     const m = await import('../preview/viewer.js');
     // Page through the current list — unless the file is not in it (a ?preview=<id> deep link to a file elsewhere),
     // where the viewer shows just that file.
@@ -100,11 +107,13 @@ export function fileActions(ctx) {
 
   /** @param {Node[]} nodes @param {'zip' | 'tar'} [format] */
   const download = async (nodes, format) => {
+    // A single file is fetched by the browser itself, which could only show the refusal: ask before that.
+    if (nodes.length === 1 && !(await ensureOpen(nodes[0]))) return;
     try {
-      await downloadNodes(nodes, format ? { format } : {});
+      await withUnlock(nodes.map((n) => n.id), () => downloadNodes(nodes, format ? { format } : {}));
       if (nodes.length > 1 || isFolder(nodes[0]) || format) toast.info('Preparing your download… it starts in a moment.', { timeout: 3500 });
     } catch (err) {
-      toast.error(err);
+      showError(err);
     }
   };
 
@@ -138,14 +147,14 @@ export function fileActions(ctx) {
       });
       if (!name || name === node.name) return;
       try {
-        const updated = await api.patch(`/nodes/${encodeURIComponent(node.id)}`, { name });
+        const updated = await withUnlock([node.id], () => api.patch(`/nodes/${encodeURIComponent(node.id)}`, { name }));
         toast.success(`Renamed to “${updated?.name || name}”`);
         ctx.onUpdated?.({ ...node, ...(updated || { name }) });
         changed();
         refresh();
         return;
       } catch (err) {
-        toast.error(err);
+        showError(err);
         if (!(err instanceof ApiError) || (err.status !== 409 && err.status !== 422)) return;
         value = name; // let the user fix it
       }
@@ -164,7 +173,9 @@ export function fileActions(ctx) {
     let conflict = kind === 'move' ? 'fail' : 'rename';
     for (;;) {
       try {
-        await api.post(`/nodes/${kind}`, { ids: nodes.map((n) => n.id), dest: dest.id, conflict });
+        const ids = nodes.map((n) => n.id);
+        const policy = conflict;
+        await withUnlock([...ids, dest.id], () => api.post(`/nodes/${kind}`, { ids, dest: dest.id, conflict: policy }));
         const what = nodes.length === 1 ? `“${nodes[0].name}”` : plural(nodes.length, 'item');
         toast.success(`${kind === 'move' ? 'Moved' : 'Copied'} ${what} to “${dest.name}”`, {
           action: { label: 'Open folder', onClick: () => navigate(`/files/${encodeURIComponent(dest.id)}`) },
@@ -185,7 +196,7 @@ export function fileActions(ctx) {
           conflict = choice;
           continue;
         }
-        toast.error(err);
+        showError(err);
         return false;
       }
     }
@@ -238,7 +249,7 @@ export function fileActions(ctx) {
     }
     const ids = editable.map((n) => n.id);
     try {
-      await api.post('/nodes/trash', { ids });
+      await withUnlock(ids, () => api.post('/nodes/trash', { ids }));
       ctx.onRemoved?.(ids);
       changed();
       refresh();
@@ -263,7 +274,7 @@ export function fileActions(ctx) {
       });
       return true;
     } catch (err) {
-      toast.error(err);
+      showError(err);
       return false;
     }
   };
@@ -271,7 +282,8 @@ export function fileActions(ctx) {
   /** @param {Node[]} nodes */
   const restore = async (nodes) => {
     try {
-      const restored = await api.post('/trash/restore', { ids: nodes.map((n) => n.id) });
+      const ids = nodes.map((n) => n.id);
+      const restored = await withUnlock(ids, () => api.post('/trash/restore', { ids }));
       ctx.onRemoved?.(nodes.map((n) => n.id));
       const first = Array.isArray(restored) ? restored[0] : restored?.items?.[0];
       toast.success(nodes.length === 1 ? `Restored “${nodes[0].name}”` : `Restored ${plural(nodes.length, 'item')}`, {
@@ -280,7 +292,7 @@ export function fileActions(ctx) {
       changed();
       refresh();
     } catch (err) {
-      toast.error(err);
+      showError(err);
     }
   };
 
@@ -406,6 +418,8 @@ export function fileActions(ctx) {
     items.push({ label: 'Copy to…', icon: 'copy', onClick: () => copy(nodes) });
     const allStarred = nodes.every((n) => n.starred);
     items.push({ label: allStarred ? 'Remove from starred' : 'Add to starred', icon: 'star', onClick: () => star(nodes, !allStarred) });
+    const locks = one ? lockMenuItems(one) : [];
+    if (locks.length) items.push({ divider: true }, ...locks);
     items.push({ divider: true });
     if (one && one.kind === 'file') items.push({ label: 'Versions', icon: 'history', onClick: () => details(one, 'versions') });
     if (one) items.push({ label: 'Details', icon: 'info', onClick: () => details(one, 'info') });

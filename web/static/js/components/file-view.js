@@ -23,7 +23,7 @@
  */
 import { h, icon, uniqueId } from '../core/dom.js';
 import { bytes, relTime, dateTime, fileIcon, number } from '../core/format.js';
-import { thumbURL, locationLabel, typeLabel, zipProtectionLabel } from '../core/nodes.js';
+import { thumbURL, locationLabel, typeLabel, zipProtectionLabel, lockLabel } from '../core/nodes.js';
 import { virtualList } from './virtual-list.js';
 import { contextMenu, menu } from './menu.js';
 
@@ -251,10 +251,10 @@ export function fileView(opts) {
     const isSel = selected.has(n.id);
     /** @type {HTMLElement} */
     let row;
-    const lock = zipProtectionLabel(n);
+    const lock = lockLabel(n) || zipProtectionLabel(n);
     const badges = [
       n.starred ? h('span', { class: 'fv-badge fv-badge--star', attrs: { title: 'Starred' } }, icon('star', { size: 14, label: 'Starred' })) : null,
-      lock ? h('span', { class: 'fv-badge fv-badge--lock', attrs: { title: lock } }, icon('lock', { size: 14, label: lock })) : null,
+      lock ? h('span', { class: 'fv-badge fv-badge--lock', attrs: { title: lock } }, icon(n.locked && n.lock_open ? 'unlock' : 'lock', { size: 14, label: lock })) : null,
     ];
     if (mode === 'grid') {
       row = h('div', { class: 'fv-cell' },

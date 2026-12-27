@@ -106,8 +106,9 @@ type Service struct {
 	log *slog.Logger
 
 	mu      sync.RWMutex
-	notify  core.Notify  // optional (Bind)
-	network core.Network // optional (Bind): absolute URLs for e-mails
+	notify  core.Notify      // optional (Bind)
+	network core.Network     // optional (Bind): absolute URLs for e-mails
+	locks   core.LockSweeper // optional (Bind): see sweepLocks
 }
 
 var (
@@ -137,6 +138,7 @@ func (s *Service) Bind(reg *core.Services) error {
 	defer s.mu.Unlock()
 	s.notify = reg.Notify
 	s.network = reg.Network
+	s.locks, _ = reg.Files.(core.LockSweeper)
 	return nil
 }
 
@@ -452,19 +454,20 @@ func (s *Service) Count(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// Lookup finds active accounts for share and grant pickers: at least 2
-// characters matched against username and display name (substring,
-// case-insensitive) or an exact e-mail address. At most 20 results, exact and
-// prefix username matches first. It needs users.lookup or users.view (the
+// maxLookup bounds the accounts one Lookup returns.
+const maxLookup = 50
+
+// Lookup finds active accounts for share and grant pickers: q is matched
+// against username and display name (substring, case-insensitive) or an
+// exact e-mail address; an empty q lists the first accounts by name, which is
+// what the pickers show before anything is typed. At most maxLookup results,
+// exact and prefix username matches first. It needs users.lookup or users.view (the
 // built-in Guest role has neither).
 func (s *Service) Lookup(ctx context.Context, p *core.Principal, q string) ([]core.UserRef, error) {
 	if err := requireDirectory(p); err != nil {
 		return nil, err
 	}
 	q = strings.TrimSpace(q)
-	if len([]rune(q)) < 2 {
-		return nil, core.Invalid("q", "enter at least 2 characters")
-	}
 	if len(q) > 100 {
 		return nil, core.Invalid("q", "search text is too long")
 	}
@@ -473,7 +476,7 @@ func (s *Service) Lookup(ctx context.Context, p *core.Principal, q string) ([]co
 	rows, err := s.env.DB.Query(ctx, `SELECT id, username, display_name FROM users
 		WHERE status = 'active' AND (username LIKE ? ESCAPE '\' OR display_name LIKE ? ESCAPE '\' OR email = ?)
 		ORDER BY CASE WHEN username = ? THEN 0 WHEN username LIKE ? ESCAPE '\' THEN 1 ELSE 2 END, username, id
-		LIMIT 20`, sub, sub, q, q, prefix)
+		LIMIT ?`, sub, sub, q, q, prefix, maxLookup)
 	if err != nil {
 		return nil, err
 	}

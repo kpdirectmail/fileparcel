@@ -11,15 +11,22 @@ import (
 	"fileparcel/internal/names"
 )
 
-// openBlob opens the content of a file version, cross-checking its size.
-func (svc *Service) openBlob(ctx context.Context, blobID string, size int64) (core.BlobReader, error) {
+// openBlob opens the content of a file version, cross-checking its size
+// (>= 0). lk is the lock of a locked file with its key (op.lockRefOf).
+func (svc *Service) openBlob(ctx context.Context, blobID string, size int64, lk lockRef) (core.BlobReader, error) {
 	if svc.blobs == nil {
 		return nil, core.Wrap(core.ErrUnavailable, "blob storage unavailable", nil)
 	}
 	if blobID == "" {
 		return nil, core.Wrap(core.ErrCorrupt, "the file has no content", nil)
 	}
-	r, err := svc.blobs.Open(ctx, blobID)
+	var r core.BlobReader
+	var err error
+	if lk.id != "" {
+		r, err = svc.openLocked(ctx, blobID, lk)
+	} else {
+		r, err = svc.blobs.Open(ctx, blobID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -40,6 +47,7 @@ func (svc *Service) openBlob(ctx context.Context, blobID string, size int64) (co
 // reader, and audits downloads (never for HEAD).
 func (svc *Service) Open(ctx context.Context, p *core.Principal, id, versionID string) (*core.Node, core.BlobReader, error) {
 	var out *nodeRow
+	var lk lockRef
 	err := svc.read(ctx, p, func(o *op) error {
 		n, err := o.authorize(id, core.PermView, authOpt{allowTrashed: true})
 		if err != nil {
@@ -53,13 +61,13 @@ func (svc *Service) Open(ctx context.Context, p *core.Principal, id, versionID s
 				return err
 			}
 		}
-		out = n
+		out, lk = n, o.lockRefOf(n)
 		return nil
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	r, err := svc.openBlob(ctx, out.BlobID, out.Size)
+	r, err := svc.openBlob(ctx, out.BlobID, out.Size, lk)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -110,19 +118,24 @@ func (svc *Service) Thumbnail(ctx context.Context, p *core.Principal, id string)
 	if thumb == "" {
 		return nil, core.NotFoundf("no thumbnail")
 	}
-	return svc.openBlob(ctx, thumb, -1)
+	return svc.openBlob(ctx, thumb, -1, lockRef{})
 }
 
 // ---------- system-level helpers (shares, uploads, jobs) ----------
 
 // GetSys implements core.Files: the node id without permission checks
-// (trashed nodes included: check TrashedAt). Perm is PermView.
+// (trashed nodes included: check TrashedAt). Perm is PermView. Nodes locked
+// with a password do not exist for the system helpers (404): visitors of
+// public links cannot enter one.
 func (svc *Service) GetSys(ctx context.Context, id string) (*core.Node, error) {
 	var out *nodeRow
 	err := svc.readSys(ctx, func(o *op) error {
 		n, err := o.mustNode(id)
 		if err != nil {
 			return err
+		}
+		if n.LockID != "" {
+			return notFound()
 		}
 		n.Perm = core.PermView
 		out = n
@@ -157,7 +170,7 @@ func (svc *Service) ListSys(ctx context.Context, folderID string, q core.ListQue
 		if err != nil {
 			return err
 		}
-		if f.TrashedAt != nil {
+		if f.TrashedAt != nil || f.LockID != "" {
 			return notFound()
 		}
 		if !f.IsDir() {
@@ -183,7 +196,7 @@ func (svc *Service) OpenSys(ctx context.Context, id string) (*core.Node, core.Bl
 	if n.IsDir() {
 		return nil, nil, core.Invalid("id", "folders have no content")
 	}
-	r, err := svc.openBlob(ctx, n.BlobID, n.Size)
+	r, err := svc.openBlob(ctx, n.BlobID, n.Size, lockRef{})
 	if err != nil {
 		return nil, nil, err
 	}

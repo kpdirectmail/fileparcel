@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -458,6 +460,73 @@ func TestIngressGateInFlightCaps(t *testing.T) {
 		t.Fatalf("waiter: %d", c)
 	}
 	e.clientsIdle(t)
+}
+
+// With every slot taken, a client that uses less of the address displaces a
+// request of the one that uses the most; equals only make room once they had
+// their time.
+func TestIngressSlotsAreShared(t *testing.T) {
+	saved := ingressLimits
+	t.Cleanup(func() { ingressLimits = saved })
+	ingressLimits.kind, ingressLimits.settle = 32, time.Hour
+	var s slots
+	s.init()
+	open := func(client string) (*slot, *bool) {
+		ended := new(bool)
+		return s.acquire(client, httptest.NewRecorder(), func() { *ended = true }), ended
+	}
+	var hog []*slot
+	var ends []*bool
+	for range 32 {
+		sl, end := open("hog")
+		hog, ends = append(hog, sl), append(ends, end)
+	}
+	if sl, _ := open("hog"); sl != nil {
+		t.Fatal("a client displaced its own request")
+	}
+	// Eight others get in; each time the oldest request of the hog goes.
+	for i := range 8 {
+		sl, _ := open(strconv.Itoa(i))
+		if sl == nil {
+			t.Fatalf("client %d was kept out", i)
+		}
+		if !*ends[i] || !hog[i].gone.Load() || *ends[i+1] {
+			t.Fatalf("client %d displaced the wrong request", i)
+		}
+		if _, err := hog[i].Write([]byte("x")); !errors.Is(err, errDisplaced) {
+			t.Fatalf("a displaced request goes on writing: %v", err)
+		}
+	}
+	if _, err := hog[20].Write([]byte("x")); err != nil {
+		t.Fatalf("a running request: %v", err)
+	}
+	// Displaced requests that do not end are not piled up without bound.
+	if sl, _ := open("late"); sl == nil {
+		t.Fatal("ninth client kept out")
+	}
+	if sl, _ := open("later"); sl != nil {
+		t.Fatal("more than a quarter of the slots are unwinding")
+	}
+	for _, sl := range hog {
+		s.release(sl)
+	}
+	if s.leaving != 0 || len(s.open) != 9 || len(s.clients) != 9 {
+		t.Fatalf("after release: %d leaving, %d open, %d clients", s.leaving, len(s.open), len(s.clients))
+	}
+	// Many clients with one request each: nobody is displaced early, the
+	// oldest one after a while.
+	for i := range 23 {
+		if sl, _ := open("one" + strconv.Itoa(i)); sl == nil {
+			t.Fatalf("free slot refused (%d)", i)
+		}
+	}
+	if sl, _ := open("new"); sl != nil {
+		t.Fatal("a young request of an equal client was displaced")
+	}
+	ingressLimits.settle = 0
+	if sl, _ := open("new"); sl == nil {
+		t.Fatal("no old request made room")
+	}
 }
 
 // clientsIdle checks that the per-client slots were all given back.

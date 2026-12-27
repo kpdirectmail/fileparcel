@@ -54,7 +54,8 @@ const StopTimeout = 30 * time.Second
 //	keys.Open → settings.New → audit.New → jobs.New, ratelimit.New →
 //	blobstore.New → users.New, auth.New → files.New → uploads.New →
 //	shares.New → netinfo.New, certs.New, mdns.New, tsingress.New →
-//	backup.New, notify.New → Bind hooks → RegisterJobs hooks.
+//	backup.New, notify.New → Bind hooks → RegisterJobs hooks → the public
+//	workspace (users.EnsureWorkspace).
 //
 // In ModeOffline console logging is limited to warnings (the CLI owns stdout).
 // The returned cleanup func (idempotent; never nil) stops jobs and mDNS,
@@ -76,6 +77,13 @@ func Build(ctx context.Context, h *home.Home, mode app.Mode) (*app.Deps, func(),
 		return nil, func() {}, fmt.Errorf("wire: %s: %w", step, err)
 	}
 
+	// Nothing may create an empty database or key in the place of one that an
+	// interrupted restore has moved away.
+	if backup.InterruptedRestore(h) {
+		if err := backup.UndoInterruptedRestore(h, slog.New(slog.NewTextHandler(os.Stderr, nil))); err != nil {
+			return fail("restore", err)
+		}
+	}
 	cfg, err := config.Load(h)
 	if err != nil {
 		return fail("config", err)
@@ -234,11 +242,12 @@ func Build(ctx context.Context, h *home.Home, mode app.Mode) (*app.Deps, func(),
 	add(notifySvc)
 
 	// Stop long-running services first during cleanup (runs before the
-	// closers registered above because cleanup walks in reverse).
+	// closers registered above because cleanup walks in reverse). Shares
+	// comes along because it hands its last e-mails to notifySvc.
 	closers = append(closers, func() error {
 		sctx, cancel := context.WithTimeout(context.Background(), StopTimeout)
 		defer cancel()
-		return errors.Join(jobsSvc.Stop(sctx), mdnsSvc.Stop())
+		return errors.Join(jobsSvc.Stop(sctx), mdnsSvc.Stop(), sharesSvc.Close())
 	})
 
 	reg := &core.Services{
@@ -262,6 +271,10 @@ func Build(ctx context.Context, h *home.Home, mode app.Mode) (*app.Deps, func(),
 		}
 	}
 
+	if err := usersSvc.EnsureWorkspace(ctx); err != nil {
+		return fail("public workspace", err)
+	}
+
 	d := &app.Deps{
 		Env:     env,
 		Mode:    mode,
@@ -280,7 +293,40 @@ func Build(ctx context.Context, h *home.Home, mode app.Mode) (*app.Deps, func(),
 		Notify:  notifySvc,
 		Limiter: limiter,
 	}
+	if mode == app.ModeNetwork {
+		closers = append(closers, rewriteLater(ctx, database, log))
+	}
 	return d, cleanup, nil
+}
+
+// rewriteDelay is how long the server runs before it rewrites the database
+// after an upgrade that asks for it: an upgrade waits half a minute for the
+// new version to answer and takes it back otherwise, and the rewrite holds up
+// everything that writes.
+var rewriteDelay = time.Minute
+
+// rewriteLater runs db.VacuumIfDue in the background; stop ends it (the next
+// start tries again then).
+func rewriteLater(ctx context.Context, d *db.DB, log *slog.Logger) (stop func() error) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(rewriteDelay):
+		}
+		start := time.Now()
+		switch did, err := d.VacuumIfDue(ctx); {
+		case ctx.Err() != nil:
+		case err != nil:
+			log.Warn("the database could not be rewritten after the upgrade (free disk space?); the next start tries again", "err", err)
+		case did:
+			log.Info("database rewritten after the upgrade", "took", time.Since(start).Round(time.Millisecond))
+		}
+	}()
+	return func() error { cancel(); <-done; return nil }
 }
 
 // Start starts the long-running services in order: network → certs →

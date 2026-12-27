@@ -60,8 +60,15 @@ export const currentFolder = signal(/** @type {{id: string, name?: string, perm?
 /** Optional nav highlight override (e.g. 'team:<spaceId>' while browsing a team folder). */
 export const navOverride = signal('');
 
-/** Team (group) spaces for the sidebar. @type {import('./core/store.js').Signal<{id: string, name: string, href: string}[]>} */
-export const teamFolders = signal(/** @type {{id: string, name: string, href: string}[]} */ ([]));
+/** Group spaces an administrator does not belong to that the sidebar lists; Admin → All files has every one. */
+const MAX_OTHER_TEAMS = 12;
+
+/** @typedef {{id: string, name: string, href: string, icon: string}} TeamFolder */
+/**
+ * The public workspace and the group spaces for the sidebar: the user's own, and for administrators also the others.
+ * @type {import('./core/store.js').Signal<TeamFolder[]>}
+ */
+export const teamFolders = signal(/** @type {TeamFolder[]} */ ([]));
 
 /**
  * Whether this user has anywhere to upload to: a space they may write to, or a folder shared with them with at
@@ -123,6 +130,7 @@ export const NAV = [
       { id: 'admin', label: 'Dashboard', icon: 'dashboard', href: '/admin' },
       { id: 'admin-users', label: 'Users', icon: 'users', href: '/admin/users' },
       { id: 'admin-groups', label: 'Groups', icon: 'user-circle', href: '/admin/groups' },
+      { id: 'admin-files', label: 'All files', icon: 'folder-open', href: '/admin/files', keywords: 'spaces everyone people storage' },
       { id: 'admin-roles', label: 'Roles', icon: 'shield', href: '/admin/roles', keywords: 'classes permissions' },
       { id: 'admin-invites', label: 'Invites', icon: 'mail', href: '/admin/invites' },
       // the page opens the first section this account may change
@@ -348,7 +356,7 @@ export function navCommands() {
   for (const g of navGroups()) {
     for (const it of g.items) cmds.push({ id: it.id, label: it.label, icon: it.icon, hint: g.label || '', keywords: it.keywords, run: () => navigate(it.href) });
   }
-  for (const t of teamFolders.peek()) cmds.push({ id: `team-${t.id}`, label: t.name, icon: 'users', hint: 'Team folder', run: () => navigate(t.href) });
+  for (const t of teamFolders.peek()) cmds.push({ id: `team-${t.id}`, label: t.name, icon: t.icon, hint: 'Team folder', run: () => navigate(t.href) });
   for (const it of SETTINGS_NAV) cmds.push({ id: it.id, label: it.label, icon: it.icon, hint: 'Settings', run: () => navigate(it.href) });
   if (canUpload.peek()) {
     cmds.push(
@@ -651,7 +659,7 @@ export function renderShell(root) {
       const items = g.items.map((it) => h('li', null, navLink(it, () => setDrawer(false))));
       if (g.id === 'workspace' && teams.length) {
         items.splice(1, 0, ...teams.map((t) => h('li', null,
-          navLink({ id: `team:${t.id}`, label: t.name, icon: 'users', href: t.href }, () => setDrawer(false)))));
+          navLink({ id: `team:${t.id}`, label: t.name, icon: t.icon, href: t.href }, () => setDrawer(false)))));
       }
       const labelId = `nav-g-${g.id}`;
       return h('div', { class: 'nav-group', attrs: { role: 'group', 'aria-labelledby': g.label ? labelId : null } },
@@ -683,7 +691,7 @@ export function renderShell(root) {
         if (tabs.some((t) => t.id === it.id)) continue;
         items.push({ label: it.label, icon: it.icon, href: it.href, current: it.id === id });
       }
-      if (g.id === 'workspace') for (const t of teamFolders.peek()) items.push({ label: t.name, icon: 'users', href: t.href });
+      if (g.id === 'workspace') for (const t of teamFolders.peek()) items.push({ label: t.name, icon: t.icon, href: t.href });
     }
     items.push({ section: 'Account' });
     for (const it of SETTINGS_NAV) items.push({ label: it.label, icon: it.icon, href: it.href, current: route.peek().path === it.href });
@@ -884,7 +892,9 @@ export function renderShell(root) {
           h('span', { class: 'tabular', text: quota ? `${bytes(used)} of ${bytes(quota)}` : `${bytes(used)} used` })),
         quota ? h('div', { class: 'progress progress--sm', dataset: { kind: quota && used / quota > 0.9 ? 'danger' : null } }, bar) : null);
       usageEl.hidden = false;
-      usageEl.title = quota ? `${pct(used, quota)} of your quota used` : `${bytes(used)} used`;
+      const shared = Number(u?.shared_bytes) || 0;
+      usageEl.title = [quota ? `${pct(used, quota)} of your quota used` : `${bytes(used)} used`,
+        shared ? `${bytes(shared)} of it in group folders` : ''].filter(Boolean).join(', ');
     } catch {
       usageEl.hidden = true;
     }
@@ -893,12 +903,18 @@ export function renderShell(root) {
   const refreshTeams = async () => {
     try {
       const spaces = itemsOf(await api.get('/spaces', { handle: false }));
-      teamFolders.value = spaces
-        .filter((s) => s.kind === 'group')
-        .map((s) => {
-          const rootId = s.root_id || s.root_node_id || s.root?.id || '';
-          return { id: s.id, name: s.name || 'Team folder', href: rootId ? `/files/${encodeURIComponent(rootId)}` : '/files' };
-        });
+      const groups = spaces.filter((s) => s.kind === 'group')
+        .sort((a, b) => Number(!!b.public) - Number(!!a.public) || String(a.name).localeCompare(String(b.name)));
+      const mine = groups.filter((s) => s.public || s.member !== false);
+      teamFolders.value = [...mine, ...groups.filter((s) => !mine.includes(s)).slice(0, MAX_OTHER_TEAMS)].map((s) => {
+        const rootId = s.root_id || s.root_node_id || s.root?.id || '';
+        return {
+          id: s.id,
+          name: s.name || 'Team folder',
+          href: rootId ? `/files/${encodeURIComponent(rootId)}` : '/files',
+          icon: s.public ? 'globe' : 'users',
+        };
+      });
       canUpload.value = await hasUploadTarget(spaces);
     } catch {
       teamFolders.value = [];

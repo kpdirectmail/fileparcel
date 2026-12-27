@@ -584,10 +584,11 @@ type AccessGroup struct {
 	GroupID    string    `json:"group_id"`
 	Name       string    `json:"name"`
 	SpaceID    string    `json:"space_id,omitempty"`
-	Role       string    `json:"role"` // effective: member | manager
+	Role       string    `json:"role"` // effective: manager | member | viewer (public workspace only)
 	Direct     bool      `json:"direct"`
 	DirectRole string    `json:"direct_role,omitempty"`
 	ViaRoles   []RoleRef `json:"via_roles,omitempty"`
+	Everyone   bool      `json:"everyone,omitempty"` // through the public workspace, which every account is in
 }
 
 // SubjectGrantQuery selects GET /admin/grants.
@@ -616,4 +617,7 @@ type UserAccess struct {
 	HiddenGrants  int           `json:"hidden_grants"`
 	AdminTokens   int           `json:"admin_tokens"` // live admin-scope tokens; 0 unless the caller has users.credentials
 	Manageable    bool          `json:"manageable"`   // CheckManage(caller, user, users.manage) passes
+	// Usage is what the account has stored against its quota: its own files
+	// and what it uploaded to group folders.
+	Usage *Usage `json:"usage,omitempty"`
 }

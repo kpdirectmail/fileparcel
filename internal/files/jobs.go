@@ -103,10 +103,15 @@ func (svc *Service) jobThumbs(ctx context.Context, j core.JobHandle) error {
 		return skip("stale version")
 	case n.ThumbBlobID != "":
 		return skip("exists")
+	case n.LockID != "":
+		return skip("locked with a password")
 	case !thumbs.Supported(n.MIME) || n.BlobID == "":
 		return skip("unsupported type")
 	}
-	r, err := svc.openBlob(ctx, n.BlobID, n.Size)
+	r, err := svc.openBlob(ctx, n.BlobID, n.Size, lockRef{})
+	if errors.Is(err, core.ErrNodeLocked) {
+		return skip("locked with a password")
+	}
 	if err != nil {
 		return err
 	}
@@ -134,7 +139,7 @@ func (svc *Service) jobThumbs(ctx context.Context, j core.JobHandle) error {
 	applied := false
 	err = svc.writeSys(ctx, func(o *op) error {
 		res, err := o.q.ExecContext(o.ctx, `UPDATE nodes SET thumb_blob_id = ? WHERE id = ? AND version_id = ?
-			AND trashed_at IS NULL AND thumb_blob_id IS NULL`, info.ID, n.ID, prm.VersionID)
+			AND trashed_at IS NULL AND thumb_blob_id IS NULL AND lock_id IS NULL`, info.ID, n.ID, prm.VersionID)
 		if err != nil {
 			return err
 		}
@@ -167,14 +172,19 @@ func (svc *Service) jobTrash(ctx context.Context, j core.JobHandle) error {
 }
 
 // jobVersions is maintenance.versions: apply storage.versions_keep to every
-// file and reconcile the storage usage of every space.
+// file, reconcile the storage usage of every space and account, and finish
+// password locks that a cascading delete left half done (SweepLocks).
 func (svc *Service) jobVersions(ctx context.Context, j core.JobHandle) error {
 	pruned, err := svc.pruneAllVersions(ctx)
 	if err != nil {
 		return err
 	}
 	fixed, err := svc.reconcileUsage(ctx)
-	j.SetResult(map[string]any{"versions_deleted": pruned, "usage_corrected": fixed})
+	if err != nil {
+		return err
+	}
+	locks, err := svc.SweepLocks(ctx)
+	j.SetResult(map[string]any{"versions_deleted": pruned, "usage_corrected": fixed, "locks_repaired": locks})
 	return err
 }
 

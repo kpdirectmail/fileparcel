@@ -94,6 +94,7 @@ ADMIN_ROUTES = [
     "/admin/users",
     "/admin/invites",
     "/admin/groups",
+    "/admin/files",
     "/admin/settings/general",
     "/admin/settings/auth",
     "/admin/settings/storage",

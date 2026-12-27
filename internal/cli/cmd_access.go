@@ -811,8 +811,11 @@ func checkAccess(ctx context.Context, c *Client, u *core.User, t *target) (*acce
 					continue
 				}
 				gp := core.PermEdit
-				if g.MyRole == core.GroupRoleManager {
+				switch g.MyRole {
+				case core.GroupRoleManager:
 					gp = core.PermManage
+				case core.GroupRoleViewer:
+					gp = core.PermView
 				}
 				role := g.MyRole
 				if role == "" {
@@ -821,8 +824,11 @@ func checkAccess(ctx context.Context, c *Client, u *core.User, t *target) (*acce
 				// A membership only through the user's custom role says so
 				// ("direct" also when they are a member both ways).
 				through := ""
-				if g.Via == "role" {
+				switch g.Via {
+				case "role":
 					through = " through the role " + cmp.Or(u.RoleName, u.RoleID)
+				case "everyone":
+					through = ", which everyone is in"
 				}
 				res.Reasons = append(res.Reasons, accessReason{Kind: "group",
 					Detail: fmt.Sprintf("%s of group %s%s (team folder: %s)", role, g.Name, through, gp), perm: gp})

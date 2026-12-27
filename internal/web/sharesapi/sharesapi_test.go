@@ -338,8 +338,14 @@ func TestOwnerAPI(t *testing.T) {
 	f.do(req{method: "GET", path: "/api/v1/admin/shares", auth: f.alice}).wantErr(t, 403, "forbidden")
 	var all core.Page[core.Share]
 	f.do(req{method: "GET", path: "/api/v1/admin/shares?user_id=" + f.alice, auth: f.admin}).json(t, &all)
-	if len(all.Items) != 1 || all.Items[0].URL != "" {
+	if len(all.Items) != 1 || all.Items[0].URL == "" { // admins can open every file (the default)
 		t.Fatalf("admin list %+v", all)
+	}
+	f.Settings.Put("auth.admin_can_access_files", false)
+	all = core.Page[core.Share]{}
+	f.do(req{method: "GET", path: "/api/v1/admin/shares?user_id=" + f.alice, auth: f.admin}).json(t, &all)
+	if len(all.Items) != 1 || all.Items[0].URL != "" {
+		t.Fatalf("admin list without file access %+v", all)
 	}
 
 	if r := f.do(req{method: "DELETE", path: "/api/v1/shares/" + s.ID, auth: f.alice}); r.StatusCode != 204 {

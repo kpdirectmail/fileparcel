@@ -134,7 +134,8 @@ func TestRolesAPIEndToEnd(t *testing.T) {
 	call("gus", "GET", "/api/v1/roles", nil, nil, http.StatusForbidden)
 	var groups core.Page[core.Group]
 	call("mel", "GET", "/api/v1/groups", nil, &groups, http.StatusOK)
-	if len(groups.Items) != 1 || groups.Items[0].ID != grp.ID || groups.Items[0].Via != "role" {
+	if len(groups.Items) != 2 || groups.Items[0].ID != grp.ID || groups.Items[0].Via != "role" ||
+		!groups.Items[1].Everyone || groups.Items[1].Via != "everyone" || groups.Items[1].MyRole != core.GroupRoleMember {
 		t.Fatalf("/groups %+v", groups)
 	}
 	var shared core.Page[core.Node]
@@ -143,12 +144,19 @@ func TestRolesAPIEndToEnd(t *testing.T) {
 		t.Fatalf("shared with me %+v", shared)
 	}
 
-	// The access preview and the grants: adam may not open olive's folder
-	// (no files override), so the grant is counted, not named; olive, who
+	// The access preview and the grants: without the files override adam may
+	// not open olive's folder, so the grant is counted, not named; olive, who
 	// holds users.view as an owner, sees it.
 	var acc core.UserAccess
+	setAdminFiles := func(v string) {
+		if _, err := g.d.Settings.Set(ctx, core.SystemPrincipal(core.ViaOffline),
+			map[string]json.RawMessage{"auth.admin_can_access_files": json.RawMessage(v)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setAdminFiles("false")
 	call("adam", "GET", "/api/v1/admin/users/"+mel.ID+"/access", nil, &acc, http.StatusOK)
-	if acc.Role.ID != fin.ID || len(acc.Groups) != 1 || acc.Groups[0].GroupID != grp.ID || acc.Groups[0].Direct ||
+	if acc.Role.ID != fin.ID || len(acc.Groups) != 2 || acc.Groups[0].GroupID != grp.ID || acc.Groups[0].Direct || !acc.Groups[1].Everyone ||
 		len(acc.Grants) != 0 || acc.HiddenGrants != 1 || !acc.Manageable || acc.Staff || !acc.PersonalSpace {
 		t.Fatalf("access %+v", acc)
 	}
@@ -160,6 +168,12 @@ func TestRolesAPIEndToEnd(t *testing.T) {
 	call("olive", "GET", "/api/v1/admin/users/"+mel.ID+"/access", nil, &acc, http.StatusOK)
 	if len(acc.Grants) != 1 || acc.Grants[0].SubjectID != fin.ID || acc.HiddenGrants != 0 {
 		t.Fatalf("access for olive %+v", acc)
+	}
+
+	setAdminFiles("true") // the default: adam sees it too
+	call("adam", "GET", "/api/v1/admin/users/"+mel.ID+"/access", nil, &acc, http.StatusOK)
+	if len(acc.Grants) != 1 || acc.HiddenGrants != 0 {
+		t.Fatalf("access for adam with the files override %+v", acc)
 	}
 
 	// Deleting the role: holders need a new role.

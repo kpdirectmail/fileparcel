@@ -30,25 +30,28 @@ type reader struct {
 
 var _ core.BlobReader = (*reader)(nil)
 
+// checkFile checks what needs no key: the size of the file and its header.
+func checkFile(f *os.File, idRaw []byte, c core.CipherID, size int64) (h header, err error) {
+	st, err := f.Stat()
+	if err != nil {
+		return h, err
+	}
+	if st.Size() != StoredSize(size) {
+		return h, corrupt("file size does not match its recorded size (truncated or extended)")
+	}
+	if _, err := f.ReadAt(h[:], 0); err != nil {
+		return h, corrupt("header unreadable")
+	}
+	return h, checkHeader(h[:], idRaw, c)
+}
+
 // newReader checks the file size (stored size of P) and the header, then
 // returns a reader. f is owned by the reader on success.
 func newReader(f *os.File, id string, idRaw []byte, c core.CipherID, a cipher.AEAD, size int64) (*reader, error) {
-	st, err := f.Stat()
+	h, err := checkFile(f, idRaw, c, size)
 	if err != nil {
 		return nil, err
 	}
-	if st.Size() != StoredSize(size) {
-		return nil, corrupt("file size does not match its recorded size (truncated or extended)")
-	}
-	hb := make([]byte, headerSize)
-	if _, err := f.ReadAt(hb, 0); err != nil {
-		return nil, corrupt("header unreadable")
-	}
-	if err := checkHeader(hb, idRaw, c); err != nil {
-		return nil, err
-	}
-	var h header
-	copy(h[:], hb)
 	r := &reader{f: f, id: id, sc: newSegCipher(a, &h), size: size, nseg: numSegments(size), cached: -1,
 		cache: make([]byte, 0, segSize), raw: make([]byte, storedSegSize)}
 	if size == 0 { // authenticate the single empty segment right away

@@ -9,7 +9,9 @@
 //   - the space permission: the owner of a personal space → PermOwner; group
 //     manager → PermManage, group member → PermEdit on the group space, the
 //     membership being direct or given by the account's custom role
-//     (effective_group_members; manager wins);
+//     (effective_group_members; manager wins). Every account is in the
+//     public workspace, as manager, member or viewer (PermView) depending on
+//     its role (DESIGN §6c);
 //   - grants (node_grants) on the node or any ancestor to the user, one of
 //     their groups or their custom role (viewer → PermView, editor →
 //     PermEdit, manager → PermManage; expired grants are ignored), resolved
@@ -18,6 +20,10 @@
 //   - for the built-in owner/admin roles, PermManage everywhere — but only
 //     when auth.admin_can_access_files is on (custom roles never); every
 //     access that needs this override is audited as admin.file_access.
+//
+// A password lock (locks.go) comes on top of all of that, for everyone: what
+// is inside a locked item opens only for sessions that entered its password,
+// whatever permission they hold (423 otherwise).
 //
 // The system principal without a user (admin socket, offline CLI) has
 // PermOwner everywhere. API tokens additionally need the files:read scope
@@ -48,7 +54,10 @@
 // the space, live and trashed. Copies share blobs (no bytes are copied) but
 // are charged to the destination space. A personal space is limited by the
 // owner's quota (users.quota_bytes; NULL = storage.default_quota_gb) and
-// spaces.quota_bytes, whichever is smaller; 0 means unlimited.
+// spaces.quota_bytes; 0 means unlimited. In a group space the versions a
+// person adds count toward that person's own quota as well
+// (file_versions.charged_to, users.shared_used_bytes): the quota covers the
+// personal space and everything uploaded to group folders together.
 //
 // Blobs are reference counted through file_versions (thumbnails through
 // nodes.thumb_blob_id, staged uploads through upload_files of open batches):
@@ -62,6 +71,7 @@ package files
 
 import (
 	"context"
+	"crypto/hpke"
 	"database/sql"
 	"errors"
 	"log/slog"
@@ -73,10 +83,12 @@ import (
 
 // Service implements core.Files.
 type Service struct {
-	env   *core.Env
-	blobs core.BlobStore
-	jobs  core.Jobs
-	log   *slog.Logger
+	env      *core.Env
+	blobs    core.BlobStore
+	jobs     core.Jobs
+	log      *slog.Logger
+	locks    *lockRing // password locks opened by each session (memory only)
+	scrubber scrubber
 }
 
 var _ core.Files = (*Service)(nil)
@@ -120,7 +132,7 @@ func New(env *core.Env, blobs core.BlobStore, jobs core.Jobs) (*Service, error) 
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	svc := &Service{env: env, blobs: blobs, jobs: jobs, log: log.With("svc", "files")}
+	svc := &Service{env: env, blobs: blobs, jobs: jobs, log: log.With("svc", "files"), locks: newLockRing()}
 	if jobs != nil {
 		svc.registerJobs(jobs)
 	}
@@ -191,10 +203,13 @@ type op struct {
 	now time.Time
 	ms  int64
 
-	audits     []core.AuditEntry // recorded after a successful commit
-	always     []core.AuditEntry // recorded whatever the outcome (admin.file_access)
-	blobCheck  []string          // blobs to delete after commit when unreferenced
-	thumbQueue []thumbParams     // thumbnail jobs to enqueue after commit
+	audits     []core.AuditEntry          // recorded after a successful commit
+	always     []core.AuditEntry          // recorded whatever the outcome (admin.file_access)
+	blobCheck  []string                   // blobs to delete after commit when unreferenced
+	scrub      bool                       // a key was taken out of the database: empty the log after the commit
+	lockSync   []string                   // blobs whose keys must follow their password locks (syncLocks)
+	lockKeys   map[string]hpke.PrivateKey // locks opened for this operation only (removing one)
+	thumbQueue []thumbParams              // thumbnail jobs to enqueue after commit
 }
 
 func (svc *Service) newOp(ctx context.Context, q querier, a *actor) *op {
@@ -211,7 +226,10 @@ func (svc *Service) write(ctx context.Context, p *core.Principal, fn func(o *op)
 			return err
 		}
 		last = svc.newOp(ctx, tx, a)
-		return fn(last)
+		if err := fn(last); err != nil {
+			return err
+		}
+		return last.syncLocks()
 	})
 	if last != nil {
 		last.finish(err == nil)
@@ -224,7 +242,10 @@ func (svc *Service) writeSys(ctx context.Context, fn func(o *op) error) error {
 	var last *op
 	err := svc.env.DB.Tx(ctx, func(tx *sql.Tx) error {
 		last = svc.newOp(ctx, tx, systemActor())
-		return fn(last)
+		if err := fn(last); err != nil {
+			return err
+		}
+		return last.syncLocks()
 	})
 	if last != nil {
 		last.finish(err == nil)
@@ -270,6 +291,9 @@ func (o *op) finish(ok bool) {
 	}
 	if len(o.blobCheck) > 0 {
 		o.svc.deleteUnreferenced(ctx, o.blobCheck)
+	}
+	if o.scrub {
+		o.svc.scrubSoon()
 	}
 	for _, t := range o.thumbQueue {
 		o.svc.enqueueThumb(ctx, t)

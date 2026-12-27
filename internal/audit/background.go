@@ -47,6 +47,7 @@ func (s *Service) loop() {
 	go func() { <-s.stop; cancel() }()
 
 	s.tryReseal(ctx) // keys may already be unlocked (plain mode)
+	close(s.ready)
 	t := time.NewTicker(loopInterval)
 	defer t.Stop()
 	for {

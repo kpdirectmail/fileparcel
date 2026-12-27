@@ -98,6 +98,7 @@ var subGroups = map[string][]helpSection{
 		{"browse", "Browse:", []string{"ls", "tree", "info", "search", "versions"}},
 		{"transfer", "Upload and download:", []string{"put", "get"}},
 		{"organize", "Organize:", []string{"mkdir", "mv", "cp", "rm", "trash", "restore"}},
+		{"protect", "Protect:", []string{"lock"}},
 	},
 	"user": {
 		{"accounts", "Accounts:", []string{"create", "list", "show", "edit", "disable", "enable", "delete"}},

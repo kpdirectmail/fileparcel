@@ -197,7 +197,7 @@ export async function mount(root, ctx) {
       onInput: () => syncRules(),
     });
     // Initial memberships need "Manage groups" (the server refuses group_ids without it).
-    const groupBoxes = can('groups.manage') ? groups.map((g) => ({ g, c: checkbox({ label: g.name }) })) : [];
+    const groupBoxes = can('groups.manage') ? groups.filter((g) => !g.everyone).map((g) => ({ g, c: checkbox({ label: g.name }) })) : [];
     const groupsEl = groupBoxes.length
       ? h('fieldset', { class: 'fieldset' }, h('legend', { class: 'fieldset-legend', text: 'Add to groups' }), h('div', { class: 'check-grid' }, groupBoxes.map((x) => x.c.el)))
       : null;

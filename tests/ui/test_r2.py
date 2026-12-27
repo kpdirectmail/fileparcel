@@ -132,7 +132,7 @@ def test_admin_group_rows_are_touch_sized(new_page, server, admin_state, request
     page, watch = new_page(profile="Pixel 7", storage_state=admin_state)
     page.goto("/admin/groups")
     page.wait_for_load_state("networkidle")
-    expect(page.get_by_text("Design team", exact=True).first).to_be_visible()
+    expect(page.locator("#main").get_by_text("Design team", exact=True).first).to_be_visible()  # the sidebar has it too
     shot(page, request, "admin-groups")
     assert_tap_targets(page, 44, ignore=())
     watch.assert_clean()

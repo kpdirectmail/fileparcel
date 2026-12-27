@@ -163,6 +163,7 @@ func TestSearchAdminOverride(t *testing.T) {
 	q := core.SearchQuery{Q: "invoice", SpaceID: alice.spaceID}
 
 	// Without the setting: nothing, and nothing audited.
+	e.settings.set(settingAdminAccess, false)
 	if got := e.search(admin, q); len(got) != 0 {
 		t.Fatalf("without the override: %v", got)
 	}

@@ -364,6 +364,8 @@ func argSource(c *cobra.Command, ph, word string) (src source, localFiles bool) 
 		return completeVPNs, false
 	case "<interface>":
 		return completeInterfaces, false
+	case "<none|view|edit|manage|default>":
+		return words(workspaceWords...), false
 	case "<size|unlimited|default>":
 		return words("unlimited", "default"), false
 	case "<mesh|unknown|access|egress|overlay|local|none|auto>":

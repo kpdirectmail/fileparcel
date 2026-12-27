@@ -959,58 +959,83 @@ func orphanBackups(ctx context.Context, sdb *db.DB, dir string, files map[string
 // restoredItems are the home entries a restore replaces.
 var restoredItems = []string{"data", "keys", "certs", home.ConfigName}
 
+// swapJournalName (in run/) describes a swap in progress, so that one cut
+// short by a crash or a power failure is undone at the next start.
+const swapJournalName = "restore-swap.json"
+
+type swapJournal struct {
+	Pre       string   `json:"pre"`        // name of the pre-restore directory
+	Items     []string `json:"items"`      // the restoredItems that were there before
+	KeepBlobs bool     `json:"keep_blobs"` // data/blobs goes back from Pre into the restored data/
+}
+
+func exists(p string) bool { _, err := os.Lstat(p); return err == nil }
+
 // swapIn moves the current items of the home to <home>/pre-restore-<ts>/
-// and the staged ones in. Every rename is undone when a later one fails.
+// and the staged ones in. When a rename fails everything is put back, and so
+// it is at the next start when this does not return (UndoInterruptedRestore).
 func swapIn(h *home.Home, staging string, keepBlobs bool, now time.Time) (string, error) {
 	pre := h.Path("pre-restore-" + now.UTC().Format("20060102-150405"))
-	for i := 2; ; i++ {
-		if _, err := os.Lstat(pre); errors.Is(err, fs.ErrNotExist) {
-			break
-		}
+	for i := 2; exists(pre); i++ {
 		pre = h.Path(fmt.Sprintf("pre-restore-%s-%d", now.UTC().Format("20060102-150405"), i))
 	}
 	if err := os.Mkdir(pre, 0o700); err != nil {
 		return "", err
 	}
-	type move struct{ from, to string }
-	var done []move
-	mv := func(from, to string) error {
-		if err := os.Rename(from, to); err != nil {
-			return err
-		}
-		done = append(done, move{from, to})
-		return nil
-	}
-	rollback := func(cause error) (string, error) {
-		for i := len(done) - 1; i >= 0; i-- {
-			_ = os.Rename(done[i].to, done[i].from)
-		}
-		_ = os.Remove(pre)
-		return "", fmt.Errorf("backup: restore swap failed (nothing was changed): %w", cause)
-	}
-	exists := func(p string) bool { _, err := os.Lstat(p); return err == nil }
+	blobs := filepath.Join(h.DataDir(), "blobs")
+	j := swapJournal{Pre: filepath.Base(pre), KeepBlobs: keepBlobs && exists(blobs)}
 	for _, it := range restoredItems {
-		if cur := h.Path(it); exists(cur) {
-			if err := mv(cur, filepath.Join(pre, it)); err != nil {
-				return rollback(err)
-			}
+		if exists(h.Path(it)) {
+			j.Items = append(j.Items, it)
+		}
+	}
+	journal := filepath.Join(h.RunDir(), swapJournalName)
+	data, err := json.MarshalIndent(j, "", "  ")
+	if err == nil {
+		// Readable for the home's account when root restores (the home is 0700).
+		err = writeFileAtomic(journal, data, 0o644)
+	}
+	if err != nil {
+		_ = os.Remove(pre)
+		return "", fmt.Errorf("backup: restore swap failed (nothing was changed): %w", err)
+	}
+	err = swapMoves(h, j, staging)
+	if err == nil {
+		syncDir(h.DataDir())
+		syncDir(pre)
+		syncDir(h.Dir())
+		// Left behind, the journal would undo this restore at the next start.
+		if err = os.Remove(journal); err == nil {
+			syncDir(h.RunDir())
+			return pre, nil
+		}
+	}
+	if uerr := undoSwap(h, j); uerr != nil {
+		return "", fmt.Errorf("backup: restore swap failed: %w; putting the previous data back failed too, the next start tries again: %w", err, uerr)
+	}
+	_ = os.Remove(journal)
+	return "", fmt.Errorf("backup: restore swap failed (nothing was changed): %w", err)
+}
+
+func swapMoves(h *home.Home, j swapJournal, staging string) error {
+	pre := h.Path(j.Pre)
+	for _, it := range j.Items {
+		if err := os.Rename(h.Path(it), filepath.Join(pre, it)); err != nil {
+			return err
 		}
 	}
 	for _, it := range restoredItems {
 		if st := filepath.Join(staging, it); exists(st) {
-			if err := mv(st, h.Path(it)); err != nil {
-				return rollback(err)
+			if err := os.Rename(st, h.Path(it)); err != nil {
+				return err
 			}
 		}
 	}
-	if keepBlobs {
-		oldBlobs := filepath.Join(pre, "data", "blobs")
-		newBlobs := filepath.Join(h.DataDir(), "blobs")
-		if exists(oldBlobs) {
-			_ = os.Remove(newBlobs) // only succeeds when empty
-			if err := mv(oldBlobs, newBlobs); err != nil {
-				return rollback(err)
-			}
+	if j.KeepBlobs {
+		blobs := filepath.Join(h.DataDir(), "blobs")
+		_ = os.Remove(blobs) // only succeeds when empty
+		if err := os.Rename(filepath.Join(pre, "data", "blobs"), blobs); err != nil {
+			return err
 		}
 	}
 	// Directories the archive did not contain (e.g. no certs yet) are
@@ -1018,6 +1043,89 @@ func swapIn(h *home.Home, staging string, keepBlobs bool, now time.Time) (string
 	for _, d := range []string{"data", "data/blobs", "keys", "certs"} {
 		_ = os.MkdirAll(h.Path(filepath.FromSlash(d)), 0o700)
 	}
+	return nil
+}
+
+// undoSwap puts everything back that a swap has moved so far, whatever that
+// is: an item that is in the pre-restore directory belongs into the home, and
+// what is in the home in its place came from the archive. It can itself be
+// interrupted and run again.
+func undoSwap(h *home.Home, j swapJournal) error {
+	pre := h.Path(j.Pre)
+	if j.KeepBlobs && exists(filepath.Join(pre, "data")) && !exists(filepath.Join(pre, "data", "blobs")) {
+		if err := os.Rename(filepath.Join(h.DataDir(), "blobs"), filepath.Join(pre, "data", "blobs")); err != nil {
+			return err
+		}
+	}
+	base := h.TmpDir(home.TmpRestore)
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return err
+	}
+	aside, err := os.MkdirTemp(base, "restore-undone-*") // sweepScratch removes it
+	if err != nil {
+		return err
+	}
+	for _, it := range restoredItems {
+		cur, old := h.Path(it), filepath.Join(pre, it)
+		was := slices.Contains(j.Items, it)
+		if was && !exists(old) {
+			continue // not moved yet, or back already
+		}
+		if exists(cur) {
+			if err := os.Rename(cur, filepath.Join(aside, it)); err != nil {
+				return err
+			}
+		}
+		if was {
+			if err := os.Rename(old, cur); err != nil {
+				return err
+			}
+		}
+	}
 	syncDir(h.Dir())
-	return pre, nil
+	_ = os.Remove(pre) // empty now
+	return nil
+}
+
+// InterruptedRestore reports whether a restore was cut short while it was
+// exchanging the directories of the home. Nothing may open the home before
+// UndoInterruptedRestore: its data and even its configuration may be away.
+func InterruptedRestore(h *home.Home) bool {
+	_, err := os.Lstat(filepath.Join(h.RunDir(), swapJournalName))
+	return err == nil
+}
+
+// UndoInterruptedRestore puts the home back to what it was before such a
+// restore. The caller holds the home lock.
+func UndoInterruptedRestore(h *home.Home, log *slog.Logger) error {
+	journal := filepath.Join(h.RunDir(), swapJournalName)
+	raw, err := readSmall(journal, 1<<20)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	var j swapJournal
+	if err == nil {
+		err = json.Unmarshal(raw, &j)
+	}
+	if err == nil && (j.Pre != filepath.Base(j.Pre) || !strings.HasPrefix(j.Pre, "pre-restore-")) {
+		err = fmt.Errorf("%s is unreadable", journal)
+	}
+	if err == nil {
+		err = undoSwap(h, j)
+	}
+	if err != nil {
+		return fmt.Errorf("a restore was interrupted, and the previous data could not be put back: %w; move data, keys, certs and %s "+
+			"from the newest pre-restore directory in %s back by hand, then delete %s", err, home.ConfigName, h.Dir(), journal)
+	}
+	if err := os.Remove(journal); err != nil {
+		return err
+	}
+	syncDir(h.RunDir())
+	f := restoreFailure{Error: "the restore was interrupted before it was complete; the previous data is in place", FailedAt: time.Now().UTC()}
+	data, _ := json.MarshalIndent(f, "", "  ")
+	_ = writeFileAtomic(filepath.Join(h.RunDir(), restoreFailedName), data, 0o600)
+	if log != nil {
+		log.Warn("backup: a restore was interrupted; the previous data was put back. Schedule the restore again if it is still wanted")
+	}
+	return nil
 }

@@ -36,6 +36,10 @@ var connPragmas = []string{
 	"cache_size(-65536)",
 	"mmap_size(268435456)",
 	"wal_autocheckpoint(1000)",
+	// Overwrite what is deleted or replaced. A password lock takes a file's
+	// key out of the database (DESIGN §7.9); without this its old value stays
+	// readable in the free space of the page it was on.
+	"secure_delete(ON)",
 }
 
 // DB is the database handle: a single-connection writer pool and a
@@ -224,6 +228,60 @@ func (d *DB) txOnce(ctx context.Context, fn func(*sql.Tx) error) (err error) {
 		return ferr
 	}
 	return tx.Commit()
+}
+
+// TruncateWAL copies the write-ahead log into the database file and empties
+// it, so that earlier versions of changed pages do not stay in it. It holds
+// the writer connection for up to wait while readers are in the middle of a
+// query; done is false when they still were.
+func (d *DB) TruncateWAL(ctx context.Context, wait time.Duration) (done bool, err error) {
+	if d.closed.Load() {
+		return false, ErrClosed
+	}
+	conn, err := d.w.Conn(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, busyPragma(wait)); err != nil {
+		return false, err
+	}
+	defer func() { _, _ = conn.ExecContext(context.WithoutCancel(ctx), busyPragma(connBusyTimeout)) }()
+	var busy, pages, copied int64 // a blocked checkpoint is not an error, it says so in its row
+	if err := conn.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &pages, &copied); err != nil {
+		return false, err
+	}
+	return busy == 0, nil
+}
+
+// metaVacuumDue is set by migration 0005 in databases that held files before
+// secure_delete was on: their free space may hold old keys of those files.
+const metaVacuumDue = "db.vacuum_due"
+
+// VacuumIfDue rewrites the database file once after an upgrade that asks for
+// it (metaVacuumDue) and reports whether it did. Until it succeeds every
+// start tries again.
+func (d *DB) VacuumIfDue(ctx context.Context) (bool, error) {
+	var due bool
+	if err := d.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM meta WHERE key = ?)`, metaVacuumDue).Scan(&due); err != nil || !due {
+		return false, err
+	}
+	conn, err := d.w.Conn(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
+	// The copy VACUUM makes must not have to fit into memory.
+	if _, err := conn.ExecContext(ctx, `PRAGMA temp_store = FILE`); err != nil {
+		return false, err
+	}
+	defer func() { _, _ = conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA temp_store = MEMORY`) }()
+	for _, q := range []string{`VACUUM`, `DELETE FROM meta WHERE key = '` + metaVacuumDue + `'`, `PRAGMA wal_checkpoint(TRUNCATE)`} {
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return false, fmt.Errorf("db: %s: %w", q, err)
+		}
+	}
+	return true, nil
 }
 
 // Read runs fn inside a read-only transaction on the reader pool, giving it a

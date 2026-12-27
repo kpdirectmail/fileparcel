@@ -28,6 +28,7 @@ const nodeCols = `n.rid, n.id, n.space_id, COALESCE(n.parent_id, ''), n.kind, n.
 	COALESCE(n.trashed_by, ''), n.trash_root, COALESCE(n.thumb_blob_id, ''),
 	COALESCE((SELECT v.blob_id FROM file_versions v WHERE v.id = n.version_id), ''),
 	COALESCE((SELECT v.zip_encryption FROM file_versions v WHERE v.id = n.version_id), ''),
+	COALESCE(n.lock_id, ''), n.lock_id IS NOT NULL AND EXISTS(SELECT 1 FROM node_locks nl WHERE nl.node_id = n.id),
 	s.kind, COALESCE(s.owner_user_id, ''), COALESCE(s.group_id, '')`
 
 // nodeFrom is the FROM clause matching nodeCols.
@@ -46,7 +47,7 @@ func scanNode(sc scanner) (*nodeRow, error) {
 	err := sc.Scan(&r.RID, &r.ID, &r.SpaceID, &r.ParentID, &r.Kind, &r.Name, &r.NameKey, &r.Size,
 		&r.MIME, &r.VersionID, &r.ContentHash, &mtime, &created, &updated, &r.CreatedBy, &r.UpdatedBy,
 		&trashed, &r.TrashedBy, &trashRoot, &r.ThumbBlobID, &r.BlobID, &r.ZipEncryption,
-		&r.spaceKind, &r.spaceOwner, &r.spaceGroup)
+		&r.LockID, &r.Locked, &r.spaceKind, &r.spaceOwner, &r.spaceGroup)
 	if err != nil {
 		return nil, err
 	}
@@ -113,13 +114,14 @@ func (o *op) rootOf(spaceID string) (string, error) {
 // childRef is a live child found by name.
 type childRef struct {
 	id, kind, name string
+	locked         bool // covered by a password lock
 }
 
 // child returns the live child of parentID with name key key (nil if none).
 func (o *op) child(parentID, key string) (*childRef, error) {
 	var c childRef
-	err := o.q.QueryRowContext(o.ctx, `SELECT id, kind, name FROM nodes
-		WHERE parent_id = ? AND name_key = ? AND trashed_at IS NULL`, parentID, key).Scan(&c.id, &c.kind, &c.name)
+	err := o.q.QueryRowContext(o.ctx, `SELECT id, kind, name, lock_id IS NOT NULL FROM nodes
+		WHERE parent_id = ? AND name_key = ? AND trashed_at IS NULL`, parentID, key).Scan(&c.id, &c.kind, &c.name, &c.locked)
 	if db.IsNoRows(err) {
 		return nil, nil
 	}
@@ -442,8 +444,8 @@ func kindFilter(kind string) (string, []any, error) {
 
 // ---------- decoration ----------
 
-// decorate fills Starred (for the actor's user), ChildCount (folders) and
-// HasThumb.
+// decorate fills Starred (for the actor's user), ChildCount (folders, except
+// those whose password lock is not open), LockOpen, CanLock and HasThumb.
 func (o *op) decorate(rows []*nodeRow) error {
 	if len(rows) == 0 {
 		return nil
@@ -453,8 +455,12 @@ func (o *op) decorate(rows []*nodeRow) error {
 	for _, r := range rows {
 		idx[r.ID] = r
 		r.HasThumb = r.ThumbBlobID != ""
+		r.CanLock = r.ParentID != "" && mayLock(r) == nil
 		all = append(all, r.ID)
-		if r.Kind == core.KindFolder {
+		if r.LockID != "" {
+			r.LockOpen = o.lockIsOpen(r.LockID)
+		}
+		if r.Kind == core.KindFolder && (r.LockID == "" || r.LockOpen) {
 			if r.TrashedAt == nil {
 				liveFolders = append(liveFolders, r.ID)
 			} else {
@@ -509,7 +515,11 @@ func (o *op) decorate(rows []*nodeRow) error {
 		}
 		return rs.Err()
 	}
-	if err := count(liveFolders, "trashed_at IS NULL"); err != nil {
+	live := "trashed_at IS NULL"
+	if o.a.public {
+		live += " AND lock_id IS NULL"
+	}
+	if err := count(liveFolders, live); err != nil {
 		return err
 	}
 	return count(trashFolders, "trash_root = 0")

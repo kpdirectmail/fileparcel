@@ -2,17 +2,20 @@
 /**
  * Admin → Groups (/admin/groups): every group owns a "Team folder"; members can edit it, managers can also share it.
  * Custom roles can be members of groups too (everyone with the role then is); the Roles column counts them.
- * Creating a group needs "Manage groups".
- *   GET  /admin/groups               → Page[Group] {id, name, description, member_count, role_count, created_at}
+ * The public workspace, which everyone is in, comes first. Creating a group needs "Manage groups".
+ *   GET  /admin/groups               → Page[Group] {id, name, description, member_count, role_count, everyone, created_at}
+ *   GET  /spaces                     → the folders the caller can open (administrators: every group's)
  *   POST /admin/groups {name, description} → Group
  * Owned by unit J2.
  * @module pages/admin/groups
  */
-import { h, replace, append } from '../../core/dom.js';
+import { h, icon, replace, append } from '../../core/dom.js';
 import { api, ApiError, itemsOf } from '../../core/api.js';
 import { navigate } from '../../core/router.js';
-import { can } from '../../core/store.js';
+import { can, events } from '../../core/store.js';
 import { plural } from '../../core/format.js';
+import { spaces } from '../../core/nodes.js';
+import { badge } from '../../components/badge.js';
 import { button } from '../../components/button.js';
 import { table } from '../../components/table.js';
 import { field } from '../../components/field.js';
@@ -38,6 +41,8 @@ export async function mount(root, ctx) {
 
   /** @type {any[]} */
   let groups = [];
+  /** group id → root folder of its files, for the groups the caller can open @type {Map<string, string>} */
+  let roots = new Map();
   const t = table({
     caption: 'Groups',
     loading: true,
@@ -47,10 +52,10 @@ export async function mount(root, ctx) {
         key: 'name',
         label: 'Group',
         render: (g) => h('a', { class: 'row-link stack-sm gap-1', href: `/admin/groups/${encodeURIComponent(g.id)}` },
-          h('strong', { text: g.name }),
+          h('span', { class: 'cluster' }, h('strong', { text: g.name }), g.everyone ? badge({ text: 'Public', kind: 'info', icon: 'globe', title: 'Everyone on this server is in it' }) : null),
           g.description ? h('span', { class: 'muted text-xs', text: g.description }) : null),
       },
-      { key: 'members', label: 'Members', render: (g) => h('span', { class: 'tabular', text: plural(Number(g.member_count) || 0, 'member') }) },
+      { key: 'members', label: 'Members', render: (g) => h('span', { class: 'tabular', text: g.everyone ? 'By role' : plural(Number(g.member_count) || 0, 'member') }) },
       {
         key: 'roles',
         label: 'Roles',
@@ -58,6 +63,15 @@ export async function mount(root, ctx) {
         render: (g) => (Number(g.role_count) ? h('span', { class: 'tabular', text: plural(Number(g.role_count), 'role') }) : h('span', { class: 'subtle', text: '—' })),
       },
       { key: 'created', label: 'Created', hideBelow: 'sm', render: (g) => timeEl(g.created_at) },
+      {
+        key: 'files',
+        label: 'Files',
+        srOnlyLabel: true,
+        class: 'cell-actions',
+        render: (g) => (roots.has(g.id)
+          ? h('a', { class: 'btn btn--ghost btn--sm', href: `/files/${encodeURIComponent(roots.get(g.id) || '')}`, attrs: { 'aria-label': `Open the files of ${g.name}` } }, icon('folder-open'), h('span', { class: 'hide-sm', text: 'Open files' }))
+          : null),
+      },
     ],
     empty: emptyState({
       icon: 'users',
@@ -75,13 +89,18 @@ export async function mount(root, ctx) {
     const needle = String(q.input.value).trim().toLowerCase();
     t.setRows(groups
       .filter((g) => !needle || String(g.name).toLowerCase().includes(needle) || String(g.description || '').toLowerCase().includes(needle))
-      .sort((a, b) => String(a.name).localeCompare(String(b.name))));
+      .sort((a, b) => Number(!!b.everyone) - Number(!!a.everyone) || String(a.name).localeCompare(String(b.name))));
   };
   q.input.addEventListener('input', debounce(draw, 120));
 
   const load = async () => {
     try {
-      groups = itemsOf(await api.get('/admin/groups', { signal: ctx.signal, query: { limit: 500 } }));
+      const [list, sp] = await Promise.all([
+        api.get('/admin/groups', { signal: ctx.signal, query: { limit: 500 } }),
+        spaces({ fresh: true }).catch(() => []),
+      ]);
+      groups = itemsOf(list);
+      roots = new Map(sp.filter((s) => s.group_id && s.root_id).map((s) => [String(s.group_id), s.root_id]));
       // a failed earlier load replaced the table with an error panel: put it back
       if (t.el.parentNode !== slot) replace(slot, t.el);
       draw();
@@ -98,6 +117,7 @@ export async function mount(root, ctx) {
       return;
     }
     toast.success(`Group “${g.name}” created`);
+    events.emit('spaces.changed', {});
     navigate(`/admin/groups/${encodeURIComponent(g.id)}`);
   };
 

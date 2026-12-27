@@ -7,6 +7,7 @@ import (
 
 	"fileparcel/internal/core"
 	"fileparcel/internal/db"
+	"fileparcel/internal/ratelimit"
 )
 
 // txPasswordWriter is the transactional variant of Users.SetPasswordHash
@@ -134,6 +135,13 @@ func (s *Service) Elevate(ctx context.Context, p *core.Principal, in core.Elevat
 			TargetID: p.SessionID, Details: map[string]any{"method": method, "reason": "locked"}})
 		return errAccountLocked(u)
 	}
+	var guess *ratelimit.Attempt
+	if method != core.MFAPasskey { // a passkey cannot be guessed
+		if guess, err = s.stepUpAttempt(ctx, p, u, core.ActAuthElevate, meta); err != nil {
+			return err
+		}
+		defer guess.Release()
+	}
 	var ok bool
 	var consume func(tx *sql.Tx) error
 	switch method {
@@ -193,7 +201,7 @@ func (s *Service) Elevate(ctx context.Context, p *core.Principal, in core.Elevat
 	s.failed(meta.IP)
 	s.record(ctx, core.AuditEntry{Action: core.ActAuthElevate, Outcome: core.OutcomeFailure, TargetType: "session",
 		TargetID: p.SessionID, Details: map[string]any{"method": method}})
-	s.countFailure(ctx, u, meta)
+	s.countFailure(ctx, u, meta, guess)
 	return errElevate(field)
 }
 
@@ -217,11 +225,16 @@ func (s *Service) ChangePassword(ctx context.Context, p *core.Principal, current
 			TargetType: "user", TargetID: u.ID, TargetName: u.Username, Details: map[string]any{"reason": "locked"}})
 		return errAccountLocked(u)
 	}
+	guess, err := s.stepUpAttempt(ctx, p, u, core.ActUserPasswordChange, meta)
+	if err != nil {
+		return err
+	}
+	defer guess.Release()
 	if ok, _ := s.VerifyPassword(u.PasswordHash, current); !ok {
 		s.failed(meta.IP)
 		s.record(ctx, core.AuditEntry{Action: core.ActUserPasswordChange, Outcome: core.OutcomeFailure,
 			TargetType: "user", TargetID: u.ID, TargetName: u.Username, Details: map[string]any{"reason": "bad_password"}})
-		s.countFailure(ctx, u, meta)
+		s.countFailure(ctx, u, meta, guess)
 		return core.Invalid("current_password", "the current password is not correct")
 	}
 	if _, err := s.env.DB.Exec(ctx, clearFailedLoginsSQL, u.ID); err != nil {

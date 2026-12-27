@@ -18,6 +18,7 @@ the [user manual](FILEPARCEL.md), installing and upgrading in [Installing FilePa
 - [Reporting a vulnerability](#reporting-a-vulnerability)
 - [Delegated administration (roles)](#delegated-administration-roles)
 - [Password-protected zip files](#password-protected-zip-files)
+- [Password locks on files and folders](#password-locks-on-files-and-folders)
 - [Tailscale Funnel, Serve and VPNs](#tailscale-funnel-serve-and-vpns)
 
 ## Scope and assumptions
@@ -175,9 +176,12 @@ an adversary with far more bandwidth than the server.
   manager/member (directly or through a role that is a member of the group), viewer/editor/manager grants
   to users, groups or roles with optional expiry. Items a principal cannot see answer 404 (no
   existence oracle); visible but insufficient access answers 403.
-- Administrators have **no** access to users' content unless `auth.admin_can_access_files = true`, in which
-  case every access is audited (`admin.file_access`; for a share link an admin creates this way, once at
-  creation, while its visits go to the link's access log).
+- Built-in owners and administrators have *manage* access to every personal space and team folder while
+  `auth.admin_can_access_files` is on (the default since version 2; it was off before). Every such access is audited
+  (`admin.file_access`; for a share link an admin creates this way, once at creation, while its visits go to the link's
+  access log). Custom roles and API tokens without the matching file scope never get it, and it does not open
+  [password locks](#password-locks-on-files-and-folders). Consequence: whoever takes over an administrator's session can
+  read all unlocked files, so keep `auth.require_2fa` at `admins` or `all`, or turn the setting off.
 - Admin routes require the admin role, or the permission a custom role delegates for that area (see
   [Delegated administration (roles)](#delegated-administration-roles)); route-table sweeps in the test suite
   check that non-public routes reject anonymous access and cross-site requests.
@@ -302,9 +306,10 @@ overwritten before deletion on purge.
 - **Public exposure** (`network.access_mode = any`) makes the login page and share links reachable by
   everyone; rate limits and lockouts slow down guessing but cannot stop a distributed attack on weak
   passwords — require 2FA for all users when exposing FileParcel.
-- **Administrators with access to the server account** can read everything (including by enabling
-  `auth.admin_can_access_files`, which is audited, or by reading the database and keys directly, which is
-  not). The audit log detects tampering only by those who do not hold the keys.
+- **Administrators with access to the server account** can read everything that is not locked with a password
+  (through `auth.admin_can_access_files`, which is audited, or by reading the database and keys directly, which is
+  not). The audit log detects tampering only by those who do not hold the keys. They could also change the program to
+  record the password of a lock the next time someone enters it.
 - **Audit entries written while the keys are unavailable** (sealed mode before the unlock, offline
   commands) are not authenticated: anyone who can write the database then can add entries that the next
   unlock seals. Entries the sealing server process did not write itself are named by an `audit.reseal`
@@ -515,6 +520,44 @@ before anything is sent, and flag errors never echo such a value.
 two concurrent `upload.zip` jobs, the quota and the free-disk checks; the second pass over a large entry is
 cancellable (a job cancel stops inside the entry).
 
+## Password locks on files and folders
+
+The owner of a stored file or folder can lock it with a password; in a team folder and in the public workspace its managers
+and the administrators can (DESIGN §7.9). This is encryption, not a permission: the server deletes its own copy of the
+content's keys. Nobody else can put a password on someone's personal files, because that would shut the owner out.
+
+**What it protects against.** Reading the *content* without the password, by: other users with access to the item; an
+administrator, also with `auth.admin_can_access_files` on; whoever steals the disk, the data directory **together with**
+`keys/`, or a backup made after the lock was set.
+
+**What it does not protect.**
+
+- **Names, sizes, dates and the folder structure** are in the database in plain text. The web app and the API do not list
+  what is inside a closed folder, but whoever can read the database can.
+- **Older copies.** Backups made before the lock hold the content with keys the server can use. Traces of the old key may
+  survive on an SSD or a copy-on-write file system although FileParcel overwrites it in the database (`secure_delete`)
+  and empties the write-ahead log. A database from before v2 is rewritten once, a minute after v2 started for the first
+  time: a lock set before that leaves traces until then.
+- **An open lock.** While someone has the item open, its private key is in the server's memory and the server handles
+  readable content. This is not end-to-end encryption: whoever controls the running server can wait for the password.
+- **Deletion.** Whoever may delete the item can do so without the password.
+
+**Guessing.** The key is derived with argon2id (64 MiB, 3 passes) and additionally sealed with the server's field key, so
+a copy of the database alone cannot be attacked. Someone with the database *and* the keys can guess offline, limited only
+by argon2id: use a long password. Online, 10 wrong passwords per account and 50 per lock within 10 minutes stop further
+tries; each one is audited (`file.lock_fail`). Common passwords, fewer than 8 characters and fewer than 4 different ones
+are refused.
+
+**An opened lock** belongs to one browser session or API token, is kept in memory only, and closes on *Lock now*, sign-out,
+a password change, a restart, after `storage.lock_idle_min` minutes without use (30; looking at the folder around it is no
+use) and after 12 hours in any case.
+
+**Public links.** A visitor has no session that could enter the password, so locked items cannot have links or file
+requests, and existing ones answer "not found" while the lock is there.
+
+**There is no recovery.** No recovery key, administrator or backup made after the lock opens a locked item whose password
+is lost.
+
 ## Tailscale Funnel, Serve and VPNs
 
 Tailscale Funnel adds a new adversary: **anyone on the internet** can reach the published address, without
@@ -555,11 +598,14 @@ VPNs see. This section refines the controls above for them (design: DESIGN §10.
 5. **Sign-in over Funnel.** Only accounts with a second factor can sign in (others get the uniform
    invalid-credentials answer, so the password is not confirmed); sessions and tokens of accounts without one
    can only enrol a second factor. Failed attempts over Funnel never feed the persistent lockout (an internet
-   attacker cannot lock accounts out of the LAN); they are limited per account over Funnel instead, and share
-   passwords per share.
+   attacker cannot lock accounts out of the LAN); they are limited per account over Funnel instead — passwords, and
+   separately the codes of the second factor and step-up checks — and share passwords per share. Guesses sent at the
+   same time count one by one, and a flood from many addresses cannot make the server forget these counts.
 6. **Access policy and limits.** The deny list applies to the real client address over Funnel; Serve applies
    the full policy to the real tailnet address. Internet clients are rate-limited per address (IPv6 per /64)
-   and globally, with in-flight caps per kind and per client. Changing the deny list does not cut an already
+   and globally, with in-flight caps per kind and per client; when all places are taken, a newcomer takes one of the
+   client that holds the most. Bodies and answers that hardly move are cut off. File requests are limited in the number
+   of files as well as in bytes, and announcing an upload takes no disk space. Changing the deny list does not cut an already
    open Funnel event stream (the policy is checked per request).
 7. **Who can publish.** Reading the Funnel/Serve state needs the `network.manage` permission; changing it also
    step-up. Widening what the internet reaches needs a typed confirmation; weakening sign-in over Funnel
@@ -594,7 +640,8 @@ VPNs see. This section refines the controls above for them (design: DESIGN §10.
 - **Shared address ranges.** 100.64.0.0/10 is used by Tailscale, NetBird, NordVPN Meshnet, Cloudflare WARP and
   carrier-grade NAT; allowing it admits all of them on interfaces that carry it.
 - **Share links are bearer secrets** and, with Funnel on, reachable from the internet; use passwords, expiry
-  and download limits. An attacker can block one share's password form over Funnel for up to an hour.
+  and download limits. An attacker can block one share's password form over Funnel for up to an hour, and the
+  password sign-in over Funnel of an account whose name they know; signing in at home or with a passkey still works.
 - **`ts.net` is on the Public Suffix List**: every machine of the tailnet (and its Funnel) is same-site with
   FileParcel; the `__Host-` cookies and the CSRF checks handle it.
 - **Event streams over Funnel.** In *full app* mode without administration over Funnel, a staff account's

@@ -85,6 +85,23 @@ restart, restores); without a service manager the server re-executes itself.`,
 	return cmd
 }
 
+// undoInterruptedRestore puts the data of h back in place after a crash in
+// the middle of a restore (backup.InterruptedRestore).
+func undoInterruptedRestore(h *home.Home, stderr io.Writer) error {
+	if !backup.InterruptedRestore(h) {
+		return nil
+	}
+	unlock, err := lockHome(h)
+	if err != nil {
+		if errors.Is(err, home.ErrLocked) {
+			return nil // a restore is running; the caller finds the home locked
+		}
+		return err
+	}
+	defer unlock()
+	return backup.UndoInterruptedRestore(h, slog.New(slog.NewTextHandler(stderr, nil)))
+}
+
 func runServe(cmd *cobra.Command, o serveOptions) error {
 	if os.Geteuid() == 0 && !o.allowRoot {
 		return errors.New("refusing to run as root: run FileParcel as an unprivileged user (a system install runs as \"fileparcel\"), or pass --allow-root")
@@ -93,6 +110,9 @@ func runServe(cmd *cobra.Command, o serveOptions) error {
 	stderr := cmd.ErrOrStderr()
 	h, err := home.Resolve(G.Home)
 	if err != nil {
+		return err
+	}
+	if err := undoInterruptedRestore(h, stderr); err != nil {
 		return err
 	}
 	if !h.Exists() {

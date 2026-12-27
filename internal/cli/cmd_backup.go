@@ -407,6 +407,7 @@ func reportVerified(ctx context.Context, cmd *cobra.Command, c *Client, id strin
 		Notes         []string `json:"notes"`
 		Blobs         int64    `json:"blobs"`
 		BlobsVerified int64    `json:"blobs_verified"`
+		BlobsLocked   int64    `json:"blobs_locked"`
 	}
 	if j != nil && len(j.Result) > 0 {
 		_ = json.Unmarshal(j.Result, &r)
@@ -434,7 +435,7 @@ func reportVerified(ctx context.Context, cmd *cobra.Command, c *Client, id strin
 	switch {
 	case !deep:
 		return done(cmd, b, "backup %s verified successfully", b.ID)
-	case r.Blobs > 0 && r.BlobsVerified == 0:
+	case r.Blobs > r.BlobsLocked && r.BlobsVerified == 0:
 		return done(cmd, b, "backup %s verified, but its file contents were not decrypted", b.ID)
 	}
 	return done(cmd, b, "backup %s deep-verified successfully", b.ID)

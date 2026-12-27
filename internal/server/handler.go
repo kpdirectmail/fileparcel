@@ -27,19 +27,31 @@ import (
 // writing the response header — and that drain has no deadline of its own,
 // so clearing it here would block the response instead of freeing the
 // connection.
+//
+// The rolling deadline alone would let a sender of one byte every now and
+// then hold a request open for days. So the time spent waiting for the
+// client is bounded as well: bodyGrace, and one second more for every
+// bodyMinRate bytes received.
 type deadlineBody struct {
 	io.ReadCloser
-	rc   *http.ResponseController
-	d    time.Duration
-	done bool
+	rc     *http.ResponseController
+	d      time.Duration
+	grace  time.Duration
+	n      int64         // bytes received
+	waited time.Duration // time spent in Read
+	done   bool
 }
 
 func (b *deadlineBody) Read(p []byte) (int, error) {
 	if b.done {
 		return b.ReadCloser.Read(p)
 	}
-	_ = b.rc.SetReadDeadline(time.Now().Add(b.d))
+	start := time.Now()
+	left := b.grace + time.Duration(b.n/bodyMinRate)*time.Second - b.waited
+	_ = b.rc.SetReadDeadline(start.Add(max(min(b.d, left), 0)))
 	n, err := b.ReadCloser.Read(p)
+	b.n += int64(n)
+	b.waited += time.Since(start)
 	if err != nil {
 		b.done = true
 		if errors.Is(err, io.EOF) {
@@ -57,9 +69,10 @@ func hasBody(r *http.Request) bool {
 
 // bodyTimeout gives every request that carries a body a rolling read
 // deadline of d (DESIGN §9.1): a client that keeps sending keeps extending
-// it, a client that stops is torn down, so a slow-body (slowloris) sender
-// can no longer park unauthenticated connections forever. http.Server's
-// ReadTimeout cannot do this — it would also cap long uploads and downloads.
+// it, a client that stops or trickles (deadlineBody, grace) is torn down, so
+// a slow-body (slowloris) sender can no longer park unauthenticated
+// connections forever. http.Server's ReadTimeout cannot do this — it would
+// also cap long uploads and downloads.
 //
 // The deadline is armed before the handler runs, not on the first Read:
 // requests refused without reading their body (404, 401, 429, 413) would
@@ -67,7 +80,7 @@ func hasBody(r *http.Request) bool {
 // deadline of its own. Bodyless requests are left alone: a deadline there
 // trips net/http's background read and cancels the request context, which
 // would kill long downloads and event streams.
-func bodyTimeout(d time.Duration) func(http.Handler) http.Handler {
+func bodyTimeout(d, grace time.Duration) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		if d <= 0 {
 			return next
@@ -76,10 +89,72 @@ func bodyTimeout(d time.Duration) func(http.Handler) http.Handler {
 			if hasBody(r) {
 				rc := http.NewResponseController(w)
 				if err := rc.SetReadDeadline(time.Now().Add(d)); err == nil {
-					r.Body = &deadlineBody{ReadCloser: r.Body, rc: rc, d: d}
+					r.Body = &deadlineBody{ReadCloser: r.Body, rc: rc, d: d, grace: grace}
 				}
 			}
 			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// pacedWriter rolls a write deadline over the writes of a response: a client
+// that stops reading is torn down after d instead of holding the request (and
+// its in-flight slot, mw.IngressGate) for as long as it likes. Large writes
+// are split so that the deadline applies to a known amount of data.
+type pacedWriter struct {
+	http.ResponseWriter
+	rc     *http.ResponseController
+	d      time.Duration
+	failed bool // a write failed: the connection is finished
+}
+
+// pacedChunk is how much one deadline of a pacedWriter covers: with
+// writeIdleTimeout about 1 KiB a second, far below any usable connection.
+const pacedChunk = 64 << 10
+
+func (w *pacedWriter) Write(p []byte) (int, error) {
+	total := 0
+	for {
+		chunk := p[:min(len(p), pacedChunk)]
+		_ = w.rc.SetWriteDeadline(time.Now().Add(w.d))
+		n, err := w.ResponseWriter.Write(chunk)
+		total += n
+		w.failed = err != nil
+		if err != nil || len(chunk) == len(p) {
+			return total, err
+		}
+		p = p[len(chunk):]
+	}
+}
+
+// FlushError is what http.ResponseController calls to flush.
+func (w *pacedWriter) FlushError() error {
+	_ = w.rc.SetWriteDeadline(time.Now().Add(w.d))
+	err := w.rc.Flush()
+	w.failed = err != nil
+	return err
+}
+
+// Unwrap exposes the underlying writer to http.ResponseController.
+func (w *pacedWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// paced gives the responses of the ingress listeners a rolling write
+// deadline of d. net/http knows none per request and leaves a deadline in
+// place on a kept-alive connection, so it is armed anew before the handler
+// and once more after it, for the final flush.
+func paced(d time.Duration) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			rc := http.NewResponseController(w)
+			if rc.SetWriteDeadline(time.Now().Add(d)) != nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			pw := &pacedWriter{ResponseWriter: w, rc: rc, d: d}
+			next.ServeHTTP(pw, r)
+			if !pw.failed {
+				_ = rc.SetWriteDeadline(time.Now().Add(d))
+			}
 		})
 	}
 }

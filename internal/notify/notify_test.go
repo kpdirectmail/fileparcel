@@ -631,6 +631,20 @@ func TestQueueFullAndClose(t *testing.T) {
 		t.Fatalf("after close: %v", err)
 	}
 
+	// Upload notices leave half of the queue to the other messages.
+	st.set(SettingEvents, []string{EventShareUpload, EventSecurity})
+	s = &Service{env: env, log: env.Log, queue: make(chan *message, QueueSize), stop: make(chan struct{}), done: s.done}
+	sent := 0
+	for s.Send(ctx, []string{"a@example.com"}, TemplateShareUpload, nil) == nil {
+		sent++
+	}
+	if sent != uploadQueueShare {
+		t.Fatalf("%d upload notices queued, want %d", sent, uploadQueueShare)
+	}
+	if err := s.Send(ctx, []string{"a@example.com"}, TemplateSecurityAlert, map[string]any{"kind": AlertLockout}); err != nil {
+		t.Fatalf("security alert behind many upload notices: %v", err)
+	}
+
 	// Close delivers what is queued.
 	srv := newSMTPServer(t, nil, false)
 	te := newTestEnv(t, srv.port(), TLSNone)

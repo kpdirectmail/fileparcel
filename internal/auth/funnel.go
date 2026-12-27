@@ -34,10 +34,14 @@ import (
 //     towards the account lockout (Users.RecordLoginFailure), so nobody on
 //     the internet can lock an account out of the LAN. They take a token of
 //     the per-account bucket ratelimit.BucketAuthFunnelUser instead (burst
-//     10, 2 an hour); while it is empty, password sign-ins of that account
-//     over Funnel get the uniform 401 whatever the password (audited
-//     funnel_user_limited), and a wrong code ends the pending second-factor
-//     session. The per-address failure limit (auth_fail) still applies.
+//     10, 2 an hour), set aside before the check so that guesses made at the
+//     same time cannot share one; while it is empty, password sign-ins of
+//     that account over Funnel get the uniform 401 whatever the password
+//     (audited funnel_user_limited), and no code is checked: the pending
+//     second-factor session ends with 429. A signed-in account confirming
+//     its identity (Elevate, ChangePassword) has the same allowance in a
+//     bucket of its own, BucketAuthFunnelStepUp. The per-address failure
+//     limit (auth_fail) still applies.
 
 // keyFunnelRequire2FA is the setting of package tsingress (a service
 // package this one does not import); unregistered, 2FA is required.
@@ -101,7 +105,8 @@ func (s *Service) funnelRequired(ctx context.Context, userID string) bool {
 
 // funnelLogin runs right after the password check of a password sign-in
 // (ok: whether the password matched). Over Funnel it refuses, with the
-// uniform 401, every sign-in of an account whose failure bucket is empty,
+// uniform 401, every sign-in of an account whose failure bucket is empty
+// (free: whether funnelAttempt got a token),
 // and a correct password of an account without a second factor while
 // funnel.require_2fa is on — except the sign-in right after accepting an
 // invitation (afterInvite): the invitation proved the person, and the new
@@ -109,13 +114,13 @@ func (s *Service) funnelRequired(ctx context.Context, userID string) bool {
 // address (auth_fail), exactly as a wrong password would, so the answer
 // tells nothing about the password; neither counts towards the account
 // lockout. nil lets the sign-in go on.
-func (s *Service) funnelLogin(ctx context.Context, u *core.User, ok, afterInvite bool, meta core.ReqMeta) error {
+func (s *Service) funnelLogin(ctx context.Context, u *core.User, free, ok, afterInvite bool, meta core.ReqMeta) error {
 	if u == nil || !overFunnel(ctx, meta) {
 		return nil
 	}
 	reason := ""
 	switch {
-	case s.limiter != nil && s.limiter.Tokens(ratelimit.BucketAuthFunnelUser, u.ID) < 1:
+	case !free:
 		reason = "funnel_user_limited"
 	case ok && !afterInvite && u.Status == core.UserActive && !u.Locked(s.now()) && s.funnelRequires2FA():
 		has, err := s.hasMFA(ctx, u.ID)
@@ -136,29 +141,65 @@ func (s *Service) funnelLogin(ctx context.Context, u *core.User, ok, afterInvite
 	return s.badCredentials(ctx, meta)
 }
 
-// funnelFailure is the first step of countFailure: over Funnel a failed
-// credential check takes a token of the account's Funnel bucket instead of
-// counting towards the lockout, and true tells countFailure to stop there.
-// When the bucket is empty, a pending second-factor session of the request
-// ends (the password step has to be repeated, which the empty bucket then
-// refuses).
-func (s *Service) funnelFailure(ctx context.Context, u *core.User, meta core.ReqMeta) bool {
-	if u == nil || !overFunnel(ctx, meta) {
-		return false
+// funnelAttempt sets one of u's guesses over Funnel aside (bucket:
+// BucketAuthFunnelUser or BucketAuthFunnelStepUp) before a password or code
+// is checked. ok is false when none is left; elsewhere than over Funnel it is
+// always true and the attempt nil. The caller releases the attempt;
+// countFailure spends it.
+func (s *Service) funnelAttempt(ctx context.Context, bucket string, u *core.User, meta core.ReqMeta) (a *ratelimit.Attempt, ok bool) {
+	if s.limiter == nil || !overFunnel(ctx, meta) {
+		return nil, true
 	}
-	if s.limiter == nil {
-		return true
+	a, ok, _ = s.limiter.Begin(bucket, u.ID)
+	return a, ok
+}
+
+// errFunnelGuesses answers a second factor or step-up over Funnel when the
+// account has no guess left. Whoever gets it already gave the password or is
+// signed in, so it need not hide the reason.
+var errFunnelGuesses = core.Errorf(core.ErrRateLimited,
+	"too many wrong passwords or codes over the public address; try again in half an hour, or from your own network")
+
+// mfaAttempt is funnelAttempt for the second factor of a sign-in. When no
+// guess is left the pending session of p ends: the password step has to be
+// repeated, which the empty bucket then refuses.
+func (s *Service) mfaAttempt(ctx context.Context, p *core.Principal, u *core.User, method string, meta core.ReqMeta) (*ratelimit.Attempt, error) {
+	a, ok := s.funnelAttempt(ctx, ratelimit.BucketAuthFunnelUser, u, meta)
+	if ok {
+		return a, nil
 	}
-	if allowed, _ := s.limiter.Allow(ratelimit.BucketAuthFunnelUser, u.ID); allowed {
-		return true
+	s.failed(meta.IP)
+	s.record(ctx, withMeta(asUser(core.AuditEntry{Action: core.ActAuthMFA, Outcome: core.OutcomeDenied,
+		Details: map[string]any{"method": method, "reason": "funnel_user_limited", "ingress": core.IngressFunnel}}, u, core.ViaSession), meta))
+	s.endPending(ctx, p)
+	return nil, errFunnelGuesses
+}
+
+// stepUpAttempt is funnelAttempt for a signed-in account that gives its
+// password or a code again; action is what gets audited when none is left.
+func (s *Service) stepUpAttempt(ctx context.Context, p *core.Principal, u *core.User, action string, meta core.ReqMeta) (*ratelimit.Attempt, error) {
+	a, ok := s.funnelAttempt(ctx, ratelimit.BucketAuthFunnelStepUp, u, meta)
+	if ok {
+		return a, nil
 	}
-	if p := core.PrincipalFrom(ctx); p != nil && p.Via == core.ViaSession && p.SessionID != "" &&
-		p.UserID == u.ID && p.AuthLevel < core.AuthLevelFull {
-		if _, err := s.env.DB.Exec(ctx, `UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`,
-			db.Ms(s.now()), p.SessionID); err != nil {
-			s.log.Warn("funnel: revoke pending session", "err", err)
-		}
-		s.dropCSRF(p.SessionID)
+	s.failed(meta.IP)
+	e := core.AuditEntry{Action: action, Outcome: core.OutcomeDenied, TargetType: "session", TargetID: p.SessionID,
+		Details: map[string]any{"reason": "funnel_user_limited", "ingress": core.IngressFunnel}}
+	if action == core.ActUserPasswordChange {
+		e.TargetType, e.TargetID, e.TargetName = "user", u.ID, u.Username
 	}
-	return true
+	s.record(ctx, e)
+	return nil, errFunnelGuesses
+}
+
+// endPending revokes the password-only session of p.
+func (s *Service) endPending(ctx context.Context, p *core.Principal) {
+	if p == nil || p.Via != core.ViaSession || p.SessionID == "" || p.AuthLevel >= core.AuthLevelFull {
+		return
+	}
+	if _, err := s.env.DB.Exec(ctx, `UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`,
+		db.Ms(s.now()), p.SessionID); err != nil {
+		s.log.Warn("revoke pending session", "err", err)
+	}
+	s.dropCSRF(p.SessionID)
 }

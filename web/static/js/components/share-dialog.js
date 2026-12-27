@@ -11,7 +11,7 @@
  *   shareURL(share) · shareStatus(share) · revokeShare(share)
  *
  * Grants: GET/POST /nodes/{id}/grants, DELETE /nodes/{id}/grants/{gid}; subjects come from GET /users/lookup?q=
- * (≥ 2 characters), the user's groups (GET /groups; with "View people" also GET /admin/groups) and the custom roles
+ * (empty: the first people by name), the user's groups (GET /groups; with "View people" also GET /admin/groups) and the custom roles
  * (GET /roles, when features.directory: everyone with the role gets the access). Grants inherited from a parent
  * folder are listed but can only be changed on that folder.
  * Links: GET /shares?node_id=&kind=link, POST /shares, PATCH /shares/{id}, DELETE /shares/{id},
@@ -799,8 +799,12 @@ function subjectAvatar(type, name) {
     type === 'group' ? icon('users', { size: 14 }) : type === 'role' ? icon('shield', { size: 14 }) : initials(name));
 }
 
+/** Headings of the suggestion list, in the order they are shown. @type {[Subject['type'], string][]} */
+const SUBJECT_SECTIONS = [['user', 'People'], ['group', 'Groups'], ['role', 'Roles']];
+
 /**
- * Accessible autocomplete for users (GET /users/lookup) and groups.
+ * Drop-down of the people (GET /users/lookup), groups and roles an item can be shared with. It opens on a click, on
+ * the arrow button, on ArrowDown and while typing, and lists everyone the user may see before anything is typed.
  * @param {(s: Subject) => void} onPick
  */
 function subjectPicker(onPick) {
@@ -824,28 +828,43 @@ function subjectPicker(onPick) {
   let seq = 0;
 
   const close = () => {
+    seq += 1; // a lookup still in flight must not open the list again
     listEl.hidden = true;
     input.setAttribute('aria-expanded', 'false');
     input.removeAttribute('aria-activedescendant');
     active = -1;
   };
   const render = () => {
-    listEl.replaceChildren(...options.map((o, i) => h('li', {
-      id: `${listId}-${i}`,
-      class: 'subject-option',
-      attrs: { role: 'option', 'aria-selected': String(i === active) },
-      on: { mousedown: (e) => e.preventDefault(), click: () => choose(i) },
-    }, subjectAvatar(o.type, o.name),
-    h('span', { class: 'subject-text' }, h('span', { class: 'truncate', text: o.name }), o.sub ? h('small', { class: 'muted truncate', text: o.sub }) : null))));
+    /** @type {HTMLElement[]} */
+    const rows = [];
+    /** @type {Subject['type'] | ''} */
+    let section = '';
+    options.forEach((o, i) => {
+      if (o.type !== section) {
+        section = o.type;
+        rows.push(h('li', { class: 'subject-head', attrs: { role: 'presentation' }, text: SUBJECT_SECTIONS.find(([t]) => t === o.type)?.[1] || '' }));
+      }
+      rows.push(h('li', {
+        id: `${listId}-${i}`,
+        class: 'subject-option',
+        attrs: { role: 'option', 'aria-selected': String(i === active) },
+        on: { mousedown: (e) => e.preventDefault(), click: () => choose(i) },
+      }, subjectAvatar(o.type, o.name),
+      h('span', { class: 'subject-text' }, h('span', { class: 'truncate', text: o.name }), o.sub ? h('small', { class: 'muted truncate', text: o.sub }) : null)));
+    });
     if (!options.length) {
-      listEl.appendChild(h('li', { class: 'subject-empty muted', attrs: { role: 'presentation' }, text: !directory
-        ? 'No matching group. Your role can’t search for people or roles, only the groups you belong to.'
-        : input.value.trim().length < 2 ? 'Type at least 2 characters' : 'No matches' }));
+      const typed = !!input.value.trim();
+      rows.push(h('li', { class: 'subject-empty muted', attrs: { role: 'presentation' }, text: !directory
+        ? `${typed ? 'No matching group.' : 'You are not in any group.'} Your role can’t search for people or roles, only the groups you belong to.`
+        : typed ? 'No matches' : 'There is nobody else to share with yet.' }));
     }
+    listEl.replaceChildren(...rows);
     listEl.hidden = false;
     input.setAttribute('aria-expanded', 'true');
-    if (active >= 0) input.setAttribute('aria-activedescendant', `${listId}-${active}`);
-    else input.removeAttribute('aria-activedescendant');
+    if (active >= 0) {
+      input.setAttribute('aria-activedescendant', `${listId}-${active}`);
+      listEl.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+    } else input.removeAttribute('aria-activedescendant');
   };
   /** @param {number} i */
   const choose = (i) => {
@@ -855,52 +874,55 @@ function subjectPicker(onPick) {
     close();
     onPick(o);
   };
-  /** @param {boolean} [auto] true when triggered by focus rather than by typing or the arrow keys */
-  const search = async (auto = false) => {
+  const search = async () => {
     const q = input.value.trim();
     const my = ++seq;
-    const [allGroups, allRoles] = await Promise.all([groupSubjects(), roleSubjects()]);
-    const groups = allGroups.filter((g) => g.name.toLowerCase().includes(q.toLowerCase()));
-    const roles = allRoles.filter((r) => r.name.toLowerCase().includes(q.toLowerCase()));
-    /** @type {Subject[]} */
-    let users = [];
-    if (q.length >= 2 && directory) {
-      try {
-        const me = session.peek()?.user?.id;
-        users = itemsOf(await api.get('/users/lookup', { query: { q }, handle: false }))
-          .filter((u) => u.id !== me)
-          .map((u) => ({ type: /** @type {const} */ ('user'), id: u.id, name: u.display_name || u.username, sub: u.display_name ? `@${u.username}` : '' }));
-      } catch { /* keep groups */ }
-    }
-    if (my !== seq) return;
+    const needle = q.toLowerCase();
+    /** @type {Promise<Subject[]>} */
+    const people = !directory ? Promise.resolve([]) : api.get('/users/lookup', { query: { q }, handle: false })
+      .then((res) => itemsOf(res).filter((u) => u.id !== session.peek()?.user?.id)
+        .map((u) => ({ type: /** @type {const} */ ('user'), id: u.id, name: u.display_name || u.username, sub: u.display_name ? `@${u.username}` : '' })))
+      .catch(() => []); // keep the groups
+    const [users, groups, roles] = await Promise.all([people, groupSubjects(), roleSubjects()]);
     // Focus left while the lookup was in flight (the blur close already ran): nothing would close a popup opened
     // now, and it would sit over the access list below with live options.
-    if (document.activeElement !== input) { close(); return; }
-    options = [...users, ...(q ? groups : groups.slice(0, 8)), ...(q ? roles : roles.slice(0, 4))].slice(0, 20);
-    active = options.length ? 0 : -1;
-    // The dialog autofocuses this combobox: with nothing to suggest yet, an open popup would only say
-    // "Type at least 2 characters" while covering the access text behind it. Typing or ArrowDown still opens it.
-    if (auto && !options.length) { close(); return; }
+    if (my !== seq || document.activeElement !== input) return;
+    options = [...users, ...[...groups, ...roles].filter((o) => o.name.toLowerCase().includes(needle))];
+    active = q && options.length ? 0 : -1; // nothing typed yet: Enter must not add the first person
     render();
   };
+  const toggle = h('button', {
+    class: 'icon-btn icon-btn--sm subject-picker-toggle',
+    attrs: { type: 'button', tabindex: '-1', 'aria-label': 'Show everyone', title: 'Show everyone' },
+    on: {
+      mousedown: (e) => e.preventDefault(), // keep focus (and the keyboard on phones) as it is
+      click: () => {
+        if (!listEl.hidden) { close(); return; }
+        input.focus();
+        search();
+      },
+    },
+  }, icon('chevron-down', { size: 18 }));
   input.addEventListener('input', () => {
     clearTimeout(timer);
-    timer = window.setTimeout(() => search(), 180);
+    timer = window.setTimeout(search, 180);
   });
-  input.addEventListener('focus', () => { if (!input.value) search(true); });
+  // Not on focus: the dialog focuses this field when it opens, and the list would cover who has access already.
+  input.addEventListener('click', () => { if (listEl.hidden) search(); });
   input.addEventListener('blur', () => {
     clearTimeout(timer); // a debounced search still pending must not start once focus has gone
-    setTimeout(close, 120);
+    setTimeout(() => { if (document.activeElement !== input) close(); }, 120);
   });
   input.addEventListener('keydown', (e) => {
-    if (listEl.hidden && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { search(); return; }
+    if (listEl.hidden && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); search(); return; }
     if (e.key === 'ArrowDown') { e.preventDefault(); active = options.length ? (active + 1) % options.length : -1; render(); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); active = options.length ? (active - 1 + options.length) % options.length : -1; render(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); active = options.length ? (active <= 0 ? options.length : active) - 1 : -1; render(); }
     else if (e.key === 'Enter') { if (!listEl.hidden && active >= 0) { e.preventDefault(); choose(active); } }
     else if (e.key === 'Escape' && !listEl.hidden) { e.preventDefault(); e.stopPropagation(); close(); }
   });
   return {
-    el: h('div', { class: 'subject-picker' }, h('label', { class: 'sr-only', for: id, text: directory ? 'Add people, groups or roles' : 'Add one of your groups' }), icon('user-plus', { class: 'subject-picker-icon' }), input, listEl),
+    el: h('div', { class: 'subject-picker' }, h('label', { class: 'sr-only', for: id, text: directory ? 'Add people, groups or roles' : 'Add one of your groups' }),
+      icon('user-plus', { class: 'subject-picker-icon' }), input, toggle, listEl),
     input,
   };
 }
@@ -1001,6 +1023,7 @@ function grantsSection(node, o = {}) {
     h('h3', { class: 'share-section-title' }, icon('users', { size: 18 }), h('span', { text: 'People, groups and roles' })),
     canManage ? h('div', { class: 'grant-add' }, picker.el, roleSel.el) : h('p', { class: 'muted text-sm', text: 'Only people who manage this item can see and change who has access.' }),
     canManage ? h('p', { class: 'muted text-xs grant-help', text: 'Can manage: can also share this item and create links for it.' }) : null,
+    canManage && node.lock_id ? h('p', { class: 'alert alert--info' }, icon('lock'), h('span', { class: 'alert-body', text: 'This item is locked with a password. People you add also need the password to open it, so tell them in another way.' })) : null,
     canManage ? listEl : null);
 }
 
@@ -1038,15 +1061,18 @@ function linksSection(node, o = {}) {
     }
   };
   if (enabled && canManage) load();
+  const locked = !!node.lock_id; // the server refuses links to it and stops the ones it had (DESIGN §7.9)
   return h('section', { class: 'share-section' },
     h('div', { class: 'split' },
       h('h3', { class: 'share-section-title' }, icon('link', { size: 18 }), h('span', { text: 'Public links' })),
-      enabled && canManage ? button({ label: 'Create link', icon: 'plus', size: 'sm', variant: 'secondary', onClick: async () => { if (await linkDialog({ node })) { await load(); o.onChange?.(); } } }) : null),
+      enabled && canManage && !locked ? button({ label: 'Create link', icon: 'plus', size: 'sm', variant: 'secondary', onClick: async () => { if (await linkDialog({ node })) { await load(); o.onChange?.(); } } }) : null),
     !enabled
       ? h('p', { class: 'muted text-sm', text: roleMay ? 'Public links are turned off on this server.' : 'Your role can’t create public links. Ask an administrator if you need one.' })
       : !canManage
         ? h('p', { class: 'muted text-sm', text: 'Only people who manage this item can create links.' })
-        : h('p', { class: 'muted text-sm', text: 'Anyone with a link can open it — no account needed.' }),
+        : h('p', { class: 'muted text-sm', text: locked
+          ? 'Items locked with a password can’t have public links: remove the password first, or share with people instead.'
+          : 'Anyone with a link can open it — no account needed.' }),
     enabled && canManage ? listEl : null);
 }
 

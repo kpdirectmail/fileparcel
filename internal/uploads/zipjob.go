@@ -248,7 +248,7 @@ func (svc *Service) zipBatch(ctx context.Context, j core.JobHandle, batchID stri
 				return err
 			}
 		}
-		return nil
+		return forgetDigests(ctx, tx, `batch_id = ?`, b.ID)
 	})
 	if err != nil {
 		// The batch stays finalizing and the job failed, so maintenance.uploads

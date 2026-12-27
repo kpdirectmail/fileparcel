@@ -11,6 +11,7 @@ import (
 	"fileparcel/internal/core"
 	"fileparcel/internal/db"
 	"fileparcel/internal/ids"
+	"fileparcel/internal/ratelimit"
 )
 
 // mfaInfo summarises the second factors of a user.
@@ -90,11 +91,13 @@ func (s *Service) Login(ctx context.Context, in core.LoginInput, meta core.ReqMe
 		s.record(ctx, withMeta(fail, meta))
 		return nil, s.badCredentials(ctx, meta)
 	}
+	guess, free := s.funnelAttempt(ctx, ratelimit.BucketAuthFunnelUser, u, meta)
+	defer guess.Release()
 	ok, rehash, err := s.verifyPasswordCtx(ctx, u.PasswordHash, in.Password)
 	if err != nil {
 		return nil, err // not checked (busy, or the client left): no failure counted
 	}
-	if err := s.funnelLogin(ctx, u, ok, in.AfterInvite, meta); err != nil {
+	if err := s.funnelLogin(ctx, u, free, ok, in.AfterInvite, meta); err != nil {
 		return nil, err
 	}
 	now := s.now()
@@ -112,7 +115,7 @@ func (s *Service) Login(ctx context.Context, in core.LoginInput, meta core.ReqMe
 		fail.ActorID, fail.TargetType, fail.TargetID, fail.TargetName = u.ID, "user", u.ID, u.Username
 		details := map[string]any{"method": "password", "reason": reason}
 		if reason == "bad_password" && u.Status == core.UserActive {
-			if until := s.countFailure(ctx, u, meta); until != nil {
+			if until := s.countFailure(ctx, u, meta, guess); until != nil {
 				details["locked_until"] = until.UTC()
 			}
 		}
@@ -167,8 +170,11 @@ func (s *Service) Login(ctx context.Context, in core.LoginInput, meta core.ReqMe
 // no address — exactly the case they exist for. An existing principal is
 // never replaced; on the Elevate and ChangePassword paths it is the real
 // actor and carries the same address.
-func (s *Service) countFailure(ctx context.Context, u *core.User, meta core.ReqMeta) *time.Time {
-	if s.funnelFailure(ctx, u, meta) {
+//
+// Over Funnel it spends guess (funnelAttempt) and leaves the lockout alone.
+func (s *Service) countFailure(ctx context.Context, u *core.User, meta core.ReqMeta, guess *ratelimit.Attempt) *time.Time {
+	if overFunnel(ctx, meta) {
+		guess.Spend()
 		return nil
 	}
 	if core.PrincipalFrom(ctx) == nil && (meta.IP.IsValid() || meta.UserAgent != "" || meta.RequestID != "") {
@@ -316,16 +322,12 @@ func (s *Service) completeMFA(ctx context.Context, p *core.Principal, u *core.Us
 
 // mfaFailed handles a wrong second factor: failure limit, lockout counter,
 // audit; a lockout also ends the pending session.
-func (s *Service) mfaFailed(ctx context.Context, p *core.Principal, u *core.User, method string, meta core.ReqMeta) error {
+func (s *Service) mfaFailed(ctx context.Context, p *core.Principal, u *core.User, method string, meta core.ReqMeta, guess *ratelimit.Attempt) error {
 	s.failed(meta.IP)
 	s.record(ctx, withMeta(asUser(core.AuditEntry{Action: core.ActAuthMFA, Outcome: core.OutcomeFailure,
 		Details: map[string]any{"method": method}}, u, core.ViaSession), meta))
-	if s.countFailure(ctx, u, meta) != nil && p != nil && p.SessionID != "" {
-		if _, err := s.env.DB.Exec(ctx, `UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`,
-			db.Ms(s.now()), p.SessionID); err != nil {
-			s.log.Warn("revoke pending session", "err", err)
-		}
-		s.dropCSRF(p.SessionID)
+	if s.countFailure(ctx, u, meta, guess) != nil {
+		s.endPending(ctx, p)
 	}
 	if method == core.MFARecovery {
 		return core.Invalid("code", "that recovery code is not valid or was already used")
@@ -344,16 +346,21 @@ func (s *Service) VerifyTOTP(ctx context.Context, p *core.Principal, code string
 	if err := s.failAllowed(meta.IP); err != nil {
 		return nil, err
 	}
+	guess, err := s.mfaAttempt(ctx, p, u, core.MFATOTP, meta)
+	if err != nil {
+		return nil, err
+	}
+	defer guess.Release()
 	step, ok, err := s.checkTOTP(ctx, u.ID, code, true)
 	if err != nil {
 		return nil, err
 	}
 	if !ok {
-		return nil, s.mfaFailed(ctx, p, u, core.MFATOTP, meta)
+		return nil, s.mfaFailed(ctx, p, u, core.MFATOTP, meta, guess)
 	}
 	res, err := s.completeMFA(ctx, p, u, core.MFATOTP, meta, func(tx *sql.Tx) error { return consumeTOTPStep(ctx, tx, u.ID, step) })
 	if errors.Is(err, errFactorConsumed) {
-		return nil, s.mfaFailed(ctx, p, u, core.MFATOTP, meta)
+		return nil, s.mfaFailed(ctx, p, u, core.MFATOTP, meta, guess)
 	}
 	return res, err
 }
@@ -369,16 +376,21 @@ func (s *Service) VerifyRecovery(ctx context.Context, p *core.Principal, code st
 	if err := s.failAllowed(meta.IP); err != nil {
 		return nil, err
 	}
+	guess, err := s.mfaAttempt(ctx, p, u, core.MFARecovery, meta)
+	if err != nil {
+		return nil, err
+	}
+	defer guess.Release()
 	id, err := s.matchRecovery(ctx, u.ID, code)
 	if err != nil {
 		return nil, err
 	}
 	if id == "" {
-		return nil, s.mfaFailed(ctx, p, u, core.MFARecovery, meta)
+		return nil, s.mfaFailed(ctx, p, u, core.MFARecovery, meta, guess)
 	}
 	res, err := s.completeMFA(ctx, p, u, core.MFARecovery, meta, func(tx *sql.Tx) error { return consumeRecovery(ctx, tx, id, s.now()) })
 	if errors.Is(err, errFactorConsumed) {
-		return nil, s.mfaFailed(ctx, p, u, core.MFARecovery, meta)
+		return nil, s.mfaFailed(ctx, p, u, core.MFARecovery, meta, guess)
 	}
 	return res, err
 }

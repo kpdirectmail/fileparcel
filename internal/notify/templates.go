@@ -23,7 +23,8 @@ import (
 // "". Keys per template (all optional unless noted):
 //
 //	invite          url (required), inviter, role, expires_at (RFC 3339), note, email
-//	share_upload    share_title, owner, uploader, files (count), bytes, folder, url, file_names (list)
+//	share_upload    share_title, owner, uploader, files (count), bytes, folder, url, file_names (list),
+//	                uploads (how many uploads the message stands for, 0 or 1 = one)
 //	                (also accepted as "share.upload" with the keys title, owner_name and
 //	                at, the shape the shares service sends)
 //	security_alert  kind (lockout | passkey_added | totp_added | token_created | mfa_reset |
@@ -80,6 +81,7 @@ var funcs = template.FuncMap{
 	"bytes":    humanBytes,
 	"datetime": humanTime,
 	"title":    alertTitle,
+	"several":  func(n string) bool { return n != "" && n != "0" && n != "1" },
 }
 
 func mustTmpl(name, text string) *template.Template {
@@ -111,12 +113,12 @@ invitation you can ignore this e-mail.
 	},
 	TemplateShareUpload: {
 		category: EventShareUpload,
-		fields:   []string{"share_title", "owner", "uploader", "files", "bytes", "folder", "url", "file_names"},
+		fields:   []string{"share_title", "owner", "uploader", "files", "bytes", "folder", "url", "file_names", "uploads"},
 		aliases:  map[string]string{"title": "share_title", "owner_name": "owner", "at": "time"},
 		subject:  mustTmpl("share_upload.subject", `New upload{{if .share_title}} to "{{.share_title}}"{{end}}`),
 		body: mustTmpl("share_upload.body", `Hello{{if .owner}} {{.owner}}{{end}},
 
-{{if .uploader}}{{.uploader}}{{else}}Someone{{end}} uploaded {{if .files}}{{.files}} file(s){{else}}files{{end}}{{if .bytes}} ({{bytes .bytes}}){{end}} through your file request{{if .share_title}} "{{.share_title}}"{{end}}{{if .folder}} into the folder "{{.folder}}"{{end}}.
+{{if .uploader}}{{.uploader}}{{else if several .uploads}}Several visitors or one visitor several times{{else}}Someone{{end}} uploaded {{if .files}}{{.files}} file(s){{else}}files{{end}}{{if .bytes}} ({{bytes .bytes}}){{end}}{{if several .uploads}} in {{.uploads}} uploads{{end}} through your file request{{if .share_title}} "{{.share_title}}"{{end}}{{if .folder}} into the folder "{{.folder}}"{{end}}.
 {{if .file_names}}
 Files: {{.file_names}}
 {{end}}{{if .url}}

@@ -127,6 +127,7 @@ type Service struct {
 	own map[[sha256.Size]byte]struct{}
 
 	wake      chan struct{}
+	ready     chan struct{} // closed when the loop has resealed what an earlier run left (tests)
 	stop      chan struct{}
 	done      chan struct{}
 	closeOnce sync.Once
@@ -157,6 +158,7 @@ func New(env *core.Env) (*Service, error) {
 		env:       env,
 		log:       log.With("component", "audit"),
 		wake:      make(chan struct{}, 1),
+		ready:     make(chan struct{}),
 		stop:      make(chan struct{}),
 		done:      make(chan struct{}),
 		mirrorSeq: -1,

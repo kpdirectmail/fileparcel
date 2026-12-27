@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -386,28 +387,64 @@ func TestRequires2FA(t *testing.T) {
 func TestFlowsSingleUseAndSweep(t *testing.T) {
 	now := time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC)
 	s := &Service{env: &core.Env{Clock: core.ClockFunc(func() time.Time { return now })}, flows: map[string]*flow{}}
-	id, err := s.putFlow(&flow{kind: flowLogin, userID: "usr_a"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	id := s.putFlow(&flow{kind: flowLogin, userID: "usr_a"})
 	if s.takeFlow(id, flowRegister) != nil {
 		t.Fatal("a login flow must not finish a registration")
 	}
 	if s.takeFlow(id, flowLogin) != nil {
 		t.Fatal("flows are single use (even after a wrong kind)")
 	}
-	stale, _ := s.putFlow(&flow{kind: flowLogin})
+	stale := s.putFlow(&flow{kind: flowLogin})
 	now = now.Add(FlowTTL)
 	if s.takeFlow(stale, flowLogin) != nil {
 		t.Fatal("expired flow accepted")
 	}
 	for range 3 {
-		_, _ = s.putFlow(&flow{kind: flowRegister})
+		s.putFlow(&flow{kind: flowRegister})
 	}
 	now = now.Add(FlowTTL + time.Second)
-	fresh, _ := s.putFlow(&flow{kind: flowRegister}) // sweeps the expired ones
+	fresh := s.putFlow(&flow{kind: flowRegister}) // sweeps the expired ones
 	if len(s.flows) != 1 || s.flows[fresh] == nil {
 		t.Fatalf("expired flows kept: %d", len(s.flows))
+	}
+}
+
+// A flood of sign-in pages from the internet keeps the table bounded and
+// ends neither an account's ceremony nor one of the local network.
+func TestFlowsOfOthersSurviveAFlood(t *testing.T) {
+	now := time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC)
+	s := &Service{env: &core.Env{Clock: core.ClockFunc(func() time.Time { return now })}, flows: map[string]*flow{}}
+	mine := s.putFlow(&flow{kind: flowRegister, userID: "usr_a"})
+	local := s.putFlow(&flow{kind: flowLogin})
+	first := s.putFlow(&flow{kind: flowLogin, internet: true})
+	now = now.Add(time.Second)
+	for i := range maxFlows - 1 {
+		s.flows[strconv.Itoa(i)] = &flow{kind: flowLogin, internet: true, expires: now.Add(FlowTTL)}
+	}
+	last := s.putFlow(&flow{kind: flowLogin, internet: true})
+	if len(s.flows) != maxFlows+2 {
+		t.Fatalf("%d ceremonies kept, want %d", len(s.flows), maxFlows+2)
+	}
+	if s.takeFlow(first, flowLogin) != nil {
+		t.Fatal("the oldest ceremony of the full group was kept")
+	}
+	for name, ok := range map[string]bool{"account": s.takeFlow(mine, flowRegister) != nil,
+		"local": s.takeFlow(local, flowLogin) != nil, "newest": s.takeFlow(last, flowLogin) != nil} {
+		if !ok {
+			t.Errorf("the %s ceremony is gone", name)
+		}
+	}
+	for range maxUserFlows + 5 {
+		s.putFlow(&flow{kind: flowLogin, userID: "usr_b"})
+	}
+	n := 0
+	for _, f := range s.flows {
+		if f.userID == "usr_b" {
+			n++
+		}
+	}
+	if n != maxUserFlows {
+		t.Fatalf("one account holds %d ceremonies, want %d", n, maxUserFlows)
 	}
 }
 

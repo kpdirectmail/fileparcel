@@ -22,6 +22,12 @@
 //	GET    /nodes/{id}/grants                        → []core.Grant (inherited ones first)
 //	POST   /nodes/{id}/grants core.GrantInput        → core.Grant (create or update)
 //	DELETE /nodes/{id}/grants/{gid}                  → 204
+//	GET    /nodes/{id}/lock                          → core.NodeLock (the password lock covering the item; 404 when none)
+//	POST   /nodes/{id}/lock core.LockInput           → core.Node (locked, and open for the caller)
+//	PATCH  /nodes/{id}/lock core.LockUpdate          → core.NodeLock (new password and/or hint)
+//	POST   /nodes/{id}/lock/open {password}          → core.NodeLock (open for this session or token)
+//	POST   /nodes/{id}/lock/close                    → 204
+//	POST   /nodes/{id}/lock/remove {password}        → core.Node (an ordinary item again)
 //	PUT    /nodes/{id}/star                          → 204
 //	DELETE /nodes/{id}/star                          → 204
 //	GET    /trash?cursor&limit&sort&desc&kind        → core.Page[core.Node] (newest first)
@@ -43,6 +49,8 @@
 // Permissions (404 for invisible nodes, 403 for insufficient rights), token
 // scopes (files:read / files:write) and audit entries are enforced by the
 // files service; the routes repeat the scope check as defense in depth.
+// What is inside an item locked with a password answers 423 node_locked until
+// the session has entered the password.
 //
 // HEAD requests reach the GET handlers (middleware.GetHead): they never
 // consume an archive ticket and never audit a download.
@@ -88,6 +96,10 @@ func Mount(api chi.Router, d *app.Deps) {
 		r.Get("/starred", h.starred)
 		r.Get("/shared-with-me", h.sharedWithMe)
 		r.With(mw.MaxBody(maxJSONBody)).Post("/archives", h.createArchive)
+		// Opening a lock changes nothing that is stored: it is part of reading.
+		r.With(mw.NoStore).Get("/nodes/{id}/lock", h.getLock)
+		r.With(mw.NoStore, mw.MaxBody(maxJSONBody)).Post("/nodes/{id}/lock/open", h.openLock)
+		r.With(mw.NoStore).Post("/nodes/{id}/lock/close", h.closeLock)
 	})
 
 	// Changes (token scope files:write).
@@ -105,6 +117,9 @@ func Mount(api chi.Router, d *app.Deps) {
 		// files:write even though it changes nothing a reader can see.
 		r.Put("/nodes/{id}/star", h.star(true))
 		r.Delete("/nodes/{id}/star", h.star(false))
+		r.With(mw.NoStore).Post("/nodes/{id}/lock", h.setLock)
+		r.With(mw.NoStore).Patch("/nodes/{id}/lock", h.updateLock)
+		r.With(mw.NoStore).Post("/nodes/{id}/lock/remove", h.removeLock)
 		r.Post("/trash/restore", h.restore)
 		r.Post("/trash/purge", h.purge)
 		r.Delete("/trash", h.emptyTrash)

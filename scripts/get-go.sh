@@ -2,13 +2,13 @@
 # Download a Go toolchain from go.dev into ~/sdk/goX.Y.Z, verifying its SHA-256
 # against the official release list (https://go.dev/dl/?mode=json&include=all).
 #
-# Usage: scripts/get-go.sh [-n|--dry-run] [-f|--force] VERSION     (e.g. 1.27.1 or go1.27.1)
+# Usage: scripts/get-go.sh [-n|--dry-run] [-f|--force] VERSION     (e.g. 1.27.5 or go1.27.5)
 #
 # POSIX sh; needs curl or wget, tar, and sha256sum or shasum.
 set -eu
 
 usage() {
-    echo "usage: $0 [-n|--dry-run] [-f|--force] VERSION   (e.g. 1.27.1)" >&2
+    echo "usage: $0 [-n|--dry-run] [-f|--force] VERSION   (e.g. 1.27.5)" >&2
     exit 2
 }
 

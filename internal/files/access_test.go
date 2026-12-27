@@ -89,6 +89,7 @@ func TestSubjectGrants(t *testing.T) {
 	expandQ := userQ
 	expandQ.Expand = true
 	sys := core.SystemPrincipal(core.ViaSocket)
+	e.settings.set(settingAdminAccess, false) // the override (on by default) is tested below
 
 	for _, c := range []struct {
 		name   string

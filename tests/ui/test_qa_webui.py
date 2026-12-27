@@ -507,20 +507,24 @@ def test_email_settings_send_a_test_email(new_page, roles_admin, owner_state, re
 
 def test_folder_picker_says_why_a_folder_cannot_be_shared(new_page, server, roles_admin, owner_state, request):
     """Finding: "Give folder access" said "You can't add items to this folder" for a folder the caller may edit
-    but not manage."""
-    role = create_role(roles_admin, unique("Picker"), "member")
-    member, pw = roles_admin.new_user("pick")
-    api = server.client()
-    api.login(member["username"], pw)
-    folder = api.ok("POST", f"/api/v1/nodes/{api.root_id()}/folders", {"name": f"Edit only {secrets.token_hex(3)}"})
-    api.ok("POST", f"/api/v1/nodes/{folder['id']}/grants", {"subject_type": "user", "subject_id": me_id(roles_admin), "role": "editor"})
-    page, watch = new_page(storage_state=owner_state)
-    page.goto(f"/admin/roles/{role['id']}?tab=folders")
-    page.get_by_role("button", name="Give folder access").click()
-    picker = page.get_by_role("dialog", name=re.compile("Folder for"))
-    picker.locator(".fp-picker-row", has_text=folder["name"]).click()
-    expect(picker.get_by_text("You don’t manage this folder, so you can’t share it with a role")).to_be_visible()
-    expect(picker.get_by_text("You can’t add items to this folder.")).to_have_count(0)
-    expect(picker.get_by_role("button", name="Choose this folder")).to_be_disabled()
-    picker.get_by_role("button", name="Cancel").click()
-    watch.assert_clean()
+    but not manage. An administrator manages every folder unless auth.admin_can_access_files is off."""
+    roles_admin.call("PATCH", "/api/v1/admin/settings", {"auth.admin_can_access_files": False})
+    try:
+        role = create_role(roles_admin, unique("Picker"), "member")
+        member, pw = roles_admin.new_user("pick")
+        api = server.client()
+        api.login(member["username"], pw)
+        folder = api.ok("POST", f"/api/v1/nodes/{api.root_id()}/folders", {"name": f"Edit only {secrets.token_hex(3)}"})
+        api.ok("POST", f"/api/v1/nodes/{folder['id']}/grants", {"subject_type": "user", "subject_id": me_id(roles_admin), "role": "editor"})
+        page, watch = new_page(storage_state=owner_state)
+        page.goto(f"/admin/roles/{role['id']}?tab=folders")
+        page.get_by_role("button", name="Give folder access").click()
+        picker = page.get_by_role("dialog", name=re.compile("Folder for"))
+        picker.locator(".fp-picker-row", has_text=folder["name"]).click()
+        expect(picker.get_by_text("You don’t manage this folder, so you can’t share it with a role")).to_be_visible()
+        expect(picker.get_by_text("You can’t add items to this folder.")).to_have_count(0)
+        expect(picker.get_by_role("button", name="Choose this folder")).to_be_disabled()
+        picker.get_by_role("button", name="Cancel").click()
+        watch.assert_clean()
+    finally:
+        roles_admin.call("PATCH", "/api/v1/admin/settings", {"auth.admin_can_access_files": True})

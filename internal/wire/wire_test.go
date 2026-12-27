@@ -76,7 +76,8 @@ func TestBuildAndRouter(t *testing.T) {
 	d.Audit.Record(pctx, core.AuditEntry{Action: core.ActSystemStop, Details: map[string]any{"k": 1}})
 	var n int
 	var via string
-	if err := d.DB.QueryRow(ctx, `SELECT count(*), max(actor_via) FROM audit_log`).Scan(&n, &via); err != nil || n != 2 || via != "offline" {
+	if err := d.DB.QueryRow(ctx, `SELECT count(*), max(actor_via) FROM audit_log WHERE action <> 'group.create'`). // the public workspace
+															Scan(&n, &via); err != nil || n != 2 || via != "offline" {
 		t.Fatalf("audit rows %d via %q err %v", n, via, err)
 	}
 	err = d.DB.Tx(ctx, func(tx *sql.Tx) error {

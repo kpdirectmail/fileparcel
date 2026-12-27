@@ -44,13 +44,17 @@ func (o *op) reload(id string) (*nodeRow, error) {
 	return o.withPerm(r)
 }
 
+// parentLock is the value of nodes.lock_id for a new node: everything in a
+// locked folder is locked (argument: the parent's id).
+const parentLock = `(SELECT p.lock_id FROM nodes p WHERE p.id = ?)`
+
 // insertFolder creates a live folder.
 func (o *op) insertFolder(spaceID, parentID, name, key string) (string, error) {
 	id := ids.New(ids.PrefixNode)
 	_, err := o.q.ExecContext(o.ctx, `INSERT INTO nodes
-		(id, space_id, parent_id, kind, name, name_key, size, created_at, updated_at, created_by, updated_by)
-		VALUES (?, ?, ?, 'folder', ?, ?, 0, ?, ?, ?, ?)`,
-		id, spaceID, parentID, name, key, o.ms, o.ms, o.uid(), o.uid())
+		(id, space_id, parent_id, kind, name, name_key, size, created_at, updated_at, created_by, updated_by, lock_id)
+		VALUES (?, ?, ?, 'folder', ?, ?, 0, ?, ?, ?, ?, `+parentLock+`)`,
+		id, spaceID, parentID, name, key, o.ms, o.ms, o.uid(), o.uid(), parentID)
 	if db.IsUnique(err) {
 		return "", conflictField("name", existsMsg(name))
 	}
@@ -75,7 +79,8 @@ func (o *op) freeName(parentID, name string, isDir bool) (string, string, error)
 
 // ensureDir returns the live folder name under parentID, creating it when
 // missing. A file with that name is never touched: the first free
-// "name (n)" folder is used instead (the same one for later calls).
+// "name (n)" folder is used instead (the same one for later calls). So is a
+// locked folder for a visitor of a file request, for whom it does not exist.
 func (o *op) ensureDir(spaceID, parentID, name string) (string, error) {
 	for n := 0; n <= maxNumbered; n++ {
 		cand := names.Numbered(name, n, true)
@@ -93,7 +98,7 @@ func (o *op) ensureDir(spaceID, parentID, name string) (string, error) {
 				Details: map[string]any{"parent_id": parentID}})
 			return id, nil
 		}
-		if c.kind == core.KindFolder {
+		if c.kind == core.KindFolder && !(c.locked && o.a.p.Via == core.ViaShare) {
 			return c.id, nil
 		}
 	}
@@ -148,7 +153,8 @@ func (svc *Service) MkdirAll(ctx context.Context, p *core.Principal, parentID, r
 	}
 	var out *nodeRow
 	err = svc.write(ctx, p, func(o *op) error {
-		parent, err := o.authorize(parentID, core.PermEdit, authOpt{})
+		// lockAny: the upload checked the lock when it started (Authorize).
+		parent, err := o.authorize(parentID, core.PermEdit, authOpt{lock: lockAny})
 		if err != nil {
 			return err
 		}
@@ -161,6 +167,9 @@ func (svc *Service) MkdirAll(ctx context.Context, p *core.Principal, parentID, r
 				return err
 			}
 		}
+		if err := o.checkUploadDir(parent, cur); err != nil {
+			return err
+		}
 		out, err = o.reload(cur)
 		return err
 	})
@@ -170,13 +179,29 @@ func (svc *Service) MkdirAll(ctx context.Context, p *core.Principal, parentID, r
 	return &out.Node, nil
 }
 
+// checkUploadDir refuses an upload whose path leads into a locked folder
+// that lies below the folder it was started in (parent) and is not open.
+func (o *op) checkUploadDir(parent *nodeRow, dirID string) error {
+	if dirID == parent.ID || parent.LockID != "" { // locks never nest
+		return nil
+	}
+	dir, err := o.mustNode(dirID)
+	if err != nil {
+		return err
+	}
+	return o.checkLock(dir, lockContent)
+}
+
 // blobRow is a committed blob as recorded in the blobs table, plus the
 // zip protection of the version that is about to use it (zipEnc,
-// file_versions.zip_encryption; "" = not a protected zip).
+// file_versions.zip_encryption; "" = not a protected zip) and, for a
+// version that existed before, the account it is charged to (nil = the
+// actor, in group spaces).
 type blobRow struct {
 	id, hash string
 	size     int64
 	zipEnc   string
+	payer    *sql.NullString
 }
 
 // validZipEnc reports whether enc is a value of file_versions.zip_encryption
@@ -213,15 +238,19 @@ func (o *op) blobInfo(id string) (*blobRow, error) {
 }
 
 // readHead returns the first bytes of a blob for MIME sniffing ([]byte{}
-// for an empty blob, nil when it cannot be read).
-func (svc *Service) readHead(ctx context.Context, blobID string, size int64) []byte {
+// for an empty blob, nil when it cannot be read — such as the content of a
+// locked file whose password was not entered).
+func (svc *Service) readHead(ctx context.Context, blobID string, size int64, lk lockRef) []byte {
 	if size == 0 {
 		return []byte{}
 	}
 	if svc.blobs == nil || blobID == "" {
 		return nil
 	}
-	r, err := svc.blobs.Open(ctx, blobID)
+	r, err := svc.openBlob(ctx, blobID, -1, lk)
+	if errors.Is(err, core.ErrNodeLocked) {
+		return nil
+	}
 	if err != nil {
 		svc.log.Warn("mime sniff: open blob", "blob", blobID, "err", err)
 		return nil
@@ -239,8 +268,9 @@ func (svc *Service) readHead(ctx context.Context, blobID string, size int64) []b
 }
 
 // thumbFor queues a thumbnail job for a new current version when enabled.
-func (o *op) thumbFor(nodeID, versionID, mime string, size int64) {
-	if size <= 0 || size > thumbs.MaxSourceBytes || !thumbs.Supported(mime) || o.svc.jobs == nil ||
+// Locked files (lockID) get none: it would show their content.
+func (o *op) thumbFor(nodeID, versionID, mime string, size int64, lockID string) {
+	if lockID != "" || size <= 0 || size > thumbs.MaxSourceBytes || !thumbs.Supported(mime) || o.svc.jobs == nil ||
 		!o.svc.settingBool(settingThumbnails, true) {
 		return
 	}
@@ -283,11 +313,13 @@ func (svc *Service) CommitFile(ctx context.Context, p *core.Principal, parentID,
 		return nil, err
 	}
 	fileName := segs[len(segs)-1]
-	mimeType := names.DetectMIME(fileName, m.MIME, svc.readHead(ctx, b.ID, b.Size))
+	mimeType := names.DetectMIME(fileName, m.MIME, svc.readHead(ctx, b.ID, b.Size, lockRef{}))
 
 	var out *nodeRow
 	err = svc.write(ctx, p, func(o *op) error {
-		parent, err := o.authorize(parentID, core.PermEdit, authOpt{})
+		// lockAny: the upload checked the lock when it started (Authorize),
+		// and storing the file needs only the lock's public key.
+		parent, err := o.authorize(parentID, core.PermEdit, authOpt{lock: lockAny})
 		if err != nil {
 			return err
 		}
@@ -307,6 +339,9 @@ func (svc *Service) CommitFile(ctx context.Context, p *core.Principal, parentID,
 			if dirID, err = o.ensureDir(parent.SpaceID, dirID, d); err != nil {
 				return err
 			}
+		}
+		if err := o.checkUploadDir(parent, dirID); err != nil {
+			return err
 		}
 		out, err = o.commit(parent.SpaceID, dirID, fileName, blob, mimeType, m.ClientMtime, c)
 		return err
@@ -342,6 +377,11 @@ func (o *op) commit(spaceID, dirID, name string, blob *blobRow, mime string, mti
 			if err != nil {
 				return nil, err
 			}
+			if cur.Locked { // a file with a password of its own
+				if err := o.checkLock(cur, lockContent); err != nil {
+					return nil, err
+				}
+			}
 			if blob.hash != "" && cur.ContentHash == blob.hash && cur.ZipEncryption == blob.zipEnc {
 				return o.withPerm(cur)
 			}
@@ -357,10 +397,10 @@ func (o *op) commit(spaceID, dirID, name string, blob *blobRow, mime string, mti
 	}
 	nodeID, verID := ids.New(ids.PrefixNode), ids.New(ids.PrefixVersion)
 	_, err = o.q.ExecContext(o.ctx, `INSERT INTO nodes (id, space_id, parent_id, kind, name, name_key, size, mime,
-		version_id, content_hash, client_mtime, created_at, updated_at, created_by, updated_by)
-		VALUES (?, ?, ?, 'file', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		version_id, content_hash, client_mtime, created_at, updated_at, created_by, updated_by, lock_id)
+		VALUES (?, ?, ?, 'file', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, `+parentLock+`)`,
 		nodeID, spaceID, dirID, name, key, blob.size, db.NullString(mime), verID, db.NullString(blob.hash),
-		db.NullMs(mtime), o.ms, o.ms, o.uid(), o.uid())
+		db.NullMs(mtime), o.ms, o.ms, o.uid(), o.uid(), dirID)
 	if db.IsUnique(err) {
 		return nil, conflictField("name", existsMsg(name))
 	}
@@ -370,24 +410,41 @@ func (o *op) commit(spaceID, dirID, name string, blob *blobRow, mime string, mti
 	if err := o.insertVersion(verID, nodeID, blob); err != nil {
 		return nil, err
 	}
+	if err := o.checkUploader(spaceID); err != nil {
+		return nil, err
+	}
 	r, err := o.reload(nodeID)
 	if err != nil {
 		return nil, err
 	}
 	o.audit(nodeAudit(core.ActFileUpload, &r.Node, versionDetails(blob,
 		map[string]any{"size": blob.size, "version_id": verID, "parent_id": dirID})))
-	o.thumbFor(nodeID, verID, mime, blob.size)
+	o.thumbFor(nodeID, verID, mime, blob.size, r.LockID)
 	return r, nil
 }
 
 // insertVersion inserts the file_versions row verID of nodeID for blob
-// (with its zip protection).
+// (with its zip protection). In a group space the version is charged to the
+// actor's own quota (charged_to; the caller checks it with checkUploader),
+// or stays charged to blob.payer.
 func (o *op) insertVersion(verID, nodeID string, blob *blobRow) error {
+	payer := o.uid()
+	if blob.payer != nil {
+		payer = db.NullString(blob.payer.String)
+	}
 	_, err := o.q.ExecContext(o.ctx, `INSERT INTO file_versions
-		(id, node_id, blob_id, size, content_hash, created_at, created_by, zip_encryption)
-		VALUES (?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''))`,
-		verID, nodeID, blob.id, blob.size, db.NullString(blob.hash), o.ms, o.uid(), blob.zipEnc)
-	return err
+		(id, node_id, blob_id, size, content_hash, created_at, created_by, zip_encryption, charged_to)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULLIF(?8, ''),
+			CASE (SELECT s.kind FROM nodes n JOIN spaces s ON s.id = n.space_id WHERE n.id = ?2) WHEN 'group' THEN ?9 END)`,
+		verID, nodeID, blob.id, blob.size, db.NullString(blob.hash), o.ms, o.uid(), blob.zipEnc, payer)
+	if err != nil {
+		return err
+	}
+	var locked bool
+	if err := o.q.QueryRowContext(o.ctx, `SELECT lock_id IS NOT NULL FROM nodes WHERE id = ?`, nodeID).Scan(&locked); err != nil {
+		return err
+	}
+	return o.touchBlob(blob.id, locked)
 }
 
 // addVersion makes blob the new current version of the file nodeID
@@ -416,8 +473,16 @@ func (o *op) addVersion(nodeID string, blob *blobRow, mime string, mtime *time.T
 	// Charged after the prune: the quota applies to what the transaction
 	// commits, so a version that pushes an old one out needs room only for
 	// the difference (a failure rolls the insert and the prune back).
-	if err := o.charge(n.SpaceID, blob.size, true); err != nil {
+	// Restoring a version adds nothing (its old row is gone), so it works for
+	// an account that is over its limit as well.
+	grows := action != core.ActFileVersionRestore
+	if err := o.charge(n.SpaceID, blob.size, grows); err != nil {
 		return nil, err
+	}
+	if grows {
+		if err := o.checkUploader(n.SpaceID); err != nil {
+			return nil, err
+		}
 	}
 	r, err := o.reload(nodeID)
 	if err != nil {
@@ -425,7 +490,7 @@ func (o *op) addVersion(nodeID string, blob *blobRow, mime string, mtime *time.T
 	}
 	o.audit(nodeAudit(action, &r.Node, versionDetails(blob,
 		map[string]any{"size": blob.size, "version_id": verID, "new_version": true})))
-	o.thumbFor(nodeID, verID, mime, blob.size)
+	o.thumbFor(nodeID, verID, mime, blob.size, r.LockID)
 	return r, nil
 }
 
@@ -439,21 +504,24 @@ func (svc *Service) Rename(ctx context.Context, p *core.Principal, id, name stri
 	}
 	// Authorize first, then sniff the content outside any transaction.
 	var pre *nodeRow
+	var lk lockRef
 	if err := svc.read(ctx, p, func(o *op) error {
 		var err error
-		pre, err = o.authorize(id, core.PermEdit, authOpt{})
+		if pre, err = o.authorize(id, core.PermEdit, authOpt{lock: lockItem}); err == nil {
+			lk = o.lockRefOf(pre)
+		}
 		return err
 	}); err != nil {
 		return nil, err
 	}
 	newMIME := ""
 	if pre.Kind == core.KindFile && names.MIMEFromName(nfc) != names.MIMEFromName(pre.Name) {
-		newMIME = names.DetectMIME(nfc, "", svc.readHead(ctx, pre.BlobID, pre.Size))
+		newMIME = names.DetectMIME(nfc, "", svc.readHead(ctx, pre.BlobID, pre.Size, lk))
 	}
 
 	var out *nodeRow
 	err = svc.write(ctx, p, func(o *op) error {
-		n, err := o.authorize(id, core.PermEdit, authOpt{})
+		n, err := o.authorize(id, core.PermEdit, authOpt{lock: lockItem})
 		if err != nil {
 			return err
 		}
@@ -481,7 +549,7 @@ func (svc *Service) Rename(ctx context.Context, p *core.Principal, id, name stri
 			return err
 		}
 		if n.Kind == core.KindFile && mime != n.MIME && n.ThumbBlobID == "" {
-			o.thumbFor(n.ID, n.VersionID, mime, n.Size)
+			o.thumbFor(n.ID, n.VersionID, mime, n.Size, n.LockID)
 		}
 		o.audit(nodeAudit(core.ActFileRename, &n.Node, map[string]any{"from": n.Name, "to": nfc}))
 		out, err = o.reload(n.ID)
@@ -516,7 +584,9 @@ func (o *op) destFolder(dest string) (*nodeRow, error) {
 // Conflicts (default fail): rename → "name (n)"; skip → item left in place
 // (omitted from the result); replace → an existing file is moved to the
 // trash first (folders cannot be replaced). An item that lies inside another
-// item of the request moves with it (and is omitted from the result).
+// item of the request moves with it (and is omitted from the result). A
+// locked item moves as a whole without its password; what is moved into a
+// locked folder gets its lock, what is taken out of one loses it (placeLock).
 func (svc *Service) Move(ctx context.Context, p *core.Principal, idList []string, dest string, c core.ConflictPolicy) ([]core.Node, error) {
 	list, err := checkIDs("ids", idList)
 	if err != nil {
@@ -557,7 +627,7 @@ func (svc *Service) Move(ctx context.Context, p *core.Principal, idList []string
 }
 
 func (o *op) moveOne(d *nodeRow, id string, c core.ConflictPolicy) (*nodeRow, error) {
-	n, err := o.authorize(id, core.PermEdit, authOpt{})
+	n, err := o.authorize(id, core.PermEdit, authOpt{lock: lockItem})
 	if err != nil {
 		return nil, err
 	}
@@ -616,6 +686,9 @@ func (o *op) moveOne(d *nodeRow, id string, c core.ConflictPolicy) (*nodeRow, er
 			FROM file_versions v JOIN sub ON v.node_id = sub.id`, n.ID).Scan(&total); err != nil {
 			return nil, err
 		}
+		if err := o.movePayer(n, d); err != nil {
+			return nil, err
+		}
 		if err := o.charge(d.SpaceID, total, true); err != nil {
 			return nil, err
 		}
@@ -634,9 +707,31 @@ func (o *op) moveOne(d *nodeRow, id string, c core.ConflictPolicy) (*nodeRow, er
 		}
 		return nil, err
 	}
+	if err := o.placeLock(n, d); err != nil {
+		return nil, err
+	}
 	o.audit(nodeAudit(core.ActFileMove, &n.Node, map[string]any{"from": n.ParentID, "to": d.ID, "name": name,
 		"to_space": d.SpaceID, "cross_space": cross}))
 	return o.reload(n.ID)
+}
+
+// movePayer says who pays for the versions of n's subtree once it is in d's
+// space (called before the space itself is charged). Out of a personal space
+// into a group folder its owner keeps paying, so the move changes nobody's
+// total; into a personal space the new owner pays; between group folders
+// whoever uploaded a version keeps paying for it.
+func (o *op) movePayer(n, d *nodeRow) error {
+	var payer any
+	switch {
+	case d.spaceKind != core.SpaceGroup:
+	case n.spaceKind == core.SpaceGroup:
+		return nil
+	default:
+		payer = db.NullString(n.spaceOwner)
+	}
+	_, err := o.q.ExecContext(o.ctx, subtreeSQL+` UPDATE file_versions SET charged_to = ?2 WHERE node_id IN (SELECT id FROM sub)`,
+		n.ID, payer)
+	return err
 }
 
 // Copy implements core.Files: copies ids (with their live subtrees) into
@@ -648,6 +743,8 @@ func (o *op) moveOne(d *nodeRow, id string, c core.ConflictPolicy) (*nodeRow, er
 // be replaced). Copying a folder into itself or a descendant is rejected.
 // An item that lies inside another item of the request is copied with it
 // only once. One call copies at most maxCopyNodes nodes in total (413).
+// Copying a locked item needs its password entered; the copy has the lock of
+// the folder it is put into, not the one of the original.
 func (svc *Service) Copy(ctx context.Context, p *core.Principal, idList []string, dest string, c core.ConflictPolicy) ([]core.Node, error) {
 	list, err := checkIDs("ids", idList)
 	if err != nil {
@@ -706,6 +803,9 @@ func (o *op) copyOne(d *nodeRow, id string, c core.ConflictPolicy, budget *int64
 	} else if in {
 		return nil, core.Invalid("dest", "a folder cannot be copied into itself or one of its subfolders")
 	}
+	if err := o.requireOpenWithin(n); err != nil {
+		return nil, err
+	}
 	name, key := n.Name, n.NameKey
 	ex, err := o.child(d.ID, key)
 	if err != nil {
@@ -726,6 +826,11 @@ func (o *op) copyOne(d *nodeRow, id string, c core.ConflictPolicy, budget *int64
 			}
 			if n.BlobID == "" {
 				return nil, core.Wrap(core.ErrCorrupt, "the file has no content", nil)
+			}
+			if old, err := o.mustNode(ex.id); err != nil {
+				return nil, err
+			} else if err := o.checkLock(old, lockContent); err != nil {
+				return nil, err
 			}
 			blob := &blobRow{id: n.BlobID, size: n.Size, hash: n.ContentHash, zipEnc: n.ZipEncryption}
 			return o.addVersion(ex.id, blob, n.MIME, n.ClientMtime, core.ActFileCopy)
@@ -749,7 +854,7 @@ func (o *op) copyOne(d *nodeRow, id string, c core.ConflictPolicy, budget *int64
 	}
 	src := &copySrc{id: n.ID, kind: n.Kind, name: name, key: key, mime: n.MIME, hash: n.ContentHash,
 		thumb: n.ThumbBlobID, blob: n.BlobID, zipEnc: n.ZipEncryption, size: n.Size, mtime: n.ClientMtime}
-	newID, err := o.copyNode(src, d.SpaceID, d.ID)
+	newID, err := o.copyNode(src, d.SpaceID, d.ID, d.LockID)
 	if err != nil {
 		return nil, err
 	}
@@ -764,7 +869,7 @@ func (o *op) copyOne(d *nodeRow, id string, c core.ConflictPolicy, budget *int64
 				return nil, err
 			}
 			for _, k := range kids {
-				id, err := o.copyNode(k, d.SpaceID, cur.dst)
+				id, err := o.copyNode(k, d.SpaceID, cur.dst, d.LockID)
 				if err != nil {
 					return nil, err
 				}
@@ -773,6 +878,9 @@ func (o *op) copyOne(d *nodeRow, id string, c core.ConflictPolicy, budget *int64
 				}
 			}
 		}
+	}
+	if err := o.checkUploader(d.SpaceID); err != nil {
+		return nil, err
 	}
 	r, err := o.reload(newID)
 	if err != nil {
@@ -809,20 +917,24 @@ func (o *op) copyChildren(parentID string) ([]*copySrc, error) {
 // copyNode inserts a copy of s below parentID and returns its id. Files get
 // one new version sharing the source blob and its zip protection (and
 // thumbnail; a copy of an image whose thumbnail is not there yet gets its
-// own thumbnail job).
-func (o *op) copyNode(s *copySrc, spaceID, parentID string) (string, error) {
+// own thumbnail job). lockID is the password lock of the destination.
+func (o *op) copyNode(s *copySrc, spaceID, parentID, lockID string) (string, error) {
 	if s.kind == core.KindFolder {
 		return o.insertFolder(spaceID, parentID, s.name, s.key)
 	}
 	if s.blob == "" {
 		return "", core.Wrap(core.ErrCorrupt, "“"+s.name+"” has no content", nil)
 	}
+	thumb := s.thumb
+	if lockID != "" {
+		thumb = ""
+	}
 	id, ver := ids.New(ids.PrefixNode), ids.New(ids.PrefixVersion)
 	if _, err := o.q.ExecContext(o.ctx, `INSERT INTO nodes (id, space_id, parent_id, kind, name, name_key, size, mime,
-		version_id, content_hash, client_mtime, created_at, updated_at, created_by, updated_by, thumb_blob_id)
-		VALUES (?, ?, ?, 'file', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		version_id, content_hash, client_mtime, created_at, updated_at, created_by, updated_by, thumb_blob_id, lock_id)
+		VALUES (?, ?, ?, 'file', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, spaceID, parentID, s.name, s.key, s.size, db.NullString(s.mime), ver, db.NullString(s.hash),
-		db.NullMs(s.mtime), o.ms, o.ms, o.uid(), o.uid(), db.NullString(s.thumb)); err != nil {
+		db.NullMs(s.mtime), o.ms, o.ms, o.uid(), o.uid(), db.NullString(thumb), db.NullString(lockID)); err != nil {
 		if db.IsUnique(err) {
 			return "", conflictField("name", existsMsg(s.name))
 		}
@@ -831,8 +943,8 @@ func (o *op) copyNode(s *copySrc, spaceID, parentID string) (string, error) {
 	if err := o.insertVersion(ver, id, &blobRow{id: s.blob, hash: s.hash, size: s.size, zipEnc: s.zipEnc}); err != nil {
 		return "", err
 	}
-	if s.thumb == "" {
-		o.thumbFor(id, ver, s.mime, s.size)
+	if thumb == "" {
+		o.thumbFor(id, ver, s.mime, s.size, lockID)
 	}
 	return id, nil
 }

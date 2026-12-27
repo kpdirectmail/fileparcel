@@ -222,7 +222,7 @@ build_from_source() {
     sh "$src/scripts/build.sh" "$@" host >/dev/null || status=$?
     case $status in
         0) ;;
-        3) die "building from source needs Go >= 1.26. Install it from https://go.dev/dl/ (or run \"sh $src/scripts/get-go.sh 1.27.1\", which installs into ~/sdk and is used even when an older go is on the PATH), or use a release zip that contains bin/." ;;
+        3) die "building from source needs Go >= 1.26. Install it from https://go.dev/dl/ (or run \"sh $src/scripts/get-go.sh 1.27.5\", which installs into ~/sdk and is used even when an older go is on the PATH), or use a release zip that contains bin/." ;;
         *) die "the build failed (exit $status); see the messages above" ;;
     esac
     BIN="$TMPBUILD/fileparcel"

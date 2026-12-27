@@ -383,6 +383,17 @@ func (s *Service) Create(ctx context.Context) (core.BlobWriter, error) {
 // CreateParted starts a blob of declared size written in PartSize parts
 // (see core.PartedBlob). The file is preallocated to its stored size.
 func (s *Service) CreateParted(ctx context.Context, size int64) (core.PartedBlob, error) {
+	return s.createParted(ctx, size, preallocate)
+}
+
+// CreatePartedSparse is CreateParted without the preallocation: the file
+// gets its size, but takes disk space only for the parts that arrive
+// (core.SparseBlobStore).
+func (s *Service) CreatePartedSparse(ctx context.Context, size int64) (core.PartedBlob, error) {
+	return s.createParted(ctx, size, func(f *os.File, n int64) error { return f.Truncate(n) })
+}
+
+func (s *Service) createParted(ctx context.Context, size int64, setSize func(*os.File, int64) error) (core.PartedBlob, error) {
 	if size < 0 {
 		return nil, core.Invalid("size", "size must not be negative")
 	}
@@ -396,7 +407,7 @@ func (s *Service) CreateParted(ctx context.Context, size int64) (core.PartedBlob
 		_, _, _ = s.remove(context.WithoutCancel(ctx), id, stateStaging)
 		return nil, e
 	}
-	if err := preallocate(f, StoredSize(size)); err != nil {
+	if err := setSize(f, StoredSize(size)); err != nil {
 		return fail(diskErr(err))
 	}
 	if size == 0 { // the single, empty, final segment
@@ -455,6 +466,27 @@ func (s *Service) OpenParted(ctx context.Context, blobID string) (core.PartedBlo
 // match the size recorded in the database and the header must name this
 // blob and its cipher (core.ErrCorrupt otherwise).
 func (s *Service) Open(ctx context.Context, blobID string) (core.BlobReader, error) {
+	return s.open(ctx, blobID, nil)
+}
+
+var _ core.KeyedBlobStore = (*Service)(nil)
+
+// OpenWithKey opens a committed blob with a data key the caller holds
+// (core.KeyedBlobStore): the content of files locked with a password, whose
+// key the server cannot unwrap (DESIGN §7.9). A wrong key fails the
+// authentication of the first segment read. dek is not retained.
+func (s *Service) OpenWithKey(ctx context.Context, blobID string, dek []byte) (core.BlobReader, error) {
+	if len(dek) == 0 {
+		return nil, core.Wrap(core.ErrCorrupt, "missing blob key", nil)
+	}
+	return s.open(ctx, blobID, dek)
+}
+
+// open opens a committed blob with dek, or with the blob's own wrapped key
+// when dek is nil. When the blob has none it answers ErrNodeLocked — after
+// checking what can be checked without the key, that the file is there and
+// has its header and its size, so that Verify notices a damaged one.
+func (s *Service) open(ctx context.Context, blobID string, dek []byte) (core.BlobReader, error) {
 	_, rel, err := blobPaths(blobID)
 	if err != nil {
 		return nil, err
@@ -474,21 +506,30 @@ func (s *Service) Open(ctx context.Context, blobID string) (core.BlobReader, err
 		return nil, corrupt(fmt.Sprintf("has unsupported segment size 2^%d", r.segLog2))
 	}
 	idRaw := idBytes(r.id)
-	dek, err := k.UnwrapDEK(idRaw, r.kekID, r.wrapped)
-	if err != nil {
-		return nil, err
+	if dek == nil {
+		if len(r.wrapped) == 0 {
+			f, err := s.openFile(rel)
+			if err != nil {
+				return nil, err
+			}
+			defer f.Close()
+			if _, err := checkFile(f, idRaw, r.cipher, r.size); err != nil {
+				return nil, err
+			}
+			return nil, core.ErrNodeLocked
+		}
+		if dek, err = k.UnwrapDEK(idRaw, r.kekID, r.wrapped); err != nil {
+			return nil, err
+		}
+		defer crypt.Zero(dek)
 	}
 	a, err := newAEAD(r.cipher, dek)
-	crypt.Zero(dek)
 	if err != nil {
 		return nil, err
 	}
-	f, err := s.root.Open(rel)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, corrupt("file is missing")
-	}
+	f, err := s.openFile(rel)
 	if err != nil {
-		return nil, fmt.Errorf("blobstore: %w", err)
+		return nil, err
 	}
 	rd, err := newReader(f, r.id, idRaw, r.cipher, a, r.size)
 	if err != nil {
@@ -496,6 +537,17 @@ func (s *Service) Open(ctx context.Context, blobID string) (core.BlobReader, err
 		return nil, err
 	}
 	return rd, nil
+}
+
+func (s *Service) openFile(rel string) (*os.File, error) {
+	f, err := s.root.Open(rel)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, corrupt("file is missing")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("blobstore: %w", err)
+	}
+	return f, nil
 }
 
 // Stat returns the info of a committed blob (ErrNotFound when missing or

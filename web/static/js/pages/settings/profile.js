@@ -173,6 +173,7 @@ function usageView(u) {
   const quota = Number(u?.quota_bytes) || 0;
   const trash = Number(u?.trash_bytes) || 0;
   const reserved = Number(u?.reserved_bytes) || 0;
+  const shared = Number(u?.shared_bytes) || 0;
   const ratio = quota > 0 ? used / quota : 0;
   const bar = progress({ value: quota > 0 ? used : null, max: quota > 0 ? quota : 1, label: quota > 0 ? `${bytes(used)} of ${bytes(quota)} used` : `${bytes(used)} used`, kind: ratio > 0.95 ? 'danger' : ratio > 0.8 ? 'warning' : 'primary' });
   if (quota <= 0) bar.el.querySelector('progress')?.remove();
@@ -180,6 +181,7 @@ function usageView(u) {
     bar.el,
     kv([
       ['Quota', quota > 0 ? `${bytes(quota)} (${pct(used, quota)} used)` : 'Unlimited'],
+      ['In group folders', shared ? `${bytes(shared)} (what you uploaded there counts towards your quota)` : null],
       ['In trash', trash ? `${bytes(trash)} (counts towards your quota until the trash is emptied)` : 'Nothing'],
       ['Uploading', reserved ? `${bytes(reserved)} reserved for uploads in progress` : null],
     ]));

@@ -41,6 +41,11 @@ const ACTIONS = /** @type {Record<string, [string, string]>} */ ({
   'file.purge': ['trash', 'Permanently deleted {t}'],
   'file.version_restore': ['history', 'Restored an earlier version of {t}'],
   'folder.create': ['folder-plus', 'Created folder {t}'],
+  'file.lock': ['lock', 'Locked {t} with a password'],
+  'file.lock_open': ['unlock', 'Opened {t} with its password'],
+  'file.lock_fail': ['alert-triangle', 'Entered a wrong password for {t}'],
+  'file.lock_change': ['key', 'Changed the password of {t}'],
+  'file.lock_remove': ['unlock', 'Removed the password of {t}'],
   'grant.set': ['users', 'Shared {t}'],
   'grant.remove': ['users', 'Removed access to {t}'],
   'archive.download': ['file-zip', 'Downloaded an archive'],
@@ -54,6 +59,7 @@ const ACTIONS = /** @type {Record<string, [string, string]>} */ ({
   'role.delete': ['shield', 'Deleted role {t}'],
   'group.role_set': ['users', 'Made a role a member of {t}'],
   'group.role_remove': ['users', 'Removed a role from {t}'],
+  'group.workspace_access': ['globe', 'Changed who can use {t}'],
   'network.funnel': ['globe', 'Changed Tailscale Funnel'],
   'network.serve': ['network', 'Changed Tailscale Serve'],
 });
@@ -113,7 +119,7 @@ export function describe(rec) {
     tone = 'warning';
     text = `${text} — denied`;
   }
-  if (rec.action === 'share.password_fail' || rec.action === 'auth.lockout') tone = 'warning';
+  if (rec.action === 'share.password_fail' || rec.action === 'file.lock_fail' || rec.action === 'auth.lockout') tone = 'warning';
   return { icon: ic, text, tone };
 }
 

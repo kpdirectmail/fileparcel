@@ -92,9 +92,9 @@ func init() {
 		Description: "How long sensitive actions stay unlocked after confirming your identity.",
 	})
 	settings.Register(settings.Def{
-		Key: "auth.admin_can_access_files", Section: "auth", Order: 110, Type: settings.TypeBool, Default: false,
+		Key: "auth.admin_can_access_files", Section: "auth", Order: 110, Type: settings.TypeBool, Default: true,
 		Label:       "Administrators can access all files",
-		Description: "Lets owners and admins manage every space; every such access is audited. Custom roles never get this.",
+		Description: "Lets owners and admins open and manage every group folder and everyone's files; every such access is audited. Items locked with a password stay closed to them. Custom roles never get this.",
 	})
 }
 

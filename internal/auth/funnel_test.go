@@ -3,10 +3,13 @@ package auth_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -300,5 +303,146 @@ func TestFunnelPrincipalsWithoutSecondFactor(t *testing.T) {
 	e.Settings.Put("funnel.require_2fa", false)
 	if p, _ := e.Auth.Authenticate(ingressRequest(core.IngressFunnel, sess, "")); !p.Full() {
 		t.Fatalf("require_2fa off: %+v", p)
+	}
+}
+
+// funnelSession signs user in over Funnel from an address of its own and
+// returns the principal (pending while a second factor is due).
+func funnelSession(t *testing.T, e *authtest.Env, user string, ip netip.Addr) (context.Context, *core.Principal) {
+	t.Helper()
+	ctx := core.WithIngress(context.Background(), &core.IngressInfo{Kind: core.IngressFunnel, ClientIP: ip, Host: "node.tail.ts.net"})
+	res, err := e.Auth.Login(ctx, core.LoginInput{Username: user, Password: pw},
+		core.ReqMeta{IP: ip, UserAgent: "funnel-test", Ingress: core.IngressFunnel})
+	if err != nil {
+		t.Fatalf("login of %s from %s: %v", user, ip, err)
+	}
+	r := ingressRequest(core.IngressFunnel, res.Token, "").WithContext(ctx)
+	r.RemoteAddr = netip.AddrPortFrom(ip, 1).String()
+	p, err := e.Auth.Authenticate(r)
+	if err != nil || p == nil {
+		t.Fatalf("session of %s: %v", user, err)
+	}
+	return core.WithPrincipal(ctx, p), p
+}
+
+func wrongCode(good string, i int) string {
+	if c := fmt.Sprintf("%06d", 100000+i); c != good {
+		return c
+	}
+	return "999999"
+}
+
+// Somebody who knows the password opens many pending sessions from many
+// addresses first and guesses the codes in parallel: the account's allowance
+// holds for all of them together, and the right code no longer helps.
+func TestFunnelCodeGuessesAreLimitedPerAccount(t *testing.T) {
+	e := authtest.New(t)
+	u := e.AddUser(t, "zoe", pw, core.RoleMember)
+	secret, recovery := enrollTOTP(t, e, "zoe")
+	type session struct {
+		ctx context.Context
+		p   *core.Principal
+	}
+	var ss []session
+	for i := range 60 {
+		ctx, p := funnelSession(t, e, "zoe", netip.MustParseAddr(fmt.Sprintf("2001:db8:%x::9", 0x100+i)))
+		ss = append(ss, session{ctx, p})
+	}
+	good := code(t, secret, e.Clock.Now())
+	var wg sync.WaitGroup
+	var checked, limited atomic.Int32
+	for i, s := range ss[:50] {
+		wg.Go(func() {
+			var err error
+			if i%2 == 0 {
+				_, err = e.Auth.VerifyTOTP(s.ctx, s.p, wrongCode(good, i))
+			} else {
+				_, err = e.Auth.VerifyRecovery(s.ctx, s.p, "aaaaa-aaaaa")
+			}
+			switch {
+			case isCode(err, core.ErrInvalid):
+				checked.Add(1)
+			case isCode(err, core.ErrRateLimited):
+				limited.Add(1)
+			default:
+				t.Errorf("guess %d: %v", i, err)
+			}
+		})
+	}
+	wg.Wait()
+	if checked.Load() != ratelimit.AuthFunnelUserBurst || limited.Load() != 40 {
+		t.Fatalf("%d codes checked, %d refused; want %d and 40", checked.Load(), limited.Load(), ratelimit.AuthFunnelUserBurst)
+	}
+	if _, err := e.Auth.VerifyTOTP(ss[50].ctx, ss[50].p, good); !isCode(err, core.ErrRateLimited) {
+		t.Fatalf("right code with the allowance used up: %v", err)
+	}
+	if _, err := e.Auth.VerifyRecovery(ss[51].ctx, ss[51].p, recovery[0]); !isCode(err, core.ErrRateLimited) {
+		t.Fatalf("right recovery code with the allowance used up: %v", err)
+	}
+	// Over the LAN the owner of the account signs in as always.
+	res := login(t, e, "zoe", pw)
+	p := authenticate(t, e, res.Token)
+	if _, err := e.Auth.VerifyTOTP(ctxWith(p), p, good); err != nil {
+		t.Fatalf("LAN sign-in: %v", err)
+	}
+	if got, _ := e.Users.Get(context.Background(), u.ID); got.FailedLogins != 0 {
+		t.Fatalf("Funnel guesses reached the lockout: %+v", got)
+	}
+}
+
+// A signed-in session over Funnel cannot guess the password or a code
+// without end either. That allowance is apart from the one of the sign-in
+// page, which anybody can use up.
+func TestFunnelStepUpGuessesAreLimited(t *testing.T) {
+	e := authtest.New(t)
+	e.Settings.Put("ratelimit.login_per_min", 1000)
+	e.AddUser(t, "yan", pw, core.RoleMember)
+	secret, _ := enrollTOTP(t, e, "yan")
+	ctx, p := funnelSession(t, e, "yan", funnelClient)
+	e.Clock.Advance(time.Minute)
+	res, err := e.Auth.VerifyTOTP(ctx, p, code(t, secret, e.Clock.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := e.Auth.Authenticate(ingressRequest(core.IngressFunnel, res.Token, ""))
+	if err != nil || full == nil || full.AuthLevel != core.AuthLevelFull {
+		t.Fatalf("full session: %+v %v", full, err)
+	}
+	ctx = core.WithPrincipal(funnelCtx(context.Background(), core.IngressFunnel), full)
+
+	// An outsider empties the sign-in allowance; stepping up still works.
+	for range ratelimit.AuthFunnelUserBurst + 1 {
+		_, _ = funnelLogin(e, "yan", "guess guess guess")
+	}
+	if err := e.Auth.Elevate(ctx, full, core.ElevateInput{Password: pw}); err != nil {
+		t.Fatalf("step-up while the sign-in allowance is used up: %v", err)
+	}
+
+	good := code(t, secret, e.Clock.Now())
+	for i := range ratelimit.AuthFunnelUserBurst {
+		switch i % 3 {
+		case 0:
+			err = e.Auth.Elevate(ctx, full, core.ElevateInput{TOTP: wrongCode(good, i)})
+		case 1:
+			err = e.Auth.Elevate(ctx, full, core.ElevateInput{Password: "guess guess guess"})
+		default:
+			err = e.Auth.ChangePassword(ctx, full, "guess guess guess", "another good passphrase 7")
+		}
+		if err == nil || isCode(err, core.ErrRateLimited) {
+			t.Fatalf("guess %d: %v", i, err)
+		}
+	}
+	for name, f := range map[string]func() error{
+		"code":     func() error { return e.Auth.Elevate(ctx, full, core.ElevateInput{TOTP: good}) },
+		"password": func() error { return e.Auth.Elevate(ctx, full, core.ElevateInput{Password: pw}) },
+		"change":   func() error { return e.Auth.ChangePassword(ctx, full, pw, "another good passphrase 7") },
+	} {
+		if err := f(); !isCode(err, core.ErrRateLimited) {
+			t.Fatalf("%s with the allowance used up: %v", name, err)
+		}
+	}
+	e.Clock.Advance(31 * time.Minute)
+	if err := e.Auth.Elevate(ctx, full, core.ElevateInput{Password: pw}); err != nil {
+		t.Fatalf("after half an hour: %v", err)
 	}
 }

@@ -1082,11 +1082,12 @@ func (f *Files) SysPrincipalFor(ctx context.Context, userID string) (*core.Princ
 	return &core.Principal{UserID: userID, Username: name, Role: core.Role(role), Via: core.ViaShare, AuthLevel: core.AuthLevelFull}, nil
 }
 
-// Usage implements core.Files (personal space: live bytes, quota).
+// Usage implements core.Files (personal space: live bytes, what the account
+// uploaded to group spaces, quota).
 func (f *Files) Usage(ctx context.Context, userID string) (*core.Usage, error) {
 	u := &core.Usage{UserID: userID}
 	var q sql.NullInt64
-	if err := f.env.DB.QueryRow(ctx, `SELECT quota_bytes FROM users WHERE id = ?`, userID).Scan(&q); err != nil {
+	if err := f.env.DB.QueryRow(ctx, `SELECT quota_bytes, shared_used_bytes FROM users WHERE id = ?`, userID).Scan(&q, &u.SharedBytes); err != nil {
 		return nil, core.NotFoundf("user not found")
 	}
 	if q.Valid && q.Int64 > 0 {
@@ -1097,6 +1098,7 @@ func (f *Files) Usage(ctx context.Context, userID string) (*core.Usage, error) {
 	if err != nil && !db.IsNoRows(err) {
 		return nil, err
 	}
+	u.UsedBytes += u.SharedBytes
 	return u, nil
 }
 
@@ -1226,8 +1228,8 @@ func (f *Files) CommitFile(ctx context.Context, p *core.Principal, parentID, rel
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO file_versions (id, node_id, blob_id, size, content_hash, created_at, created_by,
-				zip_encryption) VALUES (?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''))`,
-			verID, nodeID, b.ID, b.Size, b.ContentHash, now, p.UserID, m.ZipEncryption); err != nil {
+				zip_encryption, charged_to) VALUES (?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), `+payerSQL+`)`,
+			verID, nodeID, b.ID, b.Size, b.ContentHash, now, p.UserID, m.ZipEncryption, p.UserID, nodeID); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE spaces SET used_bytes = used_bytes + ? WHERE id = ?`, b.Size, parent.SpaceID)
@@ -1242,13 +1244,17 @@ func (f *Files) CommitFile(ctx context.Context, p *core.Principal, parentID, rel
 	return f.node(ctx, nodeID)
 }
 
+// payerSQL charges a version in a group space to its uploader (arguments:
+// uploader, node), like the real service.
+const payerSQL = `(SELECT ? FROM nodes n JOIN spaces s ON s.id = n.space_id WHERE n.id = ? AND s.kind = 'group')`
+
 func (f *Files) addVersion(ctx context.Context, p *core.Principal, nodeID string, b *core.BlobInfo, m core.FileMeta) (*core.Node, error) {
 	verID := ids.New(ids.PrefixVersion)
 	now := db.Ms(f.env.Now())
 	err := f.env.DB.Tx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO file_versions (id, node_id, blob_id, size, content_hash, created_at, created_by,
-				zip_encryption) VALUES (?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''))`,
-			verID, nodeID, b.ID, b.Size, b.ContentHash, now, p.UserID, m.ZipEncryption); err != nil {
+				zip_encryption, charged_to) VALUES (?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), `+payerSQL+`)`,
+			verID, nodeID, b.ID, b.Size, b.ContentHash, now, p.UserID, m.ZipEncryption, p.UserID, nodeID); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE nodes SET size = ?, version_id = ?, content_hash = ?, updated_at = ? WHERE id = ?`,

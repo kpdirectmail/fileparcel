@@ -107,8 +107,8 @@ FileParcel is a single program with no other dependencies: no database server, n
 
 Releases are published on the project's GitHub page, under
 [Releases](https://github.com/kpdirectmail/fileparcel/releases/latest). Each release is one zip file,
-`fileparcel-vN.zip` (for example `fileparcel-v1.zip`), with a checksum file `fileparcel-vN.zip.sha256` next
-to it. Download both into the same folder. The examples below use `fileparcel-v1.zip`; use the version you
+`fileparcel-vN.zip` (for example `fileparcel-v2.zip`), with a checksum file `fileparcel-vN.zip.sha256` next
+to it. Download both into the same folder. The examples below use `fileparcel-v2.zip`; use the version you
 downloaded.
 
 ### Check the download
@@ -116,22 +116,22 @@ downloaded.
 Check that the zip arrived complete and unchanged. On Linux:
 
 ```sh
-sha256sum -c fileparcel-v1.zip.sha256
+sha256sum -c fileparcel-v2.zip.sha256
 ```
 
 On macOS:
 
 ```sh
-shasum -a 256 -c fileparcel-v1.zip.sha256
+shasum -a 256 -c fileparcel-v2.zip.sha256
 ```
 
-Both print `fileparcel-v1.zip: OK` when the file is fine. If they print `FAILED`, download it again.
+Both print `fileparcel-v2.zip: OK` when the file is fine. If they print `FAILED`, download it again.
 
 After unpacking you can also check every file inside against the release's `SHA256SUMS` (on macOS use
 `shasum -a 256 -c SHA256SUMS`):
 
 ```sh
-cd fileparcel-v1 && sha256sum -c SHA256SUMS
+cd fileparcel-v2 && sha256sum -c SHA256SUMS
 ```
 
 You do not have to: `install.sh` checks the program it installs against `SHA256SUMS` by itself and stops
@@ -140,7 +140,7 @@ if it does not match.
 ### What is in the zip
 
 ```
-fileparcel-v1/
+fileparcel-v2/
 ├── install.sh  uninstall.sh      the installer and the uninstaller
 ├── README.md  LICENSE  NOTICE  VERSION
 ├── SHA256SUMS                    checksums of everything except src/
@@ -168,8 +168,8 @@ FileParcel is built from, and needs Go 1.26 or newer. If you have no Go, or an o
 downloads Go into `~/sdk` and checks it against Go's official checksums:
 
 ```sh
-sh scripts/get-go.sh 1.27.1          # in a git checkout
-sh src/scripts/get-go.sh 1.27.1      # in an unpacked release zip
+sh scripts/get-go.sh 1.27.5          # in a git checkout
+sh src/scripts/get-go.sh 1.27.5      # in an unpacked release zip
 ```
 
 A Go installed this way is used even when an older one is on your `PATH`. In a release zip,
@@ -182,8 +182,8 @@ A Go installed this way is used even when an older one is on your `PATH`. In a r
 Unpack the zip, go into it and run the installer as your normal user (no `sudo` needed):
 
 ```sh
-unzip fileparcel-v1.zip
-cd fileparcel-v1
+unzip fileparcel-v2.zip
+cd fileparcel-v2
 ./install.sh
 ```
 
@@ -511,7 +511,7 @@ responder.
   takes a while on such a small Pi. To get Go, run this in the unpacked zip, then `./install.sh`:
 
   ```sh
-  sh src/scripts/get-go.sh 1.27.1
+  sh src/scripts/get-go.sh 1.27.5
   ```
 
 ### Install on Fedora, RHEL, Rocky or AlmaLinux
@@ -1439,7 +1439,7 @@ With a **git checkout**: pull the new version, then run `docker compose build --
    and `--service none`, `--no-boot`, `--symlink PATH` or `--no-symlink` if you used them:
 
    ```sh
-   cd fileparcel-v1
+   cd fileparcel-v2
    ./install.sh --dir /mnt/ssd/fileparcel
    ```
 

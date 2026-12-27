@@ -23,6 +23,11 @@ func init() {
 		Type: settings.TypeInt, Default: 10, Min: 1, Max: 1000,
 		Label:       "Versions to keep",
 		Description: "Number of versions kept per file, including the current one. Older versions are deleted."})
+	settings.Register(settings.Def{Key: settingLockIdle, Section: "storage", Order: 60,
+		Type: settings.TypeInt, Default: 30, Min: 1, Max: 720,
+		Label: "Close opened password locks after (minutes)",
+		Description: "A file or folder locked with a password closes again when it has not been used for this long " +
+			"(and on sign-out, after 12 hours, or when the server restarts)."})
 	settings.Register(settings.Def{Key: settingZipCompression, Section: "storage", Order: 70,
 		Type: settings.TypeEnum, Default: "auto", Enum: []string{"auto", "store", "deflate"},
 		Label: "Zip compression",

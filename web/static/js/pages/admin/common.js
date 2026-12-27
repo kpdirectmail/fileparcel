@@ -17,7 +17,7 @@
  *   confirmRoleChange(u, role) / grantLocation(grant)        role change confirmation; "Team · Design / Reports"
  *   formDialog({title, fields, onSubmit})                    form in a modal; resolves onSubmit's result
  *   confirmTyped({title, message, expected})                 destructive confirmation that needs typing a word
- *   userPicker({label, name})                                search-as-you-type user combobox (admin)
+ *   userPicker({label, name})                                drop-down of the accounts with search (admin)
  *   quotaField({label, value})                               default / unlimited / custom size control
  *   ensureElevated()                                         step-up now (before long uploads / navigations)
  *   elevatedDownload(url)                                    HEAD-probe (elevation) then native download
@@ -683,9 +683,12 @@ export function confirmTyped(o) {
   });
 }
 
+/** Accounts a user picker lists at most; typing narrows them down. */
+const SHOWN = 50;
+
 /**
- * Search-as-you-type user picker (admin pages): GET /admin/users?q= with "View people", else (and on a 403)
- * GET /users/lookup?q=.
+ * Drop-down of the accounts with search-as-you-type (admin pages): GET /admin/users?q= with "View people", else (and
+ * on a 403) GET /users/lookup?q=. It opens on a click, on the arrow button and on ArrowDown, before anything is typed.
  * Behaves like a form control: value() is the selected user id ('' when nothing is picked).
  * @param {{label: string, name?: string, help?: string, required?: boolean, exclude?: string[], placeholder?: string,
  *   onPick?: (u: any) => void}} o
@@ -699,11 +702,24 @@ export function userPicker(o) {
   let results = [];
   let active = -1;
   let seq = 0;
+  const toggleBtn = iconButton({
+    icon: 'chevron-down',
+    label: 'Show everyone',
+    size: 'sm',
+    attrs: { tabindex: '-1' },
+    onClick: () => {
+      if (!list.hidden) { close(); return; }
+      input.focus();
+      lookUp();
+    },
+  });
+  toggleBtn.addEventListener('mousedown', (e) => e.preventDefault()); // keep focus in the input
   const c = field({
     label: o.label,
     name: o.name,
-    type: 'search',
-    help: o.help || 'Type at least 2 letters of a name, username or email.',
+    type: 'text',
+    suffix: toggleBtn,
+    help: o.help || 'Choose from the list, or type a name, username or email.',
     required: o.required,
     autocomplete: 'off',
     placeholder: o.placeholder || 'Search users…',
@@ -713,9 +729,11 @@ export function userPicker(o) {
   const list = h('ul', { class: 'picker-list', id: listId, hidden: true, attrs: { role: 'listbox', 'aria-label': o.label } });
   const chosen = h('div', { class: 'picker-chosen', hidden: true });
   c.el.classList.add('picker');
+  const box = /** @type {HTMLElement} */ (input.parentElement);
   append(c.el, list, chosen);
 
   const close = () => {
+    seq += 1; // a lookup still in flight must not open the list again
     list.hidden = true;
     input.setAttribute('aria-expanded', 'false');
     input.removeAttribute('aria-activedescendant');
@@ -737,12 +755,12 @@ export function userPicker(o) {
     close();
     chosen.hidden = false;
     replace(chosen, userCell(u), button({ label: 'Change', size: 'sm', variant: 'ghost', onClick: () => clear(true) }));
-    input.hidden = true;
+    box.hidden = true;
     o.onPick?.(u);
   };
   const clear = (/** @type {boolean} */ focus) => {
     picked = null;
-    input.hidden = false;
+    box.hidden = false;
     input.value = '';
     input.setCustomValidity('');
     chosen.hidden = true;
@@ -751,9 +769,9 @@ export function userPicker(o) {
   };
   const render = () => {
     const exclude = new Set(o.exclude || []);
-    const rows = results.filter((u) => u && u.id && !exclude.has(u.id)).slice(0, 12);
+    const rows = results.filter((u) => u && u.id && !exclude.has(u.id)).slice(0, SHOWN);
     if (!rows.length) {
-      replace(list, h('li', { class: 'picker-empty', attrs: { role: 'presentation' }, text: 'No matching users.' }));
+      replace(list, h('li', { class: 'picker-empty', attrs: { role: 'presentation' }, text: input.value.trim() ? 'No matching users.' : 'There is nobody to choose.' }));
     } else {
       replace(list, ...rows.map((u, i) => h('li', {
         id: `${listId}-${i}`,
@@ -769,13 +787,9 @@ export function userPicker(o) {
     input.setAttribute('aria-expanded', 'true');
     active = -1;
   };
-  const search = debounce(async () => {
+  const lookUp = async () => {
     const q = input.value.trim();
     const mine = ++seq;
-    if (q.length < 2) {
-      close();
-      return;
-    }
     try {
       // the account list needs "View people"; the directory search is what everyone else may use
       const lookup = () => api.get('/users/lookup', { query: { q }, handle: false });
@@ -785,13 +799,13 @@ export function userPicker(o) {
         res = await lookup();
       } else {
         try {
-          res = await api.get('/admin/users', { query: { q, limit: 12 }, handle: false });
+          res = await api.get('/admin/users', { query: { q: q || undefined, limit: SHOWN + (o.exclude || []).length }, handle: false });
         } catch (err) {
           if (!(err instanceof ApiError) || err.status !== 403) throw err;
           res = await lookup();
         }
       }
-      if (mine !== seq) return;
+      if (mine !== seq || document.activeElement !== input) return; // closed, or left, while it was in flight
       results = itemsOf(res);
       render();
     } catch (err) {
@@ -799,7 +813,9 @@ export function userPicker(o) {
       replace(list, h('li', { class: 'picker-empty', attrs: { role: 'presentation' }, text: errorMessage(err) }));
       list.hidden = false;
     }
-  }, 200);
+  };
+  const search = debounce(lookUp, 200);
+  input.addEventListener('click', () => { if (list.hidden) lookUp(); });
   input.addEventListener('input', () => {
     picked = null;
     // Typed text is not a choice: value() stays '' until an option is picked, so an optional picker would
@@ -809,7 +825,7 @@ export function userPicker(o) {
   });
   input.addEventListener('keydown', (e) => {
     const k = /** @type {KeyboardEvent} */ (e).key;
-    if (k === 'ArrowDown') { e.preventDefault(); if (list.hidden) search(); else setActive(active + 1); }
+    if (k === 'ArrowDown') { e.preventDefault(); if (list.hidden) lookUp(); else setActive(active + 1); }
     else if (k === 'ArrowUp') { e.preventDefault(); setActive(active - 1); }
     else if (k === 'Enter' && !list.hidden) {
       // Enter picks the highlighted option, or the only one shown
@@ -828,7 +844,7 @@ export function userPicker(o) {
     input,
     name: o.name,
     setError: (msg) => {
-      if (input.hidden && msg) clear(false);
+      if (box.hidden && msg) clear(false);
       c.setError(msg);
     },
     value: () => (picked ? picked.id : ''),
@@ -1726,9 +1742,12 @@ const ACTIONS = /** @type {Record<string, string>} */ ({
   'session.revoke': 'signed out a session', 'invite.create': 'created an invitation', 'invite.revoke': 'revoked an invitation', 'invite.accept': 'accepted an invitation',
   'group.create': 'created group', 'group.update': 'updated group', 'group.delete': 'deleted group', 'group.member_set': 'changed membership in', 'group.member_remove': 'removed a member from',
   'group.role_set': 'made a role a member of a group', 'group.role_remove': 'removed a role from a group',
+  'group.workspace_access': 'changed who can use',
   'role.create': 'created role', 'role.update': 'changed role', 'role.delete': 'deleted role',
   'file.upload': 'uploaded', 'file.download': 'downloaded', 'file.rename': 'renamed', 'file.move': 'moved', 'file.copy': 'copied', 'file.trash': 'moved to trash',
   'file.restore': 'restored', 'file.purge': 'permanently deleted', 'file.version_restore': 'restored a version of', 'folder.create': 'created folder',
+  'file.lock': 'locked with a password', 'file.lock_open': 'entered the password of', 'file.lock_fail': 'entered a wrong password for',
+  'file.lock_change': 'changed the password of', 'file.lock_remove': 'removed the password of',
   'grant.set': 'shared', 'grant.remove': 'stopped sharing', 'archive.download': 'downloaded an archive', 'share.create': 'created a share for', 'share.update': 'updated the share for',
   'share.revoke': 'revoked the share for', 'share.password_fail': 'entered a wrong share password for', 'request.upload': 'uploaded to a file request',
   'settings.change': 'changed setting', 'network.policy': 'changed the network access policy',

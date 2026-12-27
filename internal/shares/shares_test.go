@@ -1119,12 +1119,12 @@ func TestRecordAccessAndNotify(t *testing.T) {
 
 	// No mail without notify_owner, when notify is off, or when notify.events excludes uploads.
 	quiet, _ := f.create(alice, core.ShareInput{Kind: core.ShareRequest, NodeID: folder})
-	f.svc.RecordAccess(f.ctx, quiet, core.ShareAccess{Action: core.AccessUpload})
+	f.svc.RecordAccess(f.ctx, quiet, core.ShareAccess{Action: core.AccessUpload, Files: 1})
 	f.Settings.Put(settingNotifyEvents, []string{"security"})
-	f.svc.RecordAccess(f.ctx, s, core.ShareAccess{Action: core.AccessUpload})
+	f.svc.RecordAccess(f.ctx, s, core.ShareAccess{Action: core.AccessUpload, Files: 1})
 	f.Settings.Put(settingNotifyEvents, []string{NotifyTemplate})
 	f.Notify.On = false
-	f.svc.RecordAccess(f.ctx, s, core.ShareAccess{Action: core.AccessUpload})
+	f.svc.RecordAccess(f.ctx, s, core.ShareAccess{Action: core.AccessUpload, Files: 1})
 	_ = f.svc.Close()
 	if len(f.Notify.Sent()) != 1 {
 		t.Fatalf("unexpected mails: %+v", f.Notify.Sent())

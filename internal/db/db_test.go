@@ -44,6 +44,7 @@ func TestPragmas(t *testing.T) {
 		check(pool, "temp_store", 2)  // MEMORY
 		check(pool, "cache_size", -65536)
 		check(pool, "wal_autocheckpoint", 1000)
+		check(pool, "secure_delete", 1)
 	}
 	check(d.Reader(), "query_only", 1)
 	check(d.Writer(), "query_only", 0)

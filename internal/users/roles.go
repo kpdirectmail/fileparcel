@@ -1085,6 +1085,9 @@ func (s *Service) SetRoleGroup(ctx context.Context, by *core.Principal, roleID, 
 		if err != nil {
 			return err
 		}
+		if g.Everyone {
+			return core.Invalid("group_id", "everyone is in the public workspace; set there what the role may do in it")
+		}
 		var prev string
 		err = tx.QueryRowContext(ctx, `SELECT member_role FROM role_groups WHERE role_id = ? AND group_id = ?`, roleID, groupID).Scan(&prev)
 		switch {
@@ -1185,27 +1188,33 @@ func (s *Service) GroupsOf(ctx context.Context, userID string) ([]core.AccessGro
 			out = append(out, core.AccessGroup{GroupID: gid, Name: name, SpaceID: spaceID})
 		}
 		a := &out[len(out)-1]
+		a.Everyone = a.Everyone || m.source == sourceEveryone
 		m.mergeInto(&a.Role, &a.Direct, &a.DirectRole, &a.ViaRoles)
 	}
 	return out, rows.Err()
 }
 
-// membershipRow is one effective_group_members row (source "direct" or
-// "role", the role's id and name for the latter).
+// sourceEveryone is the source of the memberships of the public workspace in
+// effective_group_members (the others are "direct" and "role").
+const sourceEveryone = "everyone"
+
+// membershipRow is one effective_group_members row (source "direct",
+// "everyone" or "role", the role's id and name for the latter).
 type membershipRow struct {
 	role, source, roleID, roleName string
 }
 
 // mergeInto folds m into the fields of an effective membership: the
-// effective role (manager wins), the direct membership and its role, and the
+// effective role (the strongest wins), the direct membership and its role, and the
 // custom roles it comes through (core.AccessGroup, core.GroupMember).
 func (m membershipRow) mergeInto(eff *string, direct *bool, directRole *string, via *[]core.RoleRef) {
-	if *eff != core.GroupRoleManager {
+	if core.GroupRoleRank(m.role) > core.GroupRoleRank(*eff) {
 		*eff = m.role
 	}
 	switch {
 	case m.source == "direct":
 		*direct, *directRole = true, m.role
+	case m.source == sourceEveryone:
 	case !slices.ContainsFunc(*via, func(r core.RoleRef) bool { return r.ID == m.roleID }):
 		*via = append(*via, core.RoleRef{ID: m.roleID, Name: m.roleName, MemberRole: m.role})
 	}

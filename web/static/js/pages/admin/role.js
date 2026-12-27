@@ -529,7 +529,7 @@ export async function mount(root, ctx) {
 
     const addPeople = async () => {
       const exclude = [...rows.map((u) => u.id), ...(self?.id ? [self.id] : [])];
-      const picker = userPicker({ label: 'Person', name: 'user_id', required: true, exclude, help: 'Type at least 2 letters of a name, username or email. You cannot change your own role.' });
+      const picker = userPicker({ label: 'Person', name: 'user_id', required: true, exclude, help: 'Choose from the list, or type a name, username or email. You cannot change your own role.' });
       let changed = false;
       await formDialog({
         title: `Give people the role ${role.name}`,
@@ -772,7 +772,8 @@ export async function mount(root, ctx) {
       /** @type {any[]} */
       let groups;
       try {
-        groups = await getAll('/admin/groups');
+        // the public workspace has its own access per role (its page under Admin → Groups)
+        groups = (await getAll('/admin/groups')).filter((g) => !g.everyone);
       } catch (err) {
         toast.error(err);
         return;

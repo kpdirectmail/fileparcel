@@ -160,6 +160,7 @@ func newTestEnv(t *testing.T, unlocked bool) *testEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
+	<-te.svc.ready // its first pass would otherwise reseal under a test
 	te.env.Audit = te.svc
 	t.Cleanup(func() {
 		_ = te.svc.Close()

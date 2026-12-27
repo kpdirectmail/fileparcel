@@ -641,7 +641,7 @@ func TestSettleMDNSIsBounded(t *testing.T) {
 // short rolling deadline.
 func bodyTimeoutServer(t *testing.T, d time.Duration, readErr, ctxErr *atomic.Value) *httptest.Server {
 	t.Helper()
-	h := bodyTimeout(d)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := bodyTimeout(d, time.Minute)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reject": // refuses without touching the body
 			w.WriteHeader(http.StatusNotFound)
@@ -794,7 +794,7 @@ func TestBodyTimeoutSlowButSteadySenderAndBodylessRequest(t *testing.T) {
 func TestBodyTimeoutOverHTTP2(t *testing.T) {
 	const d = 300 * time.Millisecond
 	var readErr, ctxErr atomic.Value
-	h := bodyTimeout(d)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := bodyTimeout(d, time.Minute)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, err := io.ReadAll(r.Body); err != nil {
 			readErr.Store(err.Error())
 			w.WriteHeader(http.StatusRequestTimeout)

@@ -19,7 +19,9 @@ type actor struct {
 	userID  string
 	system  bool              // system principal without a user: PermOwner everywhere
 	adminOK bool              // owner/admin holding the admin scope, with auth.admin_can_access_files
-	groups  map[string]string // effective group id → GroupRoleMember | GroupRoleManager (direct or through the role)
+	groups  map[string]string // effective group id → the best GroupRole… (direct, through the role, or the public workspace)
+	holder  string            // whose opened password locks apply (lockHolder)
+	public  bool              // system helpers for public links: locked items do not exist for them
 	grants  map[string]core.Perm
 	anyGr   *bool // whether the user has any live grant at all
 	audited map[string]core.Perm
@@ -31,7 +33,7 @@ const viaJob core.AuthVia = "job"
 
 // systemActor is the actor of system-level operations (Sys helpers, jobs).
 func systemActor() *actor {
-	return &actor{p: core.SystemPrincipal(viaJob), system: true, groups: map[string]string{}}
+	return &actor{p: core.SystemPrincipal(viaJob), system: true, public: true, groups: map[string]string{}}
 }
 
 // newActor resolves p (nil → 401).
@@ -39,7 +41,7 @@ func (svc *Service) newActor(ctx context.Context, q querier, p *core.Principal) 
 	if p == nil {
 		return nil, core.ErrUnauthorized
 	}
-	a := &actor{p: p, userID: p.UserID, groups: map[string]string{}}
+	a := &actor{p: p, userID: p.UserID, groups: map[string]string{}, holder: lockHolder(p)}
 	if p.IsSystem() && p.UserID == "" {
 		a.system = true
 		return a, nil
@@ -53,13 +55,13 @@ func (svc *Service) newActor(ctx context.Context, q querier, p *core.Principal) 
 	// (HasScope is true for sessions, the admin socket and the offline CLI).
 	// It is compared with the built-in base role: custom roles are based on
 	// member or guest and never get it (DESIGN §6a).
-	if (p.Role == core.RoleOwner || p.Role == core.RoleAdmin) && p.HasScope(core.ScopeAdmin) {
-		a.adminOK = svc.settingBool(settingAdminAccess, false)
+	if (p.Role == core.RoleOwner || p.Role == core.RoleAdmin) && p.HasScope(core.ScopeAdmin) && !p.OwnAccessOnly {
+		a.adminOK = svc.settingBool(settingAdminAccess, false) // on unless changed; false when the setting cannot be read
 	}
 	// Memberships are effective ones: direct rows and those the account's
 	// custom role gives (role_groups), read from the database on every call
 	// so that a role change applies to the next request. A user may be in a
-	// group both ways; the manager membership wins.
+	// group more than one way; the strongest membership wins.
 	rows, err := q.QueryContext(ctx, `SELECT group_id, role FROM effective_group_members WHERE user_id = ?`, p.UserID)
 	if err != nil {
 		return nil, err
@@ -70,11 +72,25 @@ func (svc *Service) newActor(ctx context.Context, q querier, p *core.Principal) 
 		if err := rows.Scan(&g, &r); err != nil {
 			return nil, err
 		}
-		if a.groups[g] != core.GroupRoleManager {
+		if groupRolePerm(r) > groupRolePerm(a.groups[g]) {
 			a.groups[g] = r
 		}
 	}
 	return a, rows.Err()
+}
+
+// groupRolePerm is the permission a group membership gives on the group's
+// space.
+func groupRolePerm(role string) core.Perm {
+	switch role {
+	case core.GroupRoleManager:
+		return core.PermManage
+	case core.GroupRoleMember:
+		return core.PermEdit
+	case core.GroupRoleViewer:
+		return core.PermView
+	}
+	return core.PermNone
 }
 
 // spacePerm is the permission the space itself gives (no grants, no override).
@@ -85,12 +101,7 @@ func (a *actor) spacePerm(kind, owner, group string) core.Perm {
 	case kind == core.SpaceUser && owner != "" && owner == a.userID:
 		return core.PermOwner
 	case kind == core.SpaceGroup:
-		switch a.groups[group] {
-		case core.GroupRoleManager:
-			return core.PermManage
-		case core.GroupRoleMember:
-			return core.PermEdit
-		}
+		return groupRolePerm(a.groups[group])
 	}
 	return core.PermNone
 }
@@ -288,6 +299,9 @@ type authOpt struct {
 	// transaction of a call whose first pass already audited the override
 	// (purgeRoot's chunks). The permission is still checked.
 	noAdminAudit bool
+	// lock says what a password lock on the node means for this call: by
+	// default it must be open.
+	lock lockMode
 }
 
 // authorize loads id and checks that the actor holds need on it: 404 when
@@ -295,7 +309,8 @@ type authOpt struct {
 // but insufficient, 404 for trashed nodes unless allowed. API tokens need
 // files:read (need <= PermView) or files:write, unless opt.scope names the
 // scope. Access that only the admin override grants is audited
-// (admin.file_access).
+// (admin.file_access). A node covered by a password lock that the session
+// has not opened is refused with 423 (ErrNodeLocked), see lockMode.
 func (o *op) authorize(id string, need core.Perm, opt authOpt) (*nodeRow, error) {
 	r, err := o.loadNode(id)
 	if err != nil {
@@ -320,6 +335,9 @@ func (o *op) authorize(id string, need core.Perm, opt authOpt) (*nodeRow, error)
 	}
 	if eff < need {
 		return nil, forbiddenf("you need %s permission on %q", need, r.Name)
+	}
+	if err := o.checkLock(r, opt.lock); err != nil {
+		return nil, err
 	}
 	if natural < need && !opt.noAdminAudit {
 		o.adminAccess(r, need)
