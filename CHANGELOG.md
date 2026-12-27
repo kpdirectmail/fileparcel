@@ -3,6 +3,82 @@
 What changed in each version, newest first. To upgrade, see
 [Upgrade to a new version](docs/INSTALL.md#upgrade-to-a-new-version).
 
+## v4 (2026-12-27)
+
+A release of fixes. The whole program was checked again: file access, uploads, the network, backups, the command line, the
+installer and the web pages.
+
+### Read this before you upgrade
+
+- **Look at shared and locked folders that somebody moved into a team folder or the public workspace.** Before v4, a person
+  could share or lock a folder of their own and then move it there, although they may not share or lock anything in that place
+  (see the first fix). The upgrade changes nothing about folders that are there already.
+- The database is updated when v4 starts for the first time. Going back to v3 afterwards needs the backup that the upgrade
+  makes first.
+
+### Fixed: access
+
+- **Moving a folder could give people access that they must not have.** A shared or locked folder kept its access list, links
+  and password when it was moved into a team folder. What others put into it later was open to outsiders, or locked for its
+  owners. Such a move is now refused unless you may share or lock there.
+- **The trash moved along with a folder.** People at the new place could see and restore what the old owner had deleted. It now
+  stays in the trash of the old place.
+- **"Can edit" could become "can manage"** by moving an item within a space to a folder where the person has more rights.
+- People who may only view a folder could still open its deleted files if they knew the id.
+- The names of items in locked folders showed in some error messages and in the list of jobs.
+- Live updates of an account end at once when it is disabled or deleted.
+- An API token could read the internet addresses and browsers in its owner's activity list.
+- *My links* showed the current name of an item that you may not see any more.
+
+### Fixed: uploads and downloads
+
+- **An upload gave up after about 8 seconds without a connection**, or while the server restarted. It now waits and continues
+  by itself.
+- **Resuming with a file that was changed meanwhile** could store a mix of the old and the new version when both had the same
+  size. It is now refused.
+- A connection error while you resumed an upload made FileParcel forget the upload. A second tab offered to discard an upload
+  that was still running in the first.
+- Two files whose names differ only in upper and lower case replaced each other when they were uploaded together with
+  *replace*, or one was left out with *skip*. Both are kept now.
+- When your storage limit was reached at the end of an upload, the uploaded data was thrown away. Now you can make room and
+  finish it.
+- `files put` says what is stored when it ends early. `files get` sees a folder in the way before it downloads.
+
+### Fixed: backups and server
+
+- **A deep check of a backup could fill the disk**, because it copied every file first. It needs no extra space now.
+- **A backup that missed files looked fine.** When stored files are missing on the disk, the backup, the dashboard and
+  `fileparcel doctor` say so, and such a backup never pushes out a good one. They also warn when the full backups fail or are
+  old, and when the copy to another drive failed.
+- When the drive for the copies was not connected, the copy went into its empty folder on the system disk.
+- After a power cut, a file that had just been uploaded or replaced could be lost, because the database was not on the disk
+  yet. Uploading many small files takes a little longer because of this.
+- A schedule could stop for long when the disk was full or the clock was wrong at the start.
+- A small, specially made image could keep the server busy for hours.
+- An account or a group with very deeply nested folders could not be deleted.
+- Deleting files and opening folders is faster on servers with many files.
+
+### Fixed: network
+
+- After a start, Tailscale Serve and Funnel could stay off until you switched them on again.
+- The server gave itself a new certificate each time Wi-Fi or Tailscale connected late.
+- After a name clash, `fileparcel.local` stayed `fileparcel-2.local` until a restart. The server takes the name back now.
+- The list of addresses showed some that cannot work.
+
+### Fixed: installer
+
+- **An upgrade that failed or was stopped halfway could leave the server switched off.** It now starts the old version again.
+  When that is not possible, it names the backup and the command to restore it.
+- The upgrade checks that the new program fits on the disk before it stops the server.
+
+### Fixed: web pages
+
+- Holding the Delete key moved one file after another to the trash.
+- Moving, restoring or deleting more than 1,000 items at once failed, and so did starring some hundred.
+- A move that skipped files said that they were moved.
+- Resetting one setting, or saving one part of a user's page, threw away what you had typed in the others.
+- *Show in folder* now scrolls to the item in long folders.
+
 ## v3 (2026-12-27)
 
 ### Read this before you upgrade

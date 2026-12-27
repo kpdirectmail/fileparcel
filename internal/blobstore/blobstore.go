@@ -298,7 +298,9 @@ func (s *Service) remove(ctx context.Context, id string, from ...string) (bool, 
 		return false, 0, err
 	}
 	marked := false
-	err = s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
+	// Strict: the file goes next, and the database must not come back without
+	// this mark, nor with a reference to the blob that an earlier commit took away.
+	err = s.env.DB.Tx(db.Strict(ctx), func(tx *sql.Tx) error {
 		marked = false
 		var state string
 		err := tx.QueryRowContext(ctx, `SELECT state FROM blobs WHERE id = ?`, id).Scan(&state)
@@ -343,7 +345,8 @@ func (s *Service) finishDelete(ctx context.Context, id, rel string) (bool, int64
 		dir, _, _ := blobPaths(id)
 		_ = s.syncDir(dir)
 	}
-	res, err := s.env.DB.Exec(context.WithoutCancel(ctx), `DELETE FROM blobs WHERE id = ? AND state = 'deleting'`, id)
+	// Relaxed: if this is lost, the GC deletes the row again.
+	res, err := s.env.DB.Exec(db.Relaxed(context.WithoutCancel(ctx)), `DELETE FROM blobs WHERE id = ? AND state = 'deleting'`, id)
 	if err != nil {
 		return false, freed, fmt.Errorf("blobstore: delete row %s: %w", id, err)
 	}

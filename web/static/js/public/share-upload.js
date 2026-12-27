@@ -14,7 +14,8 @@
  * Selections larger than 1000 entries are sent as consecutive batches of at most 1000 entries (each is created,
  * uploaded and completed before the next one starts, so a very large drop never holds one huge reservation).
  * Parts are hashed with crypto.subtle (SHA-256 of the part plaintext) and sent with up to `parallel` requests in
- * flight; failed requests are retried with exponential backoff (1 s → 30 s, 6 tries) unless the error is final, and
+ * flight; failed requests are retried with exponential backoff (1 s → 30 s, 6 tries) unless the error is final, an
+ * outage is waited out without counting a try (upload/outage.js), and
  * a stalled request (no progress for 60 s) is aborted and retried.
  * XMLHttpRequest is used for the data requests because fetch() cannot report upload progress.
  * Picked and dropped items skip OS junk files and names the server would reject (upload/scan.js skipReason); a
@@ -24,6 +25,7 @@
  */
 import { api, ApiError } from '../core/api.js';
 import { skipReason, emptiedFolders } from '../upload/scan.js';
+import { waitOutage } from '../upload/outage.js';
 
 const MiB = 1024 * 1024;
 const BATCH_MAX = 1000;
@@ -185,7 +187,7 @@ export function transientError(e) {
 }
 
 /**
- * Retry `fn` on transient failures (transientError).
+ * Retry `fn` on transient failures (transientError). An outage is waited out and does not count as a try.
  * @template T
  * @param {() => Promise<T>} fn
  * @param {AbortSignal} signal
@@ -198,7 +200,13 @@ async function withRetry(fn, signal, onRetry) {
       return await fn();
     } catch (err) {
       const e = err instanceof ApiError ? err : new ApiError(0, 'network', err instanceof Error ? err.message : String(err));
-      if (e.aborted || signal.aborted || !transientError(e) || e.code === 'insecure' || attempt >= RETRIES) throw e;
+      if (e.aborted || signal.aborted || !transientError(e) || e.code === 'insecure') throw e;
+      if ((e.status === 0 || (e.status >= 502 && e.status <= 504)) && await waitOutage({ stop: () => signal.aborted })) {
+        if (signal.aborted) throw new ApiError(0, 'aborted', 'Upload cancelled');
+        attempt -= 1;
+        continue;
+      }
+      if (attempt >= RETRIES) throw e;
       onRetry?.(attempt, e);
       await sleep(Math.min(30_000, 1000 * 2 ** (attempt - 1)), signal);
     }
@@ -253,9 +261,11 @@ export async function entriesFromDataTransfer(dt) {
         out.skipped.push(rel);
         return;
       }
-      /** @type {File} */
-      const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
-      out.entries.push({ relPath: rel, kind: 'file', file, size: file.size });
+      // one file (or folder, below) that cannot be read is left out and listed; it does not stop the others
+      /** @type {File | null} */
+      const file = await new Promise((resolve, reject) => entry.file(resolve, reject)).catch(() => null);
+      if (file) out.entries.push({ relPath: rel, kind: 'file', file, size: file.size });
+      else out.skipped.push(rel);
       return;
     }
     if (!entry.isDirectory) return;
@@ -263,8 +273,12 @@ export async function entriesFromDataTransfer(dt) {
     /** @type {any[]} */
     const children = [];
     for (;;) {
-      /** @type {any[]} */
-      const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+      /** @type {any[] | null} */
+      const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject)).catch(() => null);
+      if (!batch) {
+        out.skipped.push(rel);
+        return;
+      }
       if (!batch.length) break;
       children.push(...batch);
     }

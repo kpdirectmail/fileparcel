@@ -1378,25 +1378,17 @@ func TestCopyToAcceptsTrailingSlash(t *testing.T) {
 	}
 }
 
-// TestRetentionOffIsDocumented: all four keep_* values at 0 keep every
-// backup (Policy.Disabled), the opposite of what "keep this many" reads
-// like, so the setting descriptions have to say so.
 // TestKeepFull: the limit for full backups applies on top of the rules, only
-// to scheduled full backups, and never costs the last good one.
+// to scheduled full backups.
 func TestKeepFull(t *testing.T) {
-	no := false
-	at := func(id string, h int, bad bool) *core.Backup {
-		b := &core.Backup{ID: id, CreatedAt: time.Unix(int64(h)*3600, 0)}
-		if bad {
-			b.VerifyOK = &no
-		}
-		return b
+	at := func(id string, h int) *core.Backup {
+		return &core.Backup{ID: id, CreatedAt: time.Unix(int64(h)*3600, 0)}
 	}
-	list := []*core.Backup{at("a", 1, false), at("d", 4, true), at("c", 3, false), at("b", 2, false)}
+	list := []*core.Backup{at("a", 1), at("d", 4), at("c", 3), at("b", 2)}
 	for _, tt := range []struct {
 		n    int
 		want string
-	}{{0, "abcd"}, {1, "cd"}, {2, "bcd"}, {3, "abcd"}, {9, "abcd"}} {
+	}{{0, "abcd"}, {1, "d"}, {2, "cd"}, {3, "bcd"}, {9, "abcd"}} {
 		keep := map[string]bool{"a": true, "b": true, "c": true, "d": true}
 		capFull(list, keep, tt.n)
 		got := ""
@@ -1510,6 +1502,9 @@ func TestHoldsUnlocked(t *testing.T) {
 	}
 }
 
+// TestRetentionOffIsDocumented: all four keep_* values at 0 keep every
+// backup (Policy.Disabled), the opposite of what "keep this many" reads
+// like, so the setting descriptions have to say so.
 func TestRetentionOffIsDocumented(t *testing.T) {
 	if !(Policy{}).Disabled() {
 		t.Fatal("a zero policy must keep everything")

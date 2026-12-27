@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"fileparcel/internal/core"
+	"fileparcel/internal/db"
 	"fileparcel/internal/thumbs"
 )
 
@@ -123,6 +124,7 @@ func (svc *Service) jobThumbs(ctx context.Context, j core.JobHandle) error {
 	if err != nil {
 		return err
 	}
+	ctx = db.Relaxed(ctx) // a thumbnail that a power cut takes back is made again or missing, no more
 	bw, err := svc.blobs.Create(ctx)
 	if err != nil {
 		return err

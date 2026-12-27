@@ -116,7 +116,11 @@ export async function mount(root, ctx) {
    */
   const credentials = () => mayManageAccount(user, { need: 'users.credentials', role: customRole() });
 
-  const draw = () => {
+  /** The cards with a form: saving one redraws only that one, so nothing typed into the other is lost. */
+  let profileEl = /** @type {HTMLElement} */ (/** @type {unknown} */ (null));
+  let roleEl = /** @type {HTMLElement} */ (/** @type {unknown} */ (null));
+
+  const drawHeader = () => {
     const name = user.display_name || user.username;
     setTitle(name);
     replace(headerSlot);
@@ -130,6 +134,12 @@ export async function mount(root, ctx) {
       actions: isSelf() ? h('a', { class: 'btn btn--secondary', href: '/settings/profile' }, icon('user'), h('span', { text: 'Your profile' }))
         : rootId ? h('a', { class: 'btn btn--secondary', href: `/files/${encodeURIComponent(rootId)}` }, icon('folder-open'), h('span', { text: 'Open files' })) : null,
     });
+  };
+
+  const draw = () => {
+    drawHeader();
+    profileEl = profileCard();
+    roleEl = roleCard();
     const creds = credentials();
     const sessionsBody = h('div', { class: 'stack-sm' }, creds ? skeleton(2)
       : isSelf() ? h('p', { class: 'muted text-sm' }, 'Your own sessions are under ', h('a', { href: '/settings/sessions', text: 'Settings → Sessions' }), '.')
@@ -144,7 +154,7 @@ export async function mount(root, ctx) {
       locked() ? alertEl('warning', 'Sign-in is locked', `Too many failed sign-in attempts. Locked until ${dateTime(user.locked_until)}.`,
         manage ? button({ label: 'Unlock now', size: 'sm', icon: 'unlock', onClick: () => simple('unlock', 'Sign-in unlocked') }) : null) : null,
       h('div', { class: 'settings-grid' },
-        h('div', { class: 'stack' }, profileCard(), roleCard(), accessCard()),
+        h('div', { class: 'stack' }, profileEl, roleEl, accessCard()),
         h('div', { class: 'stack' }, securityCard(),
           can('users.credentials') ? card({ title: 'Sessions', body: sessionsBody, headerActions: creds ? signOutAllBtn() : null }) : null)),
       dangerCard());
@@ -179,7 +189,10 @@ export async function mount(root, ctx) {
       onSubmit: async (v) => {
         user = await patch({ display_name: String(v.display_name).trim(), email: String(v.email).trim() });
         toast.success('Profile saved');
-        draw();
+        drawHeader();
+        const old = profileEl;
+        profileEl = profileCard();
+        old.replaceWith(profileEl);
       },
     });
     return card({ title: 'Profile', body: h('div', { class: 'stack' }, head, f.el) });
@@ -273,7 +286,12 @@ export async function mount(root, ctx) {
         toast.success('Access updated');
         // a new role changes what the account can reach
         if (changes.role_id) await load();
-        else draw();
+        else {
+          drawHeader();
+          const old = roleEl;
+          roleEl = roleCard();
+          old.replaceWith(roleEl);
+        }
       },
     });
     return card({ title: 'Role & storage', body: h('div', { class: 'stack' }, quotaNow, f.el) });

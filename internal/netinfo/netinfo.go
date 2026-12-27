@@ -420,8 +420,18 @@ func (s *Service) URLs(ctx context.Context) ([]core.AccessURL, error) {
 		sysHost: sn.sysHost,
 		extra:   append(s.settingStrings("tls.extra_sans"), s.settingStrings(KeyExtraHosts)...),
 	}
+	if s.env != nil && s.env.Config != nil {
+		in.binds = s.env.Config.Server.Bind
+	}
+	isTS := func(ni core.NetInterface) bool { return ni.Kind == core.IfTailscale || ni.Kind == core.IfHeadscale }
+	isLocal := func(ni core.NetInterface) bool { return RoleOf(ni) == core.VPNRoleLocal }
+	hasTS := slices.ContainsFunc(sn.ifaces, isTS) // without one Tailscale delivers to 127.0.0.1
 	in.mdnsName, in.mdnsPublished = s.mdnsName()
-	if ts := sn.ts; ts != nil && ts.Running && ts.DNSName != "" && magicDNSOffered(sn.ifaces) {
+	if !listensOnAny(in.binds, sn.ifaces, isLocal) { // the names lead to the local network's addresses
+		in.mdnsPublished, in.sysHost = false, ""
+	}
+	if ts := sn.ts; ts != nil && ts.Running && ts.DNSName != "" && magicDNSOffered(sn.ifaces) &&
+		(!hasTS || listensOnAny(in.binds, sn.ifaces, isTS)) {
 		in.magicDNS, in.magicKind = ts.DNSName, ts.Kind
 		for _, ni := range sn.ifaces {
 			if ni.Kind == core.IfTailscale || ni.Kind == core.IfHeadscale {
@@ -437,6 +447,9 @@ func (s *Service) URLs(ctx context.Context) ([]core.AccessURL, error) {
 	if ref := s.certs.Load(); ref != nil && ref.c != nil {
 		c := ref.c
 		in.trusted = func(host string) bool { return c.PubliclyTrusted(host) }
+		if u, ok := c.(interface{ UncoveredNames() []string }); ok {
+			in.uncovered = u.UncoveredNames()
+		}
 	}
 	return buildURLs(in), nil
 }

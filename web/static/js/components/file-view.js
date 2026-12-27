@@ -508,6 +508,7 @@ export function fileView(opts) {
         emit();
         return;
       case 'Delete':
+        if (e.repeat) return;
         if (opts.onDelete) {
           e.preventDefault();
           ensureSelected(i);
@@ -630,13 +631,14 @@ export function fileView(opts) {
     setItems(next, o = {}) {
       const prevCursor = cursor;
       const prevId = items[cursor]?.id;
+      const anchorId = items[anchor]?.id; // a range starts at an item, not at the row it was in
       items = next || [];
       indexOf = new Map(items.map((n, i) => [n.id, i]));
       for (const id of [...selected]) if (!indexOf.has(id)) selected.delete(id);
       if (o.keepCursor && prevId && indexOf.has(prevId)) cursor = /** @type {number} */ (indexOf.get(prevId));
       else if (!o.keepCursor) cursor = 0;
       cursor = Math.max(0, Math.min(cursor, items.length - 1));
-      if (anchor >= items.length) anchor = -1;
+      anchor = anchorId === undefined ? -1 : indexOf.get(anchorId) ?? -1;
       loading = false;
       loadingEl.hidden = true;
       vl.el.removeAttribute('aria-busy');

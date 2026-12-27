@@ -193,6 +193,24 @@ func (sr *shareReq) record(r *http.Request, action, nodeID string, bytes int64) 
 	sr.d.Shares.RecordAccess(r.Context(), sr.s, a)
 }
 
+// public is publicShare with uploads offered only while the creator of the
+// link may still add files there: after a change to their access every upload
+// would be refused, once the visitor has chosen the files.
+func (sr *shareReq) public(r *http.Request) core.PublicShare {
+	s := publicShare(sr.s, sr.node)
+	if !s.AllowUpload {
+		return s
+	}
+	p, err := sr.owner(r)
+	if err == nil {
+		_, err = sr.d.Files.Authorize(r.Context(), p, sr.s.NodeID, core.PermEdit)
+	}
+	if errors.Is(err, core.ErrForbidden) || errors.Is(err, core.ErrNotFound) {
+		s.AllowUpload = false
+	}
+	return s
+}
+
 // publicShare is the anonymous view of a share.
 func publicShare(s *core.Share, n *core.Node) core.PublicShare {
 	return core.PublicShare{
@@ -269,7 +287,7 @@ func page(w http.ResponseWriter, r *http.Request) {
 	title := s.Title
 	if sr.hasAccess(r) {
 		n := publicNode(*sr.node, s)
-		data.Share, data.Node = publicShare(s, sr.node), &n
+		data.Share, data.Node = sr.public(r), &n
 		if title == "" {
 			title = sr.node.Name
 		}
@@ -293,7 +311,7 @@ func info(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n := publicNode(*sr.node, sr.s)
-	out := core.PublicShareInfo{Share: publicShare(sr.s, sr.node), Node: &n}
+	out := core.PublicShareInfo{Share: sr.public(r), Node: &n}
 	if sr.node.IsDir() && canList(sr.s) {
 		pg, err := sr.listPage(r, sr.node.ID)
 		if err != nil {

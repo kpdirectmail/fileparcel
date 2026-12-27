@@ -15,6 +15,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"testing"
+	"time"
 
 	"golang.org/x/image/bmp"
 )
@@ -645,5 +646,62 @@ func TestPNGTransparentGrayBudget(t *testing.T) {
 			t.Errorf("%s: MIME %s", c.name, th.MIME)
 		}
 		decodeThumb(t, th)
+	}
+}
+
+// manyScans is a valid gray progressive JPEG of side×side pixels with the
+// given number of empty scans, each of which covers the whole image: a file
+// of a few kilobytes that keeps the decoder busy for as long as it likes.
+func manyScans(side, scans int) []byte {
+	var body bytes.Buffer // one scan: "end of band" runs over every block
+	var acc, n uint
+	put := func(v, bits uint) {
+		for i := int(bits) - 1; i >= 0; i-- {
+			acc = acc<<1 | v>>uint(i)&1
+			if n++; n == 8 {
+				body.WriteByte(byte(acc))
+				if byte(acc) == 0xff {
+					body.WriteByte(0)
+				}
+				acc, n = 0, 0
+			}
+		}
+	}
+	for left := (side + 7) / 8 * ((side + 7) / 8); left > 0; left -= 32767 {
+		put(0, 1)
+		put(0x3fff, 14)
+	}
+	for n != 0 {
+		put(1, 1)
+	}
+	var o bytes.Buffer
+	o.Write([]byte{0xff, 0xd8, 0xff, 0xdb, 0, 67, 0})
+	o.Write(bytes.Repeat([]byte{1}, 64))
+	o.Write([]byte{0xff, 0xc2, 0, 11, 8, byte(side >> 8), byte(side), byte(side >> 8), byte(side), 1, 1, 0x11, 0})
+	o.Write([]byte{0xff, 0xc4, 0, 20, 0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xe0}) // one code: a run of 2^14
+	for range scans {
+		o.Write([]byte{0xff, 0xda, 0, 8, 1, 1, 0x00, 1, 63, 0x00})
+		o.Write(body.Bytes())
+	}
+	o.Write([]byte{0xff, 0xd9})
+	return o.Bytes()
+}
+
+// The context ends the decoding itself, not only the steps around it.
+func TestGenerateStopsWithTheContext(t *testing.T) {
+	small := manyScans(1000, 3)
+	if _, err := Generate(context.Background(), bytes.NewReader(small), int64(len(small)), Options{}); err != nil {
+		t.Fatalf("the test image is not valid: %v", err)
+	}
+	img := manyScans(3000, 30000)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := Generate(ctx, bytes.NewReader(img), int64(len(img)), Options{})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err %v", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("a %d byte image kept the decoder busy for %v", len(img), d)
 	}
 }

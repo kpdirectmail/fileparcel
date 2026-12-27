@@ -229,10 +229,51 @@ func (svc *Service) leafNeedsRenewal(st *state, force bool) (bool, string) {
 		return true, "validity_changed"
 	}
 	want, _ := svc.desiredSANs(st.ca)
-	if !want.equal(sansOf(leaf)) {
+	if have := sansOf(leaf); !want.equal(have) && (svc.exactSANs.Load() || !coveredBy(want, have)) {
 		return true, "sans_changed"
 	}
 	return false, ""
+}
+
+// coveredBy reports whether a leaf for have still serves want: it names
+// everything in want, and the rest is only what comes and goes with the
+// network — addresses, the MagicDNS name, and the numbered name mDNS takes
+// while the configured one is in use. FileParcel starts before Wi-Fi and
+// Tailscale are up and laptops sleep: a new certificate each time would cost
+// a new key and, for a moment, the address people are using. What is left
+// over goes with the next certificate.
+func coveredBy(want, have sanSet) bool {
+	for _, n := range want.DNS {
+		if !slices.Contains(have.DNS, n) {
+			return false
+		}
+	}
+	for _, ip := range want.IPs {
+		if !slices.Contains(have.IPs, ip) {
+			return false
+		}
+	}
+	for _, n := range have.DNS {
+		if slices.Contains(want.DNS, n) || strings.HasSuffix(n, ".ts.net") {
+			continue
+		}
+		host, isLocal := strings.CutSuffix(n, ".local")
+		i := strings.LastIndexByte(host, '-')
+		if !isLocal || i < 1 || strings.Trim(host[i+1:], "0123456789") != "" || !slices.Contains(want.DNS, host[:i]+".local") {
+			return false
+		}
+	}
+	return true
+}
+
+// leafExpired reports whether the leaf is outside its validity.
+func (svc *Service) leafExpired() bool {
+	st := svc.snapshot()
+	if st.leaf == nil || st.leaf.Leaf == nil {
+		return false
+	}
+	now := svc.env.Now()
+	return now.After(st.leaf.Leaf.NotAfter) || now.Before(st.leaf.Leaf.NotBefore)
 }
 
 // UncoveredNames returns the wanted SAN entries the local CA may not sign
@@ -288,6 +329,14 @@ func (svc *Service) warnUncovered(dropped []string) {
 		return
 	}
 	if len(dropped) == 0 {
+		return
+	}
+	if !slices.ContainsFunc(dropped, func(n string) bool { ip, err := netip.ParseAddr(n); return err != nil || ip.Is4() }) {
+		// Internet providers hand out new IPv6 prefixes now and then. The CA
+		// only signs for those it was made with, and making a new CA each time
+		// would mean installing it on every device again.
+		svc.log.Info("some IPv6 addresses are not in the local certificate, because they are newer than the local CA: "+
+			"use the server's name or its IPv4 address instead", "addresses", dropped)
 		return
 	}
 	svc.log.Warn("names left out of the local certificate: not permitted by the local CA's name constraints "+
@@ -385,6 +434,7 @@ func (svc *Service) issueLeaf(ctx context.Context, ca *x509.Certificate) (*tls.C
 		svc.log.Warn("cannot move the new server key into place; it is kept as "+fileLeafKeyNext, "err", err)
 	}
 	svc.pendingRenew.Store(false)
+	svc.exactSANs.Store(false)
 	svc.log.Info("local server certificate issued", "names", sans.strings(), "not_after", notAfter.Format(time.RFC3339))
 	// The CA is sent with the leaf so a client that pins it (--fingerprint)
 	// receives the certificate it pinned; verifyPinned then uses it as the
@@ -433,6 +483,7 @@ func (svc *Service) RenewLocal(ctx context.Context, force bool) error {
 		// already-filtered desired set and issueLeaf is never reached.
 		_, dropped := svc.desiredSANs(st.ca)
 		svc.warnUncovered(dropped)
+		svc.exactSANs.Store(false)
 		return nil
 	}
 	leaf, err := svc.issueLeaf(ctx, st.ca)

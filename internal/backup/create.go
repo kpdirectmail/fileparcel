@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -335,6 +336,7 @@ func (s *Service) create(ctx context.Context, p createParams, h core.JobHandle) 
 	}
 
 	fin := s.env.Now()
+	lost := s.lostBlobs(auditCtx, res.manifest.MissingBlobs)
 	copyTo := p.CopyTo
 	if copyTo == "" && s.env.Settings != nil {
 		copyTo = copyToDir(s.env.Settings.String(SettingCopyTo))
@@ -342,7 +344,7 @@ func (s *Service) create(ctx context.Context, p createParams, h core.JobHandle) 
 	var copied, copyErr string
 	if copyTo != "" {
 		if dst, err := s.copyTo(ctx, filepath.Join(hm.BackupsDir(), name), copyTo, name); err != nil {
-			copyErr = "copy to " + copyTo + " failed: " + errorMessage(err)
+			copyErr = copyErrPrefix + copyTo + " failed: " + errorMessage(err)
 			s.log.Warn("backup: copy failed", "backup", id, "dest", copyTo, "err", err)
 		} else {
 			copied = dst
@@ -352,7 +354,7 @@ func (s *Service) create(ctx context.Context, p createParams, h core.JobHandle) 
 		_, err := tx.ExecContext(auditCtx, `UPDATE backups SET state = 'ready', size = ?, sha256 = ?, blob_count = ?,
 			blob_bytes = ?, db_size = ?, finished_at = ?, copied_to = ?, error = ? WHERE id = ?`,
 			res.size, res.sha256, res.manifest.Counts.Blobs, res.manifest.Counts.BlobBytes, res.manifest.Counts.DBSize,
-			db.Ms(fin), db.NullString(copied), db.NullString(copyErr), id)
+			db.Ms(fin), db.NullString(copied), db.NullString(problems(lost, copyErr)), id)
 		return err
 	})
 	if err != nil {
@@ -361,6 +363,10 @@ func (s *Service) create(ctx context.Context, p createParams, h core.JobHandle) 
 	details := map[string]any{"scope": p.Scope, "trigger": p.Trigger, "size": res.size, "blobs": res.manifest.Counts.Blobs}
 	if len(res.manifest.MissingBlobs) > 0 {
 		details["missing_blobs"] = len(res.manifest.MissingBlobs)
+	}
+	if lost > 0 {
+		details["lost_blobs"] = lost
+		s.log.Error("backup: stored files are missing on the disk; older backups may still hold them", "backup", id, "count", lost)
 	}
 	if copied != "" {
 		details["copied_to"] = copied
@@ -375,6 +381,55 @@ func (s *Service) create(ctx context.Context, p createParams, h core.JobHandle) 
 		"dur", fin.Sub(now).Round(time.Millisecond))
 	s.publishFinished(b)
 	return b, nil
+}
+
+// The error column of a ready backup holds the problems of its creation,
+// joined by "; ", and after them the failure of its last verification
+// (withVerifyError). These prefixes tell them apart.
+const (
+	lostErrPrefix = "stored files missing on the disk: "
+	copyErrPrefix = "copy to "
+)
+
+// problems is the error text of a finished backup ("" = none).
+func problems(lost int64, copyErr string) string {
+	var out []string
+	if lost > 0 {
+		out = append(out, fmt.Sprintf("%s%d (they are not in this backup; an older one may hold them)", lostErrPrefix, lost))
+	}
+	if copyErr != "" {
+		out = append(out, copyErr)
+	}
+	return strings.Join(out, "; ")
+}
+
+// creationProblems reads back what problems wrote.
+func creationProblems(e string) (lost int64, copyFailed bool) {
+	if rest, ok := strings.CutPrefix(e, lostErrPrefix); ok {
+		n, tail, _ := strings.Cut(rest, " ")
+		lost, _ = strconv.ParseInt(n, 10, 64)
+		_, e, _ = strings.Cut(tail, "); ")
+	}
+	return lost, strings.HasPrefix(e, copyErrPrefix)
+}
+
+// lostBlobs counts the blobs among missing, which had no file when the
+// archive was written, that the database still lists as stored. A blob that
+// was deleted while the backup ran is marked before its file goes, so what is
+// left was lost on the disk.
+func (s *Service) lostBlobs(ctx context.Context, missing []string) int64 {
+	var n int64
+	for _, id := range missing {
+		var one int64
+		err := s.env.DB.QueryRow(ctx, `SELECT 1 FROM blobs WHERE id = ? AND state = 'ready'`, id).Scan(&one)
+		switch {
+		case err == nil:
+			n++
+		case !db.IsNoRows(err):
+			s.log.Warn("backup: looking up a missing blob failed", "blob", id, "err", err)
+		}
+	}
+	return n
 }
 
 type writeResult struct {
@@ -535,7 +590,8 @@ func (s *Service) writeArchive(ctx context.Context, hdr Header, name string, pla
 		n, err := aw.addFile(blobMemberName(b.id), p, progress)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
-				// Deleted after the snapshot (e.g. purged meanwhile).
+				// Deleted after the snapshot (e.g. purged meanwhile), or
+				// lost: create tells the two apart (lostBlobs).
 				m.MissingBlobs = append(m.MissingBlobs, b.id)
 				progress(b.size)
 				continue
@@ -547,7 +603,7 @@ func (s *Service) writeArchive(ctx context.Context, hdr Header, name string, pla
 	}
 	releaseBlobs()
 	if len(m.MissingBlobs) > 0 {
-		s.log.Warn("backup: blobs deleted while the backup ran were skipped", "count", len(m.MissingBlobs))
+		s.log.Warn("backup: blobs without a file were skipped", "count", len(m.MissingBlobs))
 	}
 	size, sum, err := aw.finish(m)
 	if err != nil {
@@ -630,7 +686,8 @@ func (s *Service) fullSpace(ctx context.Context) (need, free int64) {
 	if err := s.env.DB.QueryRow(ctx, `SELECT COALESCE(SUM(stored_size), 0) FROM blobs WHERE state = 'ready'`).Scan(&need); err != nil {
 		return 0, 0
 	}
-	return need + s.snapshotSize(ctx) + archiveSlack, free
+	// Twice the database: its snapshot in tmp/ and its copy in the archive.
+	return need + 2*s.snapshotSize(ctx) + archiveSlack, free
 }
 
 // keyState identifies the key material a database belongs to: the master
@@ -805,6 +862,41 @@ func listCertFiles(dir string) ([]string, error) {
 	return out, nil
 }
 
+// errCopyDriveGone refuses a copy that would land under the mount point of a
+// drive that is not connected.
+var errCopyDriveGone = errors.New("the drive does not seem to be connected: the folder is on the same disk as the backups now and the earlier copies " +
+	"are not in it (if that is right, save the folder again in the backup settings)")
+
+// copyDriveGone reports whether dir looks like the mount point of a drive
+// that is not connected: it lies on the disk of the backups themselves, and
+// not one of the copies made there since the setting was last saved is in it.
+// A copy would then fill the system disk, hidden below the mount point later,
+// and be reported as the second copy that it is not.
+func (s *Service) copyDriveGone(ctx context.Context, dir string) bool {
+	if !sameDisk(dir, s.env.Home.BackupsDir()) {
+		return false
+	}
+	rows, err := s.env.DB.Query(ctx, `SELECT copied_to FROM backups WHERE copied_to <> ''
+		AND finished_at >= COALESCE((SELECT updated_at FROM settings WHERE key = ?), 0)
+		ORDER BY created_at DESC LIMIT 10`, SettingCopyTo)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	earlier := false
+	for rows.Next() {
+		var p string
+		if rows.Scan(&p) != nil || filepath.Dir(p) != dir {
+			continue
+		}
+		if _, err := os.Lstat(p); err == nil {
+			return false
+		}
+		earlier = true
+	}
+	return earlier && rows.Err() == nil
+}
+
 // copyTo copies a finished backup into dir (write to a hidden temp file,
 // fsync, rename). It returns the destination path.
 func (s *Service) copyTo(ctx context.Context, src, dir, name string) (string, error) {
@@ -820,6 +912,9 @@ func (s *Service) copyTo(ctx context.Context, src, dir, name string) (string, er
 	}
 	if !st.IsDir() {
 		return "", fmt.Errorf("%s is not a directory", dir)
+	}
+	if s.copyDriveGone(ctx, dir) {
+		return "", errCopyDriveGone
 	}
 	in, err := os.Open(src)
 	if err != nil {

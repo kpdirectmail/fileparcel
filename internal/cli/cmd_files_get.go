@@ -167,6 +167,21 @@ func localDest(dest, name string) (string, error) {
 	return dest, nil
 }
 
+// checkDest refuses a destination that cannot be written, before anything is
+// downloaded: an existing file without --force, and always a folder.
+func checkDest(dest string, force bool) error {
+	fi, err := os.Lstat(dest)
+	switch {
+	case err != nil:
+		return nil
+	case fi.IsDir():
+		return fmt.Errorf("%s is a folder: name another file to download to", dest)
+	case !force:
+		return fmt.Errorf("%s already exists (use --force to overwrite)", dest)
+	}
+	return nil
+}
+
 // joinLocal joins dir and a name that comes from the server. The result is
 // never the stdout marker "-": filepath.Join(".", "-") is "-" itself.
 func joinLocal(dir, name string) string {
@@ -223,8 +238,8 @@ func downloadFile(ctx context.Context, cmd *cobra.Command, c *Client, n *core.No
 		return res, nil
 	}
 
-	if !o.Force && fileExists(dest) {
-		return nil, fmt.Errorf("%s already exists (use --force to overwrite)", dest)
+	if err := checkDest(dest, o.Force); err != nil {
+		return nil, err
 	}
 	part := partialPath(dest)
 	// The bytes in part are only continued when their record says they come
@@ -382,8 +397,10 @@ func downloadArchive(ctx context.Context, cmd *cobra.Command, c *Client, nodes [
 	if err != nil {
 		return nil, err
 	}
-	if dest != "-" && !o.Force && fileExists(dest) {
-		return nil, fmt.Errorf("%s already exists (use --force to overwrite)", dest)
+	if dest != "-" {
+		if err := checkDest(dest, o.Force); err != nil {
+			return nil, err
+		}
 	}
 	ids := make([]string, len(nodes))
 	for i, n := range nodes {

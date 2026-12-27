@@ -334,6 +334,7 @@ async function render(how) {
   }
   const ctrl = new AbortController();
   controller = ctrl;
+  const before = document.activeElement;
   route.value = rm;
 
   /** @type {Loader | undefined} */
@@ -360,6 +361,7 @@ async function render(how) {
   delete outlet.dataset.wide;
   const root = h('div', { class: 'page', dataset: { route: m ? m.route.path : '*' } });
   outlet.appendChild(root);
+  if (how.scroll === 'top') window.scrollTo(0, 0); // before mount(): the page may scroll itself (?select=)
   setTitle(mod.title || m?.route.title || '');
 
   /** @type {PageContext} */
@@ -379,14 +381,14 @@ async function render(how) {
     if (id === navId) outlet.removeAttribute('aria-busy');
   }
 
-  if (how.scroll === 'top') window.scrollTo(0, 0);
-  else if (how.scroll === 'restore') {
+  if (how.scroll === 'restore') {
     const y = history.state && typeof history.state.scroll === 'number' ? history.state.scroll : 0;
     requestAnimationFrame(() => window.scrollTo(0, y));
   }
   if (how.focus) {
     const heading = /** @type {HTMLElement | null} */ (root.querySelector('h1'));
-    if (heading) {
+    const now = document.activeElement;
+    if (heading && (!now || now === document.body || now === before)) {
       if (!heading.hasAttribute('tabindex')) heading.setAttribute('tabindex', '-1');
       heading.focus({ preventScroll: true });
     }

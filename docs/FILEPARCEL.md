@@ -164,8 +164,8 @@ Download the release zip `fileparcel-vN.zip` from the
 as your normal user (no `sudo` needed):
 
 ```sh
-unzip fileparcel-v3.zip
-cd fileparcel-v3
+unzip fileparcel-v4.zip
+cd fileparcel-v4
 ./install.sh
 ```
 
@@ -234,14 +234,20 @@ in the command guide).
   Shift-click or the checkboxes; on touch screens a long press starts selecting. Right-click (or the ⋮
   button, or a long press on phones) opens the actions: download, share, rename (F2), move, copy, star,
   versions, details, move to trash (Del).
-- Drag items onto a folder to move them (desktop). **Copy** is instant, even for huge files: the copy
+- Drag items onto a folder to move them (desktop). Moving never gives anybody more access:
+  - an item that is shared (or has something shared in it) can only go to another space where you may share items, and a
+    locked one only where you may set passwords. Otherwise stop sharing it or remove the password first, or copy it;
+  - what was deleted from a folder stays in the trash of the space it was in when the folder moves to another space;
+  - with *Can edit* only, you cannot move an item to a folder where you have more rights than on the item. Copy it instead.
+- **Copy** is instant, even for huge files: the copy
   shares the stored (encrypted) data until one of them changes. One copy takes at most 20,000 files and
   folders in total; copy larger trees in parts.
 - **Names**: up to 255 bytes, no `/`, `\`, control characters or text-direction overrides (which
   can disguise an `.exe` file as a `.pdf`), not `.` or `..`, no leading or
   trailing spaces. Names are compared case-insensitively (`Report.pdf` and `report.pdf` cannot be in the
   same folder) and stored in Unicode NFC, so names typed on macOS and Linux match. Trailing dots are
-  allowed but trigger a warning because Windows cannot handle them.
+  allowed but trigger a warning because Windows cannot handle them. When one upload has several files whose names differ
+  only in this way, all are kept: the second gets a number.
 - **Name conflicts** (uploading, moving or copying an item with an existing name): *keep both* adds
   ` (1)`, ` (2)`, … before the extension; *replace*, when uploading or copying, makes the new file the
   current version of the existing one (the old content stays available under Versions); when moving, it
@@ -274,14 +280,16 @@ in the command guide).
   is sent: with *skip*, files whose names are taken are not uploaded at all, and a .zip whose name is
   taken is not built; *replace* onto a folder of the .zip's name is refused at once.
 - Large files are sent in 8 MiB parts, four at a time, each checked with SHA-256; failed parts are
-  retried automatically with a growing delay. When a folder of many small files reaches the server's
+  retried automatically with a growing delay. When the connection is lost or the server restarts, the upload waits
+  ("No connection — continues by itself") and goes on when the server answers again. When a folder of many small files reaches the server's
   request rate limit, the whole upload waits as the server asks and then continues more slowly, without
   failing any file. You can pause, resume and cancel single files or the whole
   queue; a file you paused on its own stays paused when you resume the whole upload. The queue shows speed
   and remaining time, keeps the screen awake while uploading and warns before you close the tab.
 - **Resuming after a reload or crash:** unfinished uploads are listed in a *resume* card. Browsers cannot
   remember the files themselves, so select the same files again; FileParcel matches them by path, size and
-  modification time and only sends the missing parts. Unfinished uploads are discarded after
+  modification time and only sends the missing parts. A file that was changed since is refused: cancel it there and upload
+  it again. Unfinished uploads are discarded after
   `storage.upload_expiry_hours` (48 h). The list belongs to the signed-in account and is dropped at sign-out,
   so another account on the same browser never sees it. Unfinished uploads of your account that this
   browser does not know — started on another device, in a browser whose site data was cleared, or by a
@@ -1201,7 +1209,8 @@ repair the policy with the CLI.
 **Access URLs.** For every address of a LAN/Wi-Fi interface or a VPN devices come in through (not container
 bridges, outgoing-only VPNs or link-local IPv6) FileParcel lists `https://<ip>:<port>/`, plus `https://<name>.local:<port>/` when mDNS is active, the MagicDNS name,
 `server.public_url` and names from `network.extra_hosts`/`tls.extra_sans`. Each URL shows whether the
-certificate covers it and whether it is publicly trusted.
+certificate covers it and whether it is publicly trusted. Addresses that cannot work are left out: those `server.bind` does
+not listen on, and IPv6 addresses your provider gave you after the local CA was made (use the name or the IPv4 address).
 
 **Strict Host check** (`network.strict_host`) makes FileParcel answer only requests addressed to its own
 names and IPs — protection against DNS-rebinding attacks from malicious web pages. Add names you use with
@@ -1762,15 +1771,20 @@ A backup is a standard age file; it can be inspected without FileParcel:
   (`backup.keep_last|keep_daily|keep_weekly|keep_monthly`), per scope. Only scheduled backups are
   pruned: manual, imported, pre-upgrade and final backups are kept until they are deleted by hand. With
   all four values at 0 retention is off and no backup is pruned at all (except by the next rule). (The records of backups that
-  failed are removed after a week either way; a failed backup that left a complete archive is kept.)
+  failed are removed after a week either way; a failed backup that left a complete archive is kept.) The rules count
+  only backups you can rely on: one that failed verification, whose file is gone or that was made when stored files were
+  missing on the disk never pushes out a good one.
 - `backup.keep_full` limits how many full backups stay (0 = no limit of its own). A full backup holds every
   file, so on a small disk the rules above can ask for more than fits: with 3, only the 3 newest of the full
-  backups they keep stay. A backup that failed verification does not count. Old backups are deleted after a new one
-  is complete, so leave room for one more than you keep. When the next full backup will not fit, the Backups page and
+  backups they keep stay. Of those that you cannot rely on (see above), only the newest one stays besides them. Old
+  backups are deleted after a new one is complete, so leave room for one more than you keep. When the next full backup will not fit, the Backups page and
   `fileparcel doctor` say so.
 - `backup.copy_to` copies every new backup to another directory (a mounted NAS or USB disk). It must lie
   outside the FileParcel directory (a copy there would be lost together with the backup; the Backups page
-  and `fileparcel backup config set --copy-to` refuse it, and a backup reports it as a failed copy). Always
+  and `fileparcel backup config set --copy-to` refuse it, and a backup reports it as a failed copy). When the drive
+  is not connected and only its empty folder is there, nothing is copied and the backup says so. The Backups page, the
+  dashboard and `fileparcel doctor` show when the last backup was not copied. Copies are **never deleted** there, also not
+  when the backup itself is: clean the folder up yourself now and then. Always
   keep at least one copy on a different disk or machine. On a Linux **system installation** the server's
   sandbox lets it write only inside the installation directory (and `/tmp` is private to it), so allow
   the copy directory once and make it writable by the service account:
@@ -1778,11 +1792,12 @@ A backup is a standard age file; it can be inspected without FileParcel:
   ```sh
   sudo install -d -o fileparcel -g fileparcel -m 0700 /mnt/nas/fileparcel
   sudo systemctl edit fileparcel     # add:  [Service]
-                                     #       ReadWritePaths=/mnt/nas/fileparcel
+                                     #       ReadWritePaths=-/mnt/nas/fileparcel
   sudo systemctl restart fileparcel
   ```
 
-  The drop-in survives upgrades and `service install`. Without it every copy fails with "read-only file
+  The `-` lets the server start while the drive is not connected; restart the service after you connected it. The
+  drop-in survives upgrades and `service install`. Without it every copy fails with "read-only file
   system" (the backup itself is kept and the error is recorded with it).
 
 **Manual backups and checks:**
@@ -1802,7 +1817,9 @@ files: it checks the archive, its checksums and the database only, and its resul
 The "last backup" of the dashboard, the doctor and the Backups page is the newest backup this server made
 that has not failed verification: imported archives (which may come from another installation, or be
 dated at their import when this server cannot decrypt them) never count, and a backup whose verification
-failed is reported as a warning of its own.
+failed is reported as a warning of its own. Because a metadata backup holds no files, the dashboard and the
+doctor look at the full backups separately: they warn when the last one failed, when the last good one is
+older than two of its schedule's intervals, and when stored files turned out to be missing on the disk.
 
 **Restore.** A restore replaces the database, keys, certificates and configuration (and with a full
 backup the stored files) of the installation. The previous state is moved to
@@ -2445,7 +2462,7 @@ on the server itself.
 
 **Uploads fail or stop.**
 Check free disk space (FileParcel keeps at least 1 GiB / 2 % free), your quota, `storage.max_file_gb`, and
-the log. Uploads resume automatically after network interruptions; after closing the tab, select the same
+the log. Uploads wait while there is no connection and continue by themselves; after closing the tab, select the same
 files again to resume. Behind a reverse proxy, raise its request body limit (parts are 8 MiB) and timeouts.
 
 **"the home … is locked by another process but its admin socket is not answering" / the CLI cannot connect.**

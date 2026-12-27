@@ -15,6 +15,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"runtime"
@@ -30,7 +31,13 @@ import (
 // the writer only (it is persistent in the database file).
 var connPragmas = []string{
 	"busy_timeout(10000)",
-	"synchronous(NORMAL)",
+	// In WAL mode NORMAL does not wait until a commit is on the disk, so a
+	// power cut can take the last ones back. Files are changed right after a
+	// commit and count on it: a key rotation replaces the master key,
+	// re-encryption deletes the old copy of a file, an upload is confirmed.
+	// With the commit gone, those files could not be opened any more.
+	// (Relaxed is the exception for steps that a later commit completes.)
+	"synchronous(FULL)",
 	"foreign_keys(ON)",
 	"temp_store(MEMORY)",
 	"cache_size(-65536)",
@@ -191,6 +198,36 @@ func (d *DB) Tx(ctx context.Context, fn func(*sql.Tx) error) error {
 	}
 }
 
+type relaxedKey struct{}
+
+// Relaxed returns a context whose transactions do not each wait until they
+// are on the disk (synchronous=NORMAL). It is for the steps of an operation
+// that ends with an ordinary commit: that one puts everything written before
+// it on the disk too, in order. Storing a small file takes six commits, and
+// waiting for each made a folder of small files five times slower.
+//
+// A power cut can take relaxed commits back, all from some point on. So
+// nothing outside the database may count on one: use Strict before a file is
+// replaced or deleted because of a commit, and for the last step before the
+// caller is told that something is stored.
+func Relaxed(ctx context.Context) context.Context {
+	return context.WithValue(ctx, relaxedKey{}, true)
+}
+
+// Strict undoes Relaxed: the transactions of the returned context are on the
+// disk when they return.
+func Strict(ctx context.Context) context.Context {
+	if !isRelaxed(ctx) {
+		return ctx
+	}
+	return context.WithValue(ctx, relaxedKey{}, false)
+}
+
+func isRelaxed(ctx context.Context) bool {
+	on, _ := ctx.Value(relaxedKey{}).(bool)
+	return on
+}
+
 // busyPragma is the statement that sets a connection's busy timeout.
 func busyPragma(d time.Duration) string {
 	return "PRAGMA busy_timeout = " + strconv.FormatInt(d.Milliseconds(), 10)
@@ -211,6 +248,18 @@ func (d *DB) txOnce(ctx context.Context, fn func(*sql.Tx) error) (err error) {
 		// WithoutCancel: restore it even when the caller's context is done.
 		_, _ = conn.ExecContext(context.WithoutCancel(ctx), busyPragma(connBusyTimeout))
 	}()
+	if isRelaxed(ctx) {
+		// Outside the transaction: SQLite does not change it inside one.
+		if _, err := conn.ExecContext(ctx, "PRAGMA synchronous = NORMAL"); err != nil {
+			return err
+		}
+		defer func() {
+			if _, err := conn.ExecContext(context.WithoutCancel(ctx), "PRAGMA synchronous = FULL"); err != nil {
+				// Never leave the writer relaxed: a new connection starts strict.
+				_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			}
+		}()
+	}
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err

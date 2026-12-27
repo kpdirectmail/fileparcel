@@ -299,6 +299,8 @@ type authOpt struct {
 	// transaction of a call whose first pass already audited the override
 	// (purgeRoot's chunks). The permission is still checked.
 	noAdminAudit bool
+	// viewTrashed extends allowTrashed to people who may only view the node.
+	viewTrashed bool
 	// lock says what a password lock on the node means for this call: by
 	// default it must be open.
 	lock lockMode
@@ -334,7 +336,7 @@ func (o *op) authorize(id string, need core.Perm, opt authOpt) (*nodeRow, error)
 		return nil, err
 	}
 	if eff < need {
-		return nil, forbiddenf("you need %s permission on %q", need, r.Name)
+		return nil, forbiddenf("you need %s permission on %s", need, o.label(r, `"`, `"`))
 	}
 	if err := o.checkLock(r, opt.lock); err != nil {
 		return nil, err
@@ -342,12 +344,26 @@ func (o *op) authorize(id string, need core.Perm, opt authOpt) (*nodeRow, error)
 	if natural < need && !opt.noAdminAudit {
 		o.adminAccess(r, need)
 	}
-	if r.TrashedAt != nil && !opt.allowTrashed {
-		return nil, core.NotFoundf("%q is in the trash", r.Name)
+	// Who may only view something has no part in its trash (ListTrash).
+	if r.TrashedAt != nil && (!opt.allowTrashed || eff < core.PermEdit && !opt.viewTrashed) {
+		return nil, core.NotFoundf("%s is in the trash", o.label(r, `"`, `"`))
 	}
 	r.Perm = eff
 	return r, nil
 }
+
+// label names n in a message, between the given quotation marks — unless it
+// is in a locked folder this session has not opened: the names in there are
+// not for whoever knows no more than an id (DESIGN §7.9).
+func (o *op) label(n *nodeRow, open, end string) string {
+	if n.LockID != "" && !n.Locked && !o.lockIsOpen(n.LockID) {
+		return "an item in a locked folder"
+	}
+	return open + n.Name + end
+}
+
+// name is label with the marks most messages use.
+func (o *op) name(n *nodeRow) string { return o.label(n, "“", "”") }
 
 // checkScope enforces the API token scope that need implies.
 func (o *op) checkScope(need core.Perm) error { return o.requireScope(scopeFor(need)) }

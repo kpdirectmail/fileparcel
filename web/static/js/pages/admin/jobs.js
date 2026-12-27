@@ -156,8 +156,10 @@ export async function mount(root, ctx) {
 
   const loadMore = async () => {
     if (!cursor) return;
+    const mine = seq;
     try {
       const res = await api.get('/admin/jobs', { signal: ctx.signal, query: { ...query(), cursor } });
+      if (mine !== seq) return; // the filters changed meanwhile: these rows belong to the old list
       for (const j of itemsOf(res)) {
         if (!byId.has(j.id)) order.push(j.id);
         byId.set(j.id, j);

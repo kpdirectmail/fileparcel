@@ -333,6 +333,19 @@ func (svc *Service) markUnavailable(ctx context.Context, s *core.Share, owners m
 	}
 }
 
+// hideName leaves out the name of an item that p made a link to but may not
+// see any more: it could have been renamed since. (Who manages everyone's
+// links sees them all, by its permission.)
+func (svc *Service) hideName(ctx context.Context, p *core.Principal, s *core.Share) {
+	if s.NodeName == "" || s.Status == core.ShareActive && !s.Unavailable || svc.files == nil ||
+		p == nil || p.UserID == "" || p.UserID != s.CreatedBy || adminScoped(p) {
+		return
+	}
+	if _, err := svc.files.Get(ctx, p, s.NodeID); errors.Is(err, core.ErrNotFound) {
+		s.NodeName = ""
+	}
+}
+
 // creator returns the principal a share acts as: its creator, with the
 // administrators' access to everyone's files only when the share was made
 // with it (Share.ViaAdmin). ErrNotFound and ErrForbidden mean that there is
@@ -691,6 +704,7 @@ func (svc *Service) Get(ctx context.Context, p *core.Principal, id string) (*cor
 	}
 	sh := svc.finish(r, svc.canSeeURL(p, r.s.CreatedBy))
 	svc.markUnavailable(ctx, sh, map[string]*core.Principal{})
+	svc.hideName(ctx, p, sh)
 	return sh, nil
 }
 
@@ -1087,6 +1101,7 @@ func (svc *Service) list(ctx context.Context, p *core.Principal, q core.ShareQue
 	owners := map[string]*core.Principal{}
 	for i := range out {
 		svc.markUnavailable(ctx, &out[i], owners)
+		svc.hideName(ctx, p, &out[i])
 	}
 	return core.NewPage(out, next), nil
 }

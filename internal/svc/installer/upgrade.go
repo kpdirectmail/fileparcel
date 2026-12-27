@@ -180,7 +180,7 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 	plan.Fact("Service", svcState)
 	sf := in.supportFiles(newBin, o.SourceDir)
 
-	var backupDesc string
+	var pre preBackup
 	var warnings []string
 	if downgrade != "" {
 		warnings = append(warnings, "downgrade: "+downgrade)
@@ -188,6 +188,9 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 	// havePrev: the swap kept the previous binary as bin/fileparcel.prev (a
 	// home made with `init` has none), so a failed start can be rolled back.
 	started, healthy, swapped, havePrev := false, false, false, false
+	// stopping: the service was told to stop and does not run again yet; an
+	// upgrade that ends in between puts it back (undo).
+	stopping := false
 	lingerOurs := rec.LingerEnabledByUs
 	if !same {
 		if !o.SkipBackup {
@@ -206,26 +209,38 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 						"); fix that, or use --force to upgrade without it", err: err}
 				}
 				if b != nil {
-					backupDesc = fmt.Sprintf("pre-upgrade backup %s (%s)", b.ID, b.FileName)
+					pre = preBackup{id: b.ID, file: b.FileName}
 				}
 				return nil
 			})
 		}
+		// Before the stop: a full disk or a file that changed is noticed
+		// while the server still runs, and it is down for a shorter time.
+		staged := h.Binary() + ".new"
+		plan.Add("Copy the new binary to the installation", func(context.Context) error {
+			return stageBinary(staged, newBin, o.BinarySHA256)
+		}, newBin+" -> "+staged)
+		if !o.DryRun {
+			defer os.Remove(staged) // left only by an upgrade that ended early
+		}
 		if active {
-			plan.Add("Stop the service", func(ctx context.Context) error { return mgr.Stop(ctx) })
+			plan.Add("Stop the service", func(ctx context.Context) error {
+				stopping = true
+				return mgr.Stop(ctx)
+			})
 		}
 		title := "Install the new binary (the current one is kept as bin/fileparcel.prev)"
 		if _, err := os.Stat(h.Binary()); err != nil {
 			title = "Install the binary"
 		}
 		plan.Add(title, func(ctx context.Context) error {
-			kept, err := swapBinary(h, newBin, o.BinarySHA256)
+			kept, err := swapBinary(h, staged)
 			if err != nil {
 				return err
 			}
 			swapped, havePrev = true, kept
 			return nil
-		}, newBin+" -> "+h.Binary())
+		}, h.Binary())
 	}
 	if repair && o.Install != nil && rec.Symlink != "" {
 		plan.Add("Link "+rec.Symlink+" -> "+h.Binary(), func(ctx context.Context) error {
@@ -272,11 +287,12 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 				// exits during its migrations or cannot bind fails here,
 				// before the health check.
 				if start && swapped && havePrev {
-					return in.rollback(ctx, h, mgr, port, cur, backupDesc, fmt.Errorf("the new version did not start: %w", err))
+					stopping = false
+					return in.rollback(ctx, h, mgr, port, cur, pre, fmt.Errorf("the new version did not start: %w", err))
 				}
 				return err
 			}
-			started = start
+			started, stopping = start, false
 			return nil
 		}, mgr.RegistrationPath())
 		if start {
@@ -298,7 +314,7 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 						err.Error()+" (see \"fileparcel logs\" and \"fileparcel doctor\")")
 					return nil
 				}
-				return in.rollback(ctx, h, mgr, port, cur, backupDesc, err)
+				return in.rollback(ctx, h, mgr, port, cur, pre, err)
 			})
 		} else if repair {
 			plan.Note("The service is registered but not started (--no-start): start it with \"fileparcel service start\".")
@@ -381,10 +397,16 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 		}
 	}
 	if err := plan.Execute(ctx, in.Err); err != nil {
+		if stopping {
+			if swapped && havePrev {
+				return in.rollback(ctx, h, mgr, port, cur, pre, err)
+			}
+			return in.startAgain(ctx, mgr, err)
+		}
 		return err
 	}
 	s := &Summary{Action: "upgrade", Home: h.Dir(), Version: newInfo.Version, PreviousVersion: firstWord(cur),
-		Service: rec.Kind, Boot: rec.Boot, Started: started, Healthy: healthy, Backup: backupDesc, Symlink: rec.Symlink,
+		Service: rec.Kind, Boot: rec.Boot, Started: started, Healthy: healthy, Backup: pre.String(), Symlink: rec.Symlink,
 		Warnings: append(warnings, repairNotes...)}
 	if mgr == nil {
 		s.NextSteps = append(s.NextSteps, "restart the server: "+svc.ShellQuote(h.Binary())+" serve --home "+svc.ShellQuote(h.Dir()))
@@ -395,11 +417,48 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 	return s.Print(in.Out, in.JSON)
 }
 
+// preBackup is the backup made before an upgrade (zero: none).
+type preBackup struct{ id, file string }
+
+func (b preBackup) String() string {
+	if b.id == "" {
+		return ""
+	}
+	return fmt.Sprintf("pre-upgrade backup %s (%s)", b.id, b.file)
+}
+
+// restoreHint tells how to get a server going again whose database the new
+// version already updated: the previous version refuses to open it, and then
+// "backup restore" needs the archive and its key on the command line.
+func (b preBackup) restoreHint(h *home.Home, prev string) string {
+	msg := "The new version may already have updated the database, and " + dashIfEmpty(prev) + " cannot open that one. "
+	if b.id == "" {
+		return msg + "There is no pre-upgrade backup: solve the problem of the new version (see \"fileparcel logs\") and upgrade again, " +
+			"or restore an older backup with \"fileparcel backup restore\"."
+	}
+	return msg + "To go on with " + dashIfEmpty(prev) + ", restore the backup made just before the upgrade (with your backup identity, " +
+		"or --passphrase-file) and start the service:\n" +
+		"  fileparcel backup restore " + svc.ShellQuote(filepath.Join(h.BackupsDir(), b.file)) + " --identity-file FILE\n" +
+		"  fileparcel service start"
+}
+
+// startAgain starts the service again after an upgrade that ended between
+// the stop and the new binary (an error, Ctrl-C), also when ctx was
+// cancelled: nothing was replaced, so the installed version keeps running.
+func (in *Installer) startAgain(ctx context.Context, mgr svc.Manager, cause error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
+	if err := mgr.Start(ctx); err != nil {
+		return fmt.Errorf("upgrade failed (%w), and the service could not be started again (%v): start it with \"fileparcel service start\"", cause, err)
+	}
+	return fmt.Errorf("upgrade failed: %w; the installed version was started again, nothing was changed", cause)
+}
+
 // rollback restores bin/fileparcel.prev after a failed start or health check
 // and restarts the previous version. It runs to its end even when ctx was
 // cancelled (Ctrl-C during the health check), so bin/ always holds what the
 // service runs.
-func (in *Installer) rollback(ctx context.Context, h *home.Home, mgr svc.Manager, port int, prev, backup string, cause error) error {
+func (in *Installer) rollback(ctx context.Context, h *home.Home, mgr svc.Manager, port int, prev string, pre preBackup, cause error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
 	in.warnf("the upgrade failed (%v); rolling back to %s", cause, dashIfEmpty(prev))
@@ -411,45 +470,46 @@ func (in *Installer) rollback(ctx context.Context, h *home.Home, mgr svc.Manager
 		return fmt.Errorf("upgrade failed (%v) and the rollback failed too: %w; restore %s manually", cause, err, h.PrevBinary())
 	}
 	if err := mgr.Start(ctx); err != nil {
-		return fmt.Errorf("upgrade failed (%v); the previous binary is back but did not start: %w", cause, err)
+		return fmt.Errorf("upgrade failed (%v); the previous binary is back but did not start: %w\n%s", cause, err, pre.restoreHint(h, firstWord(prev)))
 	}
-	msg := fmt.Sprintf("upgrade failed and was rolled back to %s: %v", dashIfEmpty(prev), cause)
 	if err := in.healthWait(ctx, h, port); err != nil {
-		msg += fmt.Sprintf("; the previous version is not healthy either (%v): the database may already have been migrated", err)
-		if backup != "" {
-			msg += " — restore the " + backup + " with \"fileparcel backup restore\""
-		}
+		return fmt.Errorf("upgrade failed and was rolled back to %s: %v; the previous version is not healthy either (%w)\n%s",
+			dashIfEmpty(prev), cause, err, pre.restoreHint(h, firstWord(prev)))
 	}
-	return errors.New(msg)
+	return fmt.Errorf("upgrade failed and was rolled back to %s: %w", dashIfEmpty(prev), cause)
 }
 
-// swapBinary installs newBin as <HOME>/bin/fileparcel, keeping the current
-// binary as fileparcel.prev (both renames are atomic on one filesystem).
-// wantSHA256 (hex, "" = unchecked) is checked on the staged copy, so exactly
-// the verified bytes are installed. keptPrev reports whether a previous
-// binary was kept; without one a stale fileparcel.prev is removed, so a
-// rollback can never restore an unrelated older binary.
-func swapBinary(h *home.Home, newBin, wantSHA256 string) (keptPrev bool, err error) {
-	staged := h.Binary() + ".new"
+// stageBinary copies newBin to staged (bin/fileparcel.new) and checks the
+// copy against wantSHA256 (hex, "" = unchecked), so exactly the verified
+// bytes are installed.
+func stageBinary(staged, newBin, wantSHA256 string) error {
 	if err := copyFile(newBin, staged, 0o755); err != nil {
-		return false, err
+		os.Remove(staged)
+		return err
 	}
 	if err := checkSHA256(staged, wantSHA256); err != nil {
 		os.Remove(staged)
-		return false, err
+		return err
 	}
+	return nil
+}
+
+// swapBinary installs staged as <HOME>/bin/fileparcel, keeping the current
+// binary as fileparcel.prev (both renames are atomic on one filesystem).
+// keptPrev reports whether a previous binary was kept; without one a stale
+// fileparcel.prev is removed, so a rollback can never restore an unrelated
+// older binary.
+func swapBinary(h *home.Home, staged string) (keptPrev bool, err error) {
 	_ = os.Remove(h.PrevBinary())
 	if _, err := os.Stat(h.Binary()); err == nil {
 		if err := os.Link(h.Binary(), h.PrevBinary()); err != nil {
 			if err := copyFile(h.Binary(), h.PrevBinary(), 0o755); err != nil {
-				os.Remove(staged)
 				return false, fmt.Errorf("keep previous binary: %w", err)
 			}
 		}
 		keptPrev = true
 	}
 	if err := os.Rename(staged, h.Binary()); err != nil {
-		os.Remove(staged)
 		return false, err
 	}
 	return keptPrev, nil

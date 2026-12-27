@@ -1093,11 +1093,11 @@ func (svc *Service) NodeLock(ctx context.Context, p *core.Principal, id string) 
 		return nil, err
 	}
 	// The same rule as Backup.HoldsUnlocked, for one lock.
-	if err := svc.env.DB.QueryRow(ctx, `WITH locked(at, blob_id) AS MATERIALIZED (SELECT b.locked_at, b.id FROM blob_locks bl
+	if err := svc.env.DB.QueryRow(ctx, `WITH locked(at, blob_id, stored) AS MATERIALIZED (SELECT b.locked_at, b.id, b.created_at FROM blob_locks bl
 			JOIN blobs b ON b.id = bl.blob_id WHERE bl.lock_id = ? AND b.locked_at IS NOT NULL)
 		SELECT COUNT(*) FROM backups k WHERE k.state = 'ready' AND k.created_at < (SELECT max(at) FROM locked)
 			AND EXISTS (SELECT 1 FROM locked l JOIN file_versions v ON v.blob_id = l.blob_id
-				WHERE l.at > k.created_at AND v.created_at <= k.created_at)`, l.ID).Scan(&l.OlderBackups); err != nil {
+				WHERE l.at > k.created_at AND min(v.created_at, l.stored) <= k.created_at)`, l.ID).Scan(&l.OlderBackups); err != nil {
 		return nil, err
 	}
 	return &l.NodeLock, nil
@@ -1111,6 +1111,9 @@ func (svc *Service) NodeLock(ctx context.Context, p *core.Principal, id string) 
 func mayLock(n *nodeRow) error {
 	if n.Perm >= transferPerm(n.spaceKind) {
 		return nil
+	}
+	if n.LockID != "" && !n.Locked { // its name is not for everyone who can see the folder
+		return forbiddenf("only the owner can set, change or remove this password")
 	}
 	return forbiddenf("only the owner of “%s” can set, change or remove its password", n.Name)
 }
@@ -1126,7 +1129,7 @@ func (o *op) checkLockable(n *nodeRow) error {
 	case n.Locked:
 		return core.Errorf(core.ErrConflict, "“%s” already has a password", n.Name)
 	case n.LockID != "":
-		return core.Errorf(core.ErrConflict, "“%s” is inside a folder that already has a password", n.Name)
+		return core.Errorf(core.ErrConflict, "%s is inside a folder that already has a password", o.name(n))
 	}
 	var inner string
 	err := o.q.QueryRowContext(o.ctx, subtreeSQL+` SELECT n.name FROM sub JOIN node_locks l ON l.node_id = sub.id

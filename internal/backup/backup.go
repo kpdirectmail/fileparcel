@@ -371,6 +371,7 @@ func scanBackup(sc interface{ Scan(...any) error }) (*core.Backup, error) {
 		ok := vok.Int64 != 0
 		b.VerifyOK = &ok
 	}
+	b.MissingFiles, b.CopyFailed = creationProblems(b.Error)
 	return &b, nil
 }
 

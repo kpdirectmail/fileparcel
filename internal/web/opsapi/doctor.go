@@ -282,6 +282,20 @@ func checkBackups(ctx context.Context, d *app.Deps, now time.Time) []DoctorCheck
 		out = append(out, DoctorCheck{ID: "backup.schedule", Name: "Backup schedule", Status: CheckWarn,
 			Message: "Scheduled backups are off", Hint: "Enable the backup schedules on the Backups page.", Link: link})
 	}
+	if err == nil && bk.ready != nil {
+		if msg := bk.fullProblem(cfg, now); msg != "" {
+			out = append(out, DoctorCheck{ID: "backup.full", Name: "Full backups", Status: CheckWarn, Message: msg,
+				Hint: "Only full backups hold your files. Create one on the Backups page (or \"fileparcel backup create\") and see what it says.", Link: link})
+		}
+	}
+	if msg := bk.lostFiles(now); msg != "" {
+		out = append(out, DoctorCheck{ID: "backup.files", Name: "Stored files", Status: CheckFail, Message: msg,
+			Hint: "Check the disk. An older full backup may still hold the files: do not delete it.", Link: link})
+	}
+	if msg := bk.copyProblem(cfg); msg != "" {
+		out = append(out, DoctorCheck{ID: "backup.copy", Name: "Copies of backups", Status: CheckWarn, Message: msg,
+			Hint: "Connect the drive, or change \"Also copy to\" on the Backups page.", Link: link})
+	}
 	// The server refuses a backup that does not fit; say so before the night it is due.
 	if cfg.Enabled && strings.TrimSpace(cfg.ScheduleFull) != "" && cfg.FullBytes > 0 && cfg.FreeBytes < cfg.FullBytes {
 		out = append(out, DoctorCheck{ID: "backup.space", Name: "Space for backups", Status: CheckWarn,

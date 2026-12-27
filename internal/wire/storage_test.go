@@ -1,0 +1,281 @@
+package wire
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"fileparcel/internal/app"
+	"fileparcel/internal/config"
+	"fileparcel/internal/core"
+	"fileparcel/internal/home"
+)
+
+// storeEnv is a complete installation without its network side.
+type storeEnv struct {
+	*app.Deps
+	t   *testing.T
+	ctx context.Context
+}
+
+func newStoreEnv(t *testing.T) *storeEnv {
+	t.Helper()
+	ctx := context.Background()
+	h, err := home.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.EnsureLayout(); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Default(config.NewInstallID()).SaveTo(h.Config()); err != nil {
+		t.Fatal(err)
+	}
+	d, cleanup, err := Build(ctx, h, app.ModeOffline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	if _, err := d.Keys.Init(ctx, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := Start(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	return &storeEnv{Deps: d, t: t, ctx: ctx}
+}
+
+func (e *storeEnv) must(err error) {
+	e.t.Helper()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// user creates an account and returns it with the root of its files.
+func (e *storeEnv) user(name string, quota int64) (*core.Principal, string) {
+	e.t.Helper()
+	in := core.NewUser{Username: name}
+	if quota > 0 {
+		in.QuotaBytes = &quota
+	}
+	u, err := e.Users.Create(e.ctx, core.SystemPrincipal(core.ViaOffline), in)
+	e.must(err)
+	p, err := e.Files.SysPrincipalFor(e.ctx, u.ID)
+	e.must(err)
+	p.Via, p.SessionID = core.ViaSession, "ses_"+name
+	sp, err := e.Files.Spaces(e.ctx, p)
+	e.must(err)
+	return p, sp[0].RootID
+}
+
+// team creates a group with its members and returns its id and folder.
+func (e *storeEnv) team(name string, members ...*core.Principal) (id, root string) {
+	e.t.Helper()
+	sys := core.SystemPrincipal(core.ViaOffline)
+	g, err := e.Users.CreateGroup(e.ctx, sys, core.GroupInput{Name: name})
+	e.must(err)
+	for _, m := range members {
+		e.must(e.Users.SetMember(e.ctx, sys, g.ID, m.UserID, core.GroupRoleManager))
+	}
+	e.must(e.DB.QueryRow(e.ctx, `SELECT n.id FROM spaces s JOIN nodes n ON n.space_id = s.id AND n.parent_id IS NULL WHERE s.group_id = ?`,
+		g.ID).Scan(&root))
+	return g.ID, root
+}
+
+func (e *storeEnv) mkdir(p *core.Principal, parent, name string) string {
+	e.t.Helper()
+	n, err := e.Files.Mkdir(e.ctx, p, parent, name)
+	e.must(err)
+	return n.ID
+}
+
+func (e *storeEnv) file(p *core.Principal, parent, name string, data []byte) string {
+	e.t.Helper()
+	w, err := e.Blobs.Create(e.ctx)
+	e.must(err)
+	_, err = w.Write(data)
+	e.must(err)
+	bi, err := w.Commit(e.ctx)
+	e.must(err)
+	n, err := e.Files.CommitFile(e.ctx, p, parent, name, bi, core.FileMeta{}, core.ConflictRename)
+	e.must(err)
+	return n.ID
+}
+
+func (e *storeEnv) list(q string, args ...any) string {
+	e.t.Helper()
+	rows, err := e.DB.Query(e.ctx, q, args...)
+	e.must(err)
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		e.must(rows.Scan(&s))
+		out = append(out, s)
+	}
+	e.must(rows.Err())
+	slices.Sort(out)
+	return strings.Join(out, " ")
+}
+
+func trashNames(t *testing.T, e *storeEnv, p *core.Principal) string {
+	t.Helper()
+	page, err := e.Files.ListTrash(e.ctx, p, core.ListQuery{})
+	e.must(err)
+	var out []string
+	for _, n := range page.Items {
+		out = append(out, n.Name)
+	}
+	slices.Sort(out)
+	return strings.Join(out, " ")
+}
+
+// TestMoveLeavesTrashBehind: a folder that moved to a team folder took along
+// what its owner had deleted from it, and the team could read and restore it.
+func TestMoveLeavesTrashBehind(t *testing.T) {
+	e := newStoreEnv(t)
+	alice, aroot := e.user("alice", 0)
+	bob, _ := e.user("bob", 0)
+	_, troot := e.team("Design", alice, bob)
+
+	proj := e.mkdir(alice, aroot, "Project")
+	sub := e.mkdir(alice, proj, "Notes")
+	e.file(alice, proj, "plan.txt", []byte("plan"))
+	secret := e.file(alice, sub, "salaries.txt", []byte("alice 5000"))
+	old := e.mkdir(alice, proj, "Old")
+	e.file(alice, old, "draft.txt", []byte("draft"))
+	e.must(e.Files.Trash(e.ctx, alice, []string{secret, old}))
+
+	_, err := e.Files.Move(e.ctx, alice, []string{proj}, troot, core.ConflictFail)
+	e.must(err)
+	if got := trashNames(t, e, bob); got != "" {
+		t.Errorf("the team sees %q in the trash", got)
+	}
+	if _, r, err := e.Files.Open(e.ctx, bob, secret, ""); err == nil {
+		r.Close()
+		t.Error("the team can read the deleted file")
+	}
+	if got := trashNames(t, e, alice); got != "Old salaries.txt" {
+		t.Errorf("alice's trash holds %q", got)
+	}
+	back, err := e.Files.Restore(e.ctx, alice, []string{secret, old})
+	e.must(err)
+	if back[0].ParentID != aroot || back[1].ParentID != aroot {
+		t.Errorf("restored to %s and %s, want alice's files %s", back[0].ParentID, back[1].ParentID, aroot)
+	}
+	// What each space is charged is what is in it.
+	if got := e.list(`SELECT s.kind FROM spaces s WHERE s.used_bytes <> (SELECT COALESCE(SUM(v.size), 0)
+		FROM file_versions v JOIN nodes n ON n.id = v.node_id WHERE n.space_id = s.id)`); got != "" {
+		t.Errorf("wrong usage in: %s", got)
+	}
+}
+
+func (e *storeEnv) sendPart(a core.UploadActor, id string, n int, b []byte) error {
+	sum := sha256.Sum256(b)
+	return e.Uploads.PutPart(e.ctx, a, id, n, bytes.NewReader(b), int64(len(b)), sum[:])
+}
+
+func (e *storeEnv) sendSmall(a core.UploadActor, batch, ref string, b []byte) {
+	e.t.Helper()
+	sum := sha256.Sum256(b)
+	if _, err := e.Uploads.PutSmall(e.ctx, a, batch, ref, bytes.NewReader(b), int64(len(b)), sum[:]); err != nil {
+		e.t.Fatalf("send %s: %v", ref, err)
+	}
+}
+
+// TestFinishedUploadSurvivesFullQuota: a copy made during an upload can take
+// the space that was left. The file was sent completely, then thrown away.
+func TestFinishedUploadSurvivesFullQuota(t *testing.T) {
+	e := newStoreEnv(t)
+	alice, root := e.user("alice", 40<<20)
+	have := e.file(alice, root, "have.bin", bytes.Repeat([]byte("h"), 15<<20))
+	a := core.UploadActor{P: alice}
+	b, err := e.Uploads.CreateBatch(e.ctx, a, core.BatchInput{FolderID: root, Files: []core.UploadFileInput{
+		{ClientRef: "x", RelPath: "movie.bin", Size: 2 * core.PartSize}}})
+	e.must(err)
+	id := b.Files[0].ID
+	for n := range 2 {
+		e.must(e.sendPart(a, id, n, bytes.Repeat([]byte("m"), core.PartSize)))
+	}
+	cp, err := e.Files.Copy(e.ctx, alice, []string{have}, root, core.ConflictRename)
+	e.must(err)
+	if _, err := e.Uploads.CompleteFile(e.ctx, a, id); core.AsError(err) == nil || core.AsError(err).Code != core.ErrQuota.Code {
+		t.Fatalf("with a full quota: %v", err)
+	}
+	e.must(e.Files.Trash(e.ctx, alice, []string{cp[0].ID}))
+	e.must(e.Files.Purge(e.ctx, alice, []string{cp[0].ID}))
+	st, err := e.Uploads.CompleteFile(e.ctx, a, id)
+	if err != nil || st.State != core.UploadCommitted {
+		t.Fatalf("after making room: %+v %v", st, err)
+	}
+}
+
+// TestTwinNamesInOneUpload: Makefile and makefile are two files on the disk
+// they come from and one name here. The second replaced the first, or was
+// left out as if it had been here already.
+func TestTwinNamesInOneUpload(t *testing.T) {
+	for _, tt := range []struct {
+		policy core.ConflictPolicy
+		before bool // src/Makefile exists already
+		want   string
+	}{
+		{core.ConflictReplace, false, "Makefile makefile (1)"},
+		{core.ConflictSkip, false, "Makefile makefile (1)"},
+		{core.ConflictRename, false, "Makefile makefile (1)"},
+		{core.ConflictReplace, true, "Makefile makefile (1)"},
+		{core.ConflictSkip, true, "Makefile"},
+	} {
+		t.Run(fmt.Sprintf("%s before=%v", tt.policy, tt.before), func(t *testing.T) {
+			e := newStoreEnv(t)
+			alice, root := e.user("alice", 0)
+			if tt.before {
+				e.file(alice, e.mkdir(alice, root, "src"), "Makefile", []byte("old"))
+			}
+			a := core.UploadActor{P: alice}
+			b, err := e.Uploads.CreateBatch(e.ctx, a, core.BatchInput{FolderID: root, Conflict: tt.policy, Files: []core.UploadFileInput{
+				{ClientRef: "1", RelPath: "src/Makefile", Size: 5}, {ClientRef: "2", RelPath: "src/makefile", Size: 5}}})
+			e.must(err)
+			for _, f := range b.Files {
+				if f.State == core.UploadPending {
+					e.sendSmall(a, b.ID, f.ClientRef, []byte("file"+f.ClientRef))
+				}
+			}
+			_, err = e.Uploads.CompleteBatch(e.ctx, a, b.ID)
+			e.must(err)
+			if got := e.list(`SELECT name FROM nodes WHERE kind = 'file' AND trashed_at IS NULL`); got != tt.want {
+				t.Errorf("stored %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestDeleteDeeplyNested: deleting an account or a group takes its folders
+// along by cascade, which SQLite limits to 1000 levels: whoever nested their
+// folders deeper could not be deleted.
+func TestDeleteDeeplyNested(t *testing.T) {
+	e := newStoreEnv(t)
+	alice, aroot := e.user("alice", 0)
+	group, groot := e.team("Design", alice)
+	for _, root := range []string{aroot, groot} {
+		cur := root
+		for range 1100 {
+			cur = e.mkdir(alice, cur, "d")
+		}
+		e.file(alice, cur, "x.txt", []byte("x"))
+	}
+	sys := core.SystemPrincipal(core.ViaOffline)
+	if err := e.Users.DeleteGroup(e.ctx, sys, group); err != nil {
+		t.Errorf("delete the group: %v", err)
+	}
+	if err := e.Users.Delete(e.ctx, sys, alice.UserID, ""); err != nil {
+		t.Errorf("delete the account: %v", err)
+	}
+	if got := e.list(`SELECT n.name FROM nodes n JOIN spaces s ON s.id = n.space_id LEFT JOIN groups g ON g.id = s.group_id WHERE COALESCE(g.everyone, 0) = 0`); got != "" {
+		t.Errorf("left behind: %.100s", got)
+	}
+}

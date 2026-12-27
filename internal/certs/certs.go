@@ -98,6 +98,7 @@ type Service struct {
 	tsErr   atomic.Pointer[string]
 
 	pendingRenew atomic.Bool            // a leaf renewal waits for the keys to be unlocked
+	exactSANs    atomic.Bool            // tls.extra_sans changed: the next check drops what it no longer names
 	uncovered    atomic.Pointer[string] // last logged "names left out of the leaf" set
 
 	trust   trustCache

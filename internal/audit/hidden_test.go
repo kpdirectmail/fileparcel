@@ -52,7 +52,11 @@ func TestNamesInLockedFoldersAreHidden(t *testing.T) {
 	rec(core.ActArchiveDownload, "archive", "", "zebra and 1 more.zip", map[string]any{"node_ids": []string{out, in}, "format": "zip"})
 	rec(core.ActFileUpload, "node", dir, "Folder", map[string]any{"from": "Old folder"})
 	rec(core.ActFileUpload, "node", out, "open.txt", map[string]any{"from": "older.txt"})
-	hidden, shown := 3, 2
+	// A failed upload is recorded for the folder it was meant for.
+	te.svc.Record(as, core.AuditEntry{Action: core.ActFileUpload, Outcome: core.OutcomeFailure, TargetType: "node", TargetID: dir,
+		Details: map[string]any{"error": "the zip file could not be created: “zebra.zip” already exists"}})
+	te.clock.Advance(time.Second)
+	hidden, shown, named := 4, 2, 3 // the failed upload is found by no name
 
 	export := func(format string) string {
 		t.Helper()
@@ -90,7 +94,7 @@ func TestNamesInLockedFoldersAreHidden(t *testing.T) {
 			if n != hidden || len(found.Items) != 0 || strings.Contains(all, "zebra") || strings.Count(all, hiddenText) != hidden {
 				t.Errorf("%s: %d hidden, %d found, exports:\n%s", what, n, len(found.Items), all)
 			}
-		} else if n != 0 || len(found.Items) != hidden || !strings.Contains(all, "zebra.txt") {
+		} else if n != 0 || len(found.Items) != named || !strings.Contains(all, "zebra.txt") {
 			t.Errorf("%s: %d hidden, %d found", what, n, len(found.Items))
 		}
 		for _, name := range []string{"Folder", "Old folder", "open.txt", "older.txt"} {
@@ -138,12 +142,56 @@ func TestNamesInLockedFoldersAreHidden(t *testing.T) {
 	if count() != 2 {
 		t.Fatalf("%d hidden names while the log has the entries", n)
 	}
-	te.clock.Advance(time.Hour)
+	te.clock.Advance(2 * time.Hour) // the entry of a deletion comes after it, so its id stays for an hour more
 	te.record(t, 1, core.ActAuthLogin)
 	if _, err := te.svc.Prune(ctx, te.clock.Now().Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if count() != 0 {
 		t.Fatalf("%d hidden names left after pruning", n)
+	}
+}
+
+// TestOldLinkEntriesStayNameless: before v3 a changed link was recorded
+// without what it led to. Once such a link is deleted nothing ties the entry
+// to the locked folder, and its name showed again.
+func TestOldLinkEntriesStayNameless(t *testing.T) {
+	te := newTestEnv(t, true)
+	ctx := context.Background()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := te.env.DB.Exec(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`INSERT INTO users(id, username, role, webauthn_handle, created_at, updated_at) VALUES ('usr_1', 'olga', 'owner', X'01', 1, 1)`)
+	exec(`INSERT INTO spaces(id, kind, owner_user_id, name, created_at) VALUES ('spc_1', 'user', 'usr_1', 'My files', 1)`)
+	exec(`INSERT INTO nodes(id, space_id, kind, name, name_key, created_at, updated_at) VALUES ('nod_1', 'spc_1', 'folder', '', '', 1, 1)`)
+	for _, id := range []string{"shr_1", "shr_2"} {
+		exec(`INSERT INTO shares(id, kind, node_id, created_by, token_hash, token_enc, created_at, updated_at) VALUES (?, 'link', 'nod_1', 'usr_1', ?, 'v1:x', 1, 1)`, id, []byte(id))
+	}
+	rec := func(id string, details map[string]any) {
+		te.svc.Record(ctxAs("usr_1", "olga"), core.AuditEntry{Action: core.ActShareUpdate, TargetType: "share", TargetID: id, TargetName: "zebra.txt", Details: details})
+	}
+	rec("shr_1", map[string]any{"fields": []string{"expires_at"}, "kind": "link"})
+	rec("shr_2", map[string]any{"fields": []string{"expires_at"}, "kind": "link", "node": "nod_1"})
+	hidden := func() (out []string) {
+		page, err := te.svc.Query(ctx, core.AuditQuery{PageReq: core.PageReq{Limit: 50}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range page.Items {
+			if r.NameHidden {
+				out = append(out, r.TargetID)
+			}
+		}
+		return out
+	}
+	if got := hidden(); len(got) != 0 {
+		t.Fatalf("hidden while the links exist: %v", got)
+	}
+	exec(`DELETE FROM shares`)
+	if got := hidden(); len(got) != 1 || got[0] != "shr_1" {
+		t.Fatalf("hidden after the links are gone: %v, want the entry that does not say what it was for", got)
 	}
 }

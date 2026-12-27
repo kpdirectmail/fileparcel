@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"fileparcel/internal/core"
+	"fileparcel/internal/crypt"
 	"fileparcel/internal/db"
 	"fileparcel/internal/ids"
 )
@@ -19,9 +21,9 @@ import (
 const gcBatch = 500
 
 // Reference conditions (the only columns that point at blobs, DESIGN §6).
-// nodes.thumb_blob_id has no index in schema 0001, so the thumbnail test is
-// a non-correlated NOT IN (materialised once per query) rather than a
-// per-row EXISTS (a scan of nodes per blob).
+// Each has an index (nodes.thumb_blob_id and upload_files.blob_id since
+// migration 0007). The thumbnail test is a non-correlated NOT IN,
+// materialised once per query.
 const (
 	condNoVersion = `NOT EXISTS (SELECT 1 FROM file_versions v WHERE v.blob_id = blobs.id)`
 	condNoThumb   = `blobs.id NOT IN (SELECT n.thumb_blob_id FROM nodes n WHERE n.thumb_blob_id IS NOT NULL)`
@@ -164,7 +166,7 @@ func (s *Service) gcRows(ctx context.Context, cond string, args []any, fn func(i
 // the write transaction), then removes the file and the row.
 func (s *Service) removeIf(ctx context.Context, id, cond string, args ...any) (bool, int64, error) {
 	var marked bool
-	err := s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
+	err := s.env.DB.Tx(db.Strict(ctx), func(tx *sql.Tx) error { // the file goes next, see remove
 		res, err := tx.ExecContext(ctx, `UPDATE blobs SET state = 'deleting' WHERE id = ? AND `+cond,
 			append([]any{id}, args...)...)
 		if err != nil {
@@ -317,6 +319,96 @@ func (s *Service) Verify(ctx context.Context, blobID string) error {
 		return corrupt("content does not match its content hash")
 	}
 	_, err = s.env.DB.Exec(ctx, `UPDATE blobs SET verified_at = ? WHERE id = ?`, db.Ms(s.env.Now()), blobID)
+	return err
+}
+
+var _ core.StreamVerifier = (*Service)(nil)
+
+// VerifyStream is Verify for a blob whose stored form comes from stored, not
+// from the blob directory (core.StreamVerifier). It reads the header and the
+// segments in order, keeps one segment in memory and expects the stream to
+// end with the last one. Errors of the stream itself are returned as they
+// are; a blob without its own key (locked with a password) gets the checks
+// that need none and then core.ErrNodeLocked, as in open.
+func (s *Service) VerifyStream(ctx context.Context, blobID string, stored io.Reader) error {
+	if _, _, err := blobPaths(blobID); err != nil {
+		return err
+	}
+	k, err := s.keys()
+	if err != nil {
+		return err
+	}
+	r, err := s.loadRow(ctx, nil, blobID)
+	if err != nil {
+		return err
+	}
+	if r.state != stateReady {
+		return core.NotFoundf("blob not found")
+	}
+	if r.segLog2 != segLog2 {
+		return corrupt(fmt.Sprintf("has unsupported segment size 2^%d", r.segLog2))
+	}
+	idRaw := idBytes(r.id)
+	src := ctxReader{ctx, stored}
+	var h header
+	if err := readStored(src, h[:]); err != nil {
+		return err
+	}
+	if err := checkHeader(h[:], idRaw, r.cipher); err != nil {
+		return err
+	}
+	if len(r.wrapped) == 0 {
+		n, err := io.Copy(io.Discard, src)
+		if err != nil {
+			return err
+		}
+		if headerSize+n != StoredSize(r.size) {
+			return corrupt("file size does not match its recorded size (truncated or extended)")
+		}
+		return core.ErrNodeLocked
+	}
+	dek, err := k.UnwrapDEK(idRaw, r.kekID, r.wrapped)
+	if err != nil {
+		return err
+	}
+	defer crypt.Zero(dek)
+	a, err := newAEAD(r.cipher, dek)
+	if err != nil {
+		return err
+	}
+	sc := newSegCipher(a, &h)
+	raw, plain := make([]byte, storedSegSize), make([]byte, 0, segSize)
+	hash := newContentHasher()
+	for i, n := int64(0), numSegments(r.size); i < n; i++ {
+		buf := raw[:segPlainLen(r.size, i)+segOverhead]
+		if err := readStored(src, buf); err != nil {
+			return err
+		}
+		pt, err := sc.open(i, i == n-1, buf, plain)
+		if err != nil {
+			return err
+		}
+		_, _ = hash.Write(pt)
+	}
+	switch _, err := io.ReadFull(src, raw[:1]); {
+	case err == nil:
+		return corrupt("file size does not match its recorded size (truncated or extended)")
+	case !errors.Is(err, io.EOF):
+		return err
+	}
+	if r.contentHash.Valid && r.contentHash.String != "" && hash.Sum() != r.contentHash.String {
+		return corrupt("content does not match its content hash")
+	}
+	return nil
+}
+
+// readStored fills buf from r; a stream that ends before that is a damaged
+// blob.
+func readStored(r io.Reader, buf []byte) error {
+	_, err := io.ReadFull(r, buf)
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return corrupt("truncated")
+	}
 	return err
 }
 

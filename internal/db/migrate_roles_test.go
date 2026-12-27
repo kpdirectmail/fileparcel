@@ -46,7 +46,7 @@ func TestMigration0002(t *testing.T) {
 		('gnt_u','nod_g','user','usr_g','viewer',?1,NULL), ('gnt_g','nod_g','group','grp_2','editor',?1,?2)`,
 		now, now+3_600_000)
 	must(`INSERT INTO invites(id, token_hash, token_enc, role, created_at, expires_at) VALUES ('inv_a',X'01','v1:x','admin',?1,?1)`, now)
-	if applied, err := d.Migrate(ctx); err != nil || !slices.Equal(applied, []int{2, 3, 4, 5, 6}) {
+	if applied, err := d.Migrate(ctx); err != nil || !slices.Equal(applied, []int{2, 3, 4, 5, 6, 7}) {
 		t.Fatalf("migrate: %v %v", applied, err)
 	}
 	if got := dump(t, d, `SELECT id, subject_type, subject_id, role FROM node_grants ORDER BY id`); got != "gnt_g|group|grp_2|editor\ngnt_u|user|usr_g|viewer" {

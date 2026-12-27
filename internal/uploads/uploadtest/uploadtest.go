@@ -1066,6 +1066,19 @@ func (f *Files) Authorize(ctx context.Context, p *core.Principal, id string, nee
 	return n, nil
 }
 
+// Get implements core.Files (who may only view a trashed node does not see it).
+func (f *Files) Get(ctx context.Context, p *core.Principal, id string) (*core.Node, error) {
+	n, err := f.node(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	n.Perm = f.perm(ctx, p, n)
+	if n.Perm == core.PermNone || n.TrashedAt != nil && n.Perm < core.PermEdit {
+		return nil, core.NotFoundf("node not found")
+	}
+	return n, nil
+}
+
 // SysPrincipalFor implements core.Files.
 func (f *Files) SysPrincipalFor(ctx context.Context, userID string) (*core.Principal, error) {
 	var name, role, status string

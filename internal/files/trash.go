@@ -119,7 +119,7 @@ func (o *op) restoreOne(id string) (*nodeRow, error) {
 	if parent == nil || parent.TrashedAt != nil {
 		if n.LockID != "" && !n.Locked {
 			// On its own it would come back as an ordinary, readable file.
-			return nil, core.Errorf(core.ErrConflict, "“%s” is part of a locked folder that is in the trash: restore that folder first", n.Name)
+			return nil, core.Errorf(core.ErrConflict, "%s is part of a locked folder that is in the trash: restore that folder first", o.name(n))
 		}
 		if target, err = o.rootOf(n.SpaceID); err != nil {
 			return nil, err
@@ -193,7 +193,7 @@ func (svc *Service) Purge(ctx context.Context, p *core.Principal, idList []strin
 			}
 			need := transferPerm(n.spaceKind)
 			if n.Perm < need {
-				return forbiddenf("deleting “%s” permanently needs %s permission", n.Name, need)
+				return forbiddenf("deleting %s permanently needs %s permission", o.name(n), need)
 			}
 			// The override is audited here, once per call and node, with
 			// the real requirement; the chunks of purgeRoot only re-check.
@@ -201,7 +201,7 @@ func (svc *Service) Purge(ctx context.Context, p *core.Principal, idList []strin
 				return err
 			}
 			if n.TrashedAt == nil {
-				return core.Invalid("ids", "“"+n.Name+"” is not in the trash")
+				return core.Invalid("ids", o.name(n)+" is not in the trash")
 			}
 		}
 		return nil
@@ -238,10 +238,10 @@ func (svc *Service) purgeRoot(ctx context.Context, p *core.Principal, id, reason
 			}
 			need := transferPerm(n.spaceKind)
 			if n.Perm < need {
-				return forbiddenf("deleting “%s” permanently needs %s permission", n.Name, need)
+				return forbiddenf("deleting %s permanently needs %s permission", o.name(n), need)
 			}
 			if n.TrashedAt == nil {
-				return core.Invalid("ids", "“"+n.Name+"” is not in the trash")
+				return core.Invalid("ids", o.name(n)+" is not in the trash")
 			}
 			ids, done, err = o.purgeChunk(n, reason)
 			return err

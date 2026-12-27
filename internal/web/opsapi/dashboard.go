@@ -9,6 +9,7 @@ import (
 
 	"fileparcel/internal/app"
 	"fileparcel/internal/core"
+	"fileparcel/internal/jobs/cron"
 	"fileparcel/internal/web/httpx"
 	"fileparcel/internal/web/mw"
 )
@@ -65,6 +66,66 @@ type backupState struct {
 	ready     *core.Backup // newest usable backup: ready and not failed verification
 	newest    *core.Backup // newest finished backup (ready or failed)
 	badVerify *core.Backup // newest ready backup whose last verification failed
+
+	full    *core.Backup // newest full backup that is usable and has every file
+	fullTry *core.Backup // newest finished full backup, whatever became of it
+	oldest  *core.Backup // oldest finished one read
+	made    *core.Backup // newest one that was completed (ready), usable or not
+}
+
+// fullProblem says what is wrong with the full backups ("" = nothing). A
+// metadata backup holds no files, and one that is made every night hides that
+// the weekly full one has been failing for months.
+func (st backupState) fullProblem(cfg *core.BackupConfig, now time.Time) string {
+	if cfg == nil || !cfg.Enabled || st.oldest == nil {
+		return ""
+	}
+	sc, err := cron.Parse(strings.TrimSpace(cfg.ScheduleFull))
+	if err != nil {
+		return "" // no full backups wanted (or a schedule that jobs reports)
+	}
+	next := sc.Next(now)
+	limit := 24*time.Hour + 2*sc.Next(next).Sub(next) // one was missed, and a day of grace
+	switch try := st.fullTry; {
+	case try != nil && try.State == core.BackupFailed:
+		msg := fmt.Sprintf("The last full backup, %s, failed: %s", ago(now.Sub(try.CreatedAt)), truncateText(try.Error, 200))
+		if st.full != nil {
+			return msg + fmt.Sprintf(" (the last good one was made %s)", ago(now.Sub(st.full.CreatedAt)))
+		}
+		return msg
+	case st.full != nil && now.Sub(st.full.CreatedAt) > limit:
+		return fmt.Sprintf("The last good full backup is %d days old", int(now.Sub(st.full.CreatedAt).Hours()/24))
+	case st.full == nil && try == nil && now.Sub(st.oldest.CreatedAt) > limit:
+		return "No full backup has been made yet"
+	}
+	return ""
+}
+
+// copyProblem says that the last backup was not copied to backup.copy_to
+// ("" = nothing is wrong).
+func (st backupState) copyProblem(cfg *core.BackupConfig) string {
+	if cfg == nil || cfg.CopyTo == "" || st.made == nil || !st.made.CopyFailed {
+		return ""
+	}
+	e := st.made.Error
+	if i := strings.Index(e, "copy to "); i >= 0 {
+		e = e[i:]
+	}
+	return "The last backup has no second copy: " + truncateText(e, 300)
+}
+
+// lostFiles says that the last full backup found stored files missing on the
+// disk ("" = none).
+func (st backupState) lostFiles(now time.Time) string {
+	b := st.fullTry
+	if b == nil || b.MissingFiles == 0 {
+		return ""
+	}
+	n := "1 stored file is"
+	if b.MissingFiles > 1 {
+		n = fmt.Sprintf("%d stored files are", b.MissingFiles)
+	}
+	return fmt.Sprintf("%s missing on the disk (found by the full backup made %s)", n, ago(now.Sub(b.CreatedAt)))
 }
 
 // lastBackup reads the newest backups this installation made. Imported rows
@@ -80,7 +141,7 @@ func lastBackup(ctx context.Context, b core.Backups) (backupState, error) {
 	if b == nil {
 		return st, nil
 	}
-	page, err := b.List(ctx, core.PageReq{Limit: 50})
+	page, err := b.List(ctx, core.PageReq{Limit: 200})
 	if err != nil {
 		return st, err
 	}
@@ -89,11 +150,24 @@ func lastBackup(ctx context.Context, b core.Backups) (backupState, error) {
 		if it.Trigger == core.TriggerImport {
 			continue
 		}
-		if st.newest == nil && it.State != core.BackupRunning {
-			st.newest = it
+		full := it.Scope == core.BackupFull
+		if it.State != core.BackupRunning {
+			if st.newest == nil {
+				st.newest = it
+			}
+			if full && st.fullTry == nil {
+				st.fullTry = it
+			}
+			st.oldest = it
 		}
 		if it.State != core.BackupReady {
 			continue
+		}
+		if st.made == nil {
+			st.made = it
+		}
+		if full && st.full == nil && (it.VerifyOK == nil || *it.VerifyOK) && it.MissingFiles == 0 {
+			st.full = it
 		}
 		if it.VerifyOK != nil && !*it.VerifyOK {
 			if st.badVerify == nil {
@@ -241,6 +315,18 @@ func (h *handlers) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	if bk.newest != nil && bk.newest.State == core.BackupFailed {
 		dash.Warnings = append(dash.Warnings, "The last backup failed: "+bk.newest.Error)
+	}
+	if d.Backups != nil && berr == nil {
+		cfg, _ := d.Backups.Config(ctx)
+		// Not twice: a failed full backup that is also the last one is named above.
+		if msg := bk.fullProblem(cfg, now); msg != "" && !(bk.newest == bk.fullTry && bk.newest.State == core.BackupFailed) {
+			dash.Warnings = append(dash.Warnings, msg)
+		}
+		for _, msg := range []string{bk.lostFiles(now), bk.copyProblem(cfg)} {
+			if msg != "" {
+				dash.Warnings = append(dash.Warnings, msg)
+			}
+		}
 	}
 	if d.Network != nil && d.Network.Policy().Mode == core.AccessAny {
 		dash.Warnings = append(dash.Warnings, "The server accepts connections from any address (access mode \"any\")")

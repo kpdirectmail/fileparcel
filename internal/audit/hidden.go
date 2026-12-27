@@ -20,9 +20,16 @@ const hiddenText = "(in a locked folder)"
 
 // hiddenRow is an SQL condition on audit_log: the row is about an item in a
 // locked folder (not the locked item itself, whose name everyone sees who
-// may see the item), a link to one or an archive with one.
+// may see the item), a link to one or an archive with one. A failed upload is
+// about the folder it was meant for, and its error may name the file; an old
+// share.update entry (before v3) does not say what the link leads to. Once
+// that folder or link is gone nobody can tell whether it was locked, so both
+// are shown without names then.
 var hiddenRow = `(CASE WHEN target_type NOT IN ('node', 'share', 'archive') THEN 0
 	WHEN ` + hiddenID("target_id") + ` THEN 1
+	WHEN action = 'file.upload' AND outcome = 'failure' AND NOT EXISTS (SELECT 1 FROM nodes n WHERE n.id = target_id AND n.lock_id IS NULL) THEN 1
+	WHEN action = 'share.update' AND json_valid(details) AND json_extract(details, '$.node') IS NULL
+		AND NOT EXISTS (SELECT 1 FROM shares s WHERE s.id = target_id) THEN 1
 	WHEN target_type = 'node' OR NOT json_valid(details) THEN 0
 	WHEN ` + hiddenID("json_extract(details, '$.node')") + ` THEN 1
 	ELSE EXISTS (SELECT 1 FROM shares s WHERE s.id = target_id AND ` + hiddenID("s.node_id") + `)

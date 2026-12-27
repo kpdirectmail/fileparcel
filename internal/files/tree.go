@@ -579,7 +579,10 @@ func (o *op) destFolder(dest string) (*nodeRow, error) {
 // Move implements core.Files: moves ids into dest (all or nothing, one
 // transaction). Needs PermEdit on each item and on dest; moving an item to
 // another space additionally needs PermOwner (PermManage in group spaces)
-// on it and charges its versions to the destination's quota. Space roots
+// on it, charges its versions to the destination's quota, leaves what was
+// deleted from it in the trash of the old space (leaveTrash) and takes the
+// right to share or lock there when it is shared or locked (checkBringIn).
+// Nobody gains rights on an item by moving it. Space roots
 // cannot be moved; moving a folder into itself or a descendant is rejected.
 // Conflicts (default fail): rename → "name (n)"; skip → item left in place
 // (omitted from the result); replace → an existing file is moved to the
@@ -640,6 +643,12 @@ func (o *op) moveOne(d *nodeRow, id string, c core.ConflictPolicy) (*nodeRow, er
 		return nil, core.Invalid("dest", "a folder cannot be moved into itself or one of its subfolders")
 	}
 	cross := n.SpaceID != d.SpaceID
+	// Rights come with the place: whoever may only edit an item must not get
+	// more on it by putting it where they hold more. (Out of the space it
+	// takes the full rights anyway, see below.)
+	if !cross && n.Perm < core.PermManage && d.Perm > n.Perm {
+		return nil, forbiddenf("moving “%s” into “%s” needs manage permission on it; you can copy it", n.Name, d.Name)
+	}
 	if cross {
 		need := transferPerm(n.spaceKind)
 		if n.Perm < need {
@@ -681,6 +690,12 @@ func (o *op) moveOne(d *nodeRow, id string, c core.ConflictPolicy) (*nodeRow, er
 		}
 	}
 	if cross {
+		if err := o.leaveTrash(n); err != nil {
+			return nil, err
+		}
+		if err := o.checkBringIn(n, d); err != nil {
+			return nil, err
+		}
 		var total int64
 		if err := o.q.QueryRowContext(o.ctx, subtreeSQL+` SELECT COALESCE(SUM(v.size), 0)
 			FROM file_versions v JOIN sub ON v.node_id = sub.id`, n.ID).Scan(&total); err != nil {
@@ -713,6 +728,45 @@ func (o *op) moveOne(d *nodeRow, id string, c core.ConflictPolicy) (*nodeRow, er
 	o.audit(nodeAudit(core.ActFileMove, &n.Node, map[string]any{"from": n.ParentID, "to": d.ID, "name": name,
 		"to_space": d.SpaceID, "cross_space": cross}))
 	return o.reload(n.ID)
+}
+
+// leaveTrash takes what was deleted from the folder n out of it before n
+// moves to another space: whoever can see the trash there could read and
+// restore what its owner had thrown away. It stays in the trash of the old
+// space, as if it had been deleted from the folder that n was in. What a
+// password inside n protects goes with that password.
+func (o *op) leaveTrash(n *nodeRow) error {
+	if !n.IsDir() {
+		return nil
+	}
+	_, err := o.q.ExecContext(o.ctx, liveSubtreeSQL+` UPDATE nodes SET parent_id = ?2
+		WHERE parent_id IN (SELECT id FROM sub) AND trashed_at IS NOT NULL
+			AND (lock_id IS NULL OR lock_id = (SELECT p.lock_id FROM nodes p WHERE p.id = ?2))`, n.ID, n.ParentID)
+	return err
+}
+
+// checkBringIn refuses to bring access, links or a password along into a
+// space where the mover may not set them. They would go on working there, for
+// everything that somebody moves into that folder later: a shared folder
+// would hand the files of a team to outsiders, a locked one would shut their
+// owners out for good (DESIGN §6, §7.9). What has expired or is switched off
+// does nothing, and turning it on again takes PermManage there.
+func (o *op) checkBringIn(n, d *nodeRow) error {
+	var shared, locked bool
+	if err := o.q.QueryRowContext(o.ctx, subtreeSQL+` SELECT
+			EXISTS(SELECT 1 FROM node_grants g JOIN sub ON sub.id = g.node_id WHERE g.expires_at IS NULL OR g.expires_at > ?2)
+			OR EXISTS(SELECT 1 FROM shares s JOIN sub ON sub.id = s.node_id
+				WHERE s.disabled_at IS NULL AND (s.expires_at IS NULL OR s.expires_at > ?2)),
+			EXISTS(SELECT 1 FROM node_locks l JOIN sub ON sub.id = l.node_id)`, n.ID, o.ms).Scan(&shared, &locked); err != nil {
+		return err
+	}
+	if shared && d.Perm < core.PermManage {
+		return forbiddenf("“%s” or something in it is shared, and you may not share items in “%s”: stop sharing it first, or copy it", n.Name, d.Name)
+	}
+	if locked && d.Perm < transferPerm(d.spaceKind) {
+		return forbiddenf("“%s” or something in it is locked with a password, and you may not lock items in “%s”: remove the password first", n.Name, d.Name)
+	}
+	return nil
 }
 
 // movePayer says who pays for the versions of n's subtree once it is in d's

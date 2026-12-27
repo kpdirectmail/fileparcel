@@ -1117,6 +1117,11 @@ type Backup struct {
 	// HoldsUnlocked (derived): made before a password was put on files it
 	// holds, so whoever can restore it can open them without the password.
 	HoldsUnlocked bool `json:"holds_unlocked,omitempty"`
+	// MissingFiles (derived from Error): files that the database lists but
+	// that were not on the disk any more when the backup was made.
+	MissingFiles int64 `json:"missing_files,omitempty"`
+	// CopyFailed (derived from Error): the copy to backup.copy_to failed.
+	CopyFailed bool `json:"copy_failed,omitempty"`
 }
 
 // BackupInput starts a backup.

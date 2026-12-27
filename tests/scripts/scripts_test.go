@@ -394,6 +394,26 @@ func TestUninstallFallbackLeavesSiblingService(t *testing.T) {
 	}
 }
 
+// --purge deletes the install record, but the firewall advice at the end
+// still names the ports that were recorded.
+func TestUninstallFallbackPurgeNamesPorts(t *testing.T) {
+	linuxNonRoot(t)
+	u := newUninstallEnv(t)
+	dir := filepath.Join(u.root, "fileparcel")
+	u.install(t, dir, dir)
+	write(t, filepath.Join(dir, "service", "installed.json"), "{\n  \"home\": \""+dir+"\",\n  \"https_port\": 9443,\n  \"http_port\": 9080\n}\n", 0o600)
+	_, errOut, code := run(t, u.root, u.env, filepath.Join(repoRoot(t), "uninstall.sh"), "--dir", dir, "--purge", "-y")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("%s is still there: %v", dir, err)
+	}
+	if !strings.Contains(errOut, "--remove-port=9443/tcp --remove-port=9080/tcp") {
+		t.Errorf("wrong ports in the firewall advice:\n%s", errOut)
+	}
+}
+
 // Discovery finds the installer's $XDG_DATA_HOME default and stops (never
 // picks one) when several installations are found.
 func TestUninstallDiscovery(t *testing.T) {

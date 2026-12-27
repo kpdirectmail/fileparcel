@@ -102,9 +102,52 @@ func (s *Service) policy() Policy {
 	}
 }
 
-// capFull takes all but the newest n of the kept backups out of keep. One
-// that failed verification does not count: it must not push out a good one.
-// n <= 0 changes nothing.
+// retain applies the rules to the backups of one scope. They decide among the
+// backups that can be relied on: one that failed verification, has lost its
+// file or was made when stored files were missing must not push out a good
+// one. The others stay as long as the rules would keep them if all counted;
+// where the full backups are limited, only the newest of them stays.
+func (s *Service) retain(pol Policy, scope string, list []*core.Backup) map[string]bool {
+	items := func(l []*core.Backup) []Item {
+		out := make([]Item, len(l))
+		for i, b := range l {
+			out[i] = Item{ID: b.ID, CreatedAt: b.CreatedAt}
+		}
+		return out
+	}
+	var good, poor []*core.Backup
+	for _, b := range list {
+		if s.reliable(b) {
+			good = append(good, b)
+		} else {
+			poor = append(poor, b)
+		}
+	}
+	keep := pol.Keep(items(good), time.Local)
+	all := pol.Keep(items(list), time.Local)
+	if scope == core.BackupFull && pol.Full > 0 {
+		capFull(good, keep, pol.Full)
+		capFull(poor, all, 1)
+	}
+	for _, b := range poor {
+		if all[b.ID] {
+			keep[b.ID] = true
+		}
+	}
+	return keep
+}
+
+// reliable reports whether a ready backup counts for the retention rules.
+func (s *Service) reliable(b *core.Backup) bool {
+	if (b.VerifyOK != nil && !*b.VerifyOK) || b.MissingFiles > 0 {
+		return false
+	}
+	_, ok := s.archiveFile(b.FileName)
+	return ok
+}
+
+// capFull takes all but the newest n of the kept backups in list out of
+// keep. n <= 0 changes nothing.
 func capFull(list []*core.Backup, keep map[string]bool, n int) {
 	if n <= 0 {
 		return
@@ -116,16 +159,16 @@ func capFull(list []*core.Backup, keep map[string]bool, n int) {
 		}
 		return strings.Compare(b.ID, a.ID)
 	})
-	good := 0
+	kept := 0
 	for _, b := range sorted {
 		if !keep[b.ID] {
 			continue
 		}
-		if good >= n {
+		if kept >= n {
 			delete(keep, b.ID)
-		} else if b.VerifyOK == nil || *b.VerifyOK {
-			good++
+			continue
 		}
+		kept++
 	}
 }
 
@@ -135,7 +178,8 @@ type PruneResult struct {
 }
 
 // Prune implements core.Backups: applies the GFS policy separately to the
-// ready scheduled backups of each scope (unless the policy is disabled) and
+// ready scheduled backups of each scope (see retain; not when the policy is
+// disabled) and
 // removes the records of failed backups older than a week. It returns the
 // number of deleted backups.
 //
@@ -183,14 +227,7 @@ func (s *Service) Prune(ctx context.Context) (int, error) {
 	var victims []*core.Backup
 	if !pol.Disabled() || pol.Full > 0 {
 		for scope, list := range byScope {
-			items := make([]Item, len(list))
-			for i, b := range list {
-				items[i] = Item{ID: b.ID, CreatedAt: b.CreatedAt}
-			}
-			keep := pol.Keep(items, time.Local)
-			if scope == core.BackupFull {
-				capFull(list, keep, pol.Full)
-			}
+			keep := s.retain(pol, scope, list)
 			for _, b := range list {
 				if !keep[b.ID] {
 					victims = append(victims, b)

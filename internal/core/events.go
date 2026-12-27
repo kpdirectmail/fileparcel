@@ -49,6 +49,9 @@ const (
 	// holders' event streams stay open and they are not told their access
 	// changed.
 	AuthzRoleDetails = "role_details"
+	// AuthzAccountClosed: UserIDs were disabled or deleted. Their sessions and
+	// tokens are refused from now on; this ends the streams already open.
+	AuthzAccountClosed = "account_closed"
 )
 
 // AuthzChangedEvent is the payload of "authz.changed" (events.TopicAuthzChanged):
@@ -57,5 +60,5 @@ const (
 type AuthzChangedEvent struct {
 	UserIDs []string `json:"user_ids,omitempty"`
 	RoleID  string   `json:"role_id,omitempty"`
-	Reason  string   `json:"reason"` // role_assigned | role_updated | role_deleted | role_groups | role_details
+	Reason  string   `json:"reason"` // role_assigned | role_updated | role_deleted | role_groups | role_details | account_closed
 }

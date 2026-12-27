@@ -455,7 +455,7 @@ func (svc *Service) Star(ctx context.Context, p *core.Principal, id string, on b
 		if !on {
 			mode = lockAny
 		}
-		n, err := o.authorize(id, core.PermView, authOpt{allowTrashed: !on, scope: core.ScopeFilesWrite, lock: mode})
+		n, err := o.authorize(id, core.PermView, authOpt{allowTrashed: !on, viewTrashed: true, scope: core.ScopeFilesWrite, lock: mode})
 		if err != nil {
 			return err
 		}

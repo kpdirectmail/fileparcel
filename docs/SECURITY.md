@@ -291,8 +291,9 @@ overwritten before deletion on purge.
 - **Backups made before a password lock** open the content without the password for whoever can restore them.
   They are marked on the Backups page and in `fileparcel backup list`; delete them when you no longer need them.
 - **Sign-in over Tailscale Funnel can be blocked for new browsers.** Whoever knows a username can use up the wrong
-  passwords that its account may make from the internet, from many addresses at once. Browsers that signed in there
-  before, the local network and the tailnet are not affected.
+  passwords that its account may make from the internet, from many addresses at once, or from the public address that you
+  share with them (a school, a hotel, some mobile networks). Browsers that signed in there before, the local network and
+  the tailnet are not affected.
 - **Plain key mode** stores the master key on the same disk as the data: it protects backups and copies of
   the data directory that do not include `keys/`, not a stolen disk. Use sealed mode (or full-disk
   encryption) against disk theft; note that a sealed server needs a manual unlock after every restart.
@@ -348,7 +349,7 @@ overwritten before deletion on purge.
 - [ ] Use full-disk encryption; consider sealed mode on portable or shared machines.
 - [ ] Export the backup identity and (sealed mode) the recovery key; store them offline.
 - [ ] Configure `backup.copy_to` to another disk and test a restore (`fileparcel backup restore --dry-run`). On a
-      Linux system installation allow the directory with a `ReadWritePaths=` drop-in first (see
+      Linux system installation allow the directory with a `ReadWritePaths=-` drop-in first (see
       [Backups and restore](FILEPARCEL.md#backups-and-restore)).
 - [ ] Enable `network.strict_host` if you only use known names.
 - [ ] Consider `mtls.mode = required` for small, fixed sets of devices.
@@ -458,10 +459,10 @@ power than administrators deliberately gave them.
   permissions).
 
 Residual risks: permissions are coarse by design (managing accounts covers every delegable account, not
-a chosen subset), an open event stream learns about changes that publish no event only when it
-reconnects (at most 30 minutes; no data depends on it), and the limits of staff invitations are checked
-when an invitation is created — revoke older multi-use invitations after giving their role server
-permissions.
+a chosen subset), and an open event stream learns about changes that publish no event only when it
+reconnects (at most 30 minutes; no data depends on it; disabling or deleting an account ends its streams at once).
+When a role gets server permissions, its open invitations that may be used more than once or for longer than 7 days
+are revoked.
 
 ## Password-protected zip files
 

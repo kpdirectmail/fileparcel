@@ -7,11 +7,13 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -253,6 +255,61 @@ func TestRealStoresDeepVerifyDetectsDamagedBlob(t *testing.T) {
 	if got.VerifyOK == nil || *got.VerifyOK {
 		t.Fatal("failed verification not recorded")
 	}
+}
+
+// TestRealStoresDeepVerifyNeedsNoSpace: checking a backup used to write each
+// file to the disk first, so a file larger than the free space could not be
+// checked, and a large one filled the disk of the running server.
+func TestRealStoresDeepVerifyNeedsNoSpace(t *testing.T) {
+	src := newRealEnv(t, newHome(t), true)
+	ctx := context.Background()
+	src.putBlob(t, bytes.Repeat([]byte("large file "), 300_000))
+	if _, _, err := src.svc.GenerateIdentity(ctx, core.SystemPrincipal(core.ViaOffline)); err != nil {
+		t.Fatal(err)
+	}
+	b, err := src.svc.CreateSync(ctx, core.SystemPrincipal(core.ViaOffline), core.BackupInput{Scope: core.BackupFull})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var blobFiles atomic.Int64
+	open := openStores
+	t.Cleanup(func() { openStores = open })
+	openStores = func(env *core.Env) (core.Keys, core.BlobStore, func(), error) {
+		k, bs, closeFn, err := open(env)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return k, streamOnly{BlobStore: bs, dir: env.Home.BlobsDir(), files: &blobFiles}, closeFn, nil
+	}
+	res, err := src.svc.VerifyNow(ctx, b.ID, true, nil)
+	if err != nil || !res.OK || res.BlobsVerified != 1 {
+		t.Fatalf("deep verify: %+v %v", res, err)
+	}
+	if n := blobFiles.Load(); n != 0 {
+		t.Fatalf("%d files were unpacked to the disk", n)
+	}
+}
+
+// streamOnly counts the files in the blob directory whenever a blob is
+// checked, and fails the check of a blob on the disk.
+type streamOnly struct {
+	core.BlobStore
+	dir   string
+	files *atomic.Int64
+}
+
+func (s streamOnly) Verify(context.Context, string) error {
+	return errors.New("checked from the disk")
+}
+
+func (s streamOnly) VerifyStream(ctx context.Context, id string, r io.Reader) error {
+	_ = filepath.WalkDir(s.dir, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			s.files.Add(1)
+		}
+		return nil
+	})
+	return s.BlobStore.(core.StreamVerifier).VerifyStream(ctx, id, r)
 }
 
 // TestRealStoresBackupBlocksAKeyRotation reproduces the original problem with

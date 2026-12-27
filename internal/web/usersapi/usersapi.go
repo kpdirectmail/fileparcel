@@ -965,6 +965,13 @@ func (h *handlers) activity(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, r, err)
 		return
 	}
+	if p.TokenID != "" {
+		// As for /me/sessions: whoever finds a token must not learn where and
+		// with what its owner signs in.
+		for i := range page.Items {
+			page.Items[i].IP, page.Items[i].UserAgent = "", ""
+		}
+	}
 	httpx.OK(w, page)
 }
 

@@ -149,18 +149,22 @@ func upCreateBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	b, err := sr.d.Uploads.CreateBatch(r.Context(), a, in)
 	if err != nil {
-		if errors.Is(err, core.ErrForbidden) {
-			// The creator can no longer add files there (a share or group
-			// membership was reduced or taken away): the visitor gets the
-			// answer of a share without uploads, not the creator's
-			// permission error naming the folder. (A file request whose
-			// creator cannot write no longer resolves at all.)
-			err = errNoUploads()
-		}
-		httpx.Error(w, r, err)
+		uploadError(w, r, err)
 		return
 	}
 	httpx.Created(w, visitorBatch(b))
+}
+
+// uploadError answers a visitor whose upload the uploads service refused.
+// When the creator can no longer add files there (a share or group
+// membership was reduced or taken away) the visitor gets the answer of a
+// share without uploads, not the creator's permission error naming the
+// folder. (A file request whose creator cannot write no longer resolves.)
+func uploadError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, core.ErrForbidden) {
+		err = errNoUploads()
+	}
+	httpx.Error(w, r, err)
 }
 
 // errNoUploads is the refusal of an upload to a share that does not (or no
@@ -181,7 +185,7 @@ func upAddFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	states, err := sr.d.Uploads.AddFiles(r.Context(), a, chi.URLParam(r, "id"), in)
 	if err != nil {
-		httpx.Error(w, r, err)
+		uploadError(w, r, err)
 		return
 	}
 	if states == nil {
@@ -211,7 +215,7 @@ func upPutSmall(w http.ResponseWriter, r *http.Request) {
 	}
 	st, err := sr.d.Uploads.PutSmall(r.Context(), a, chi.URLParam(r, "id"), ref, r.Body, r.ContentLength, sha)
 	if err != nil {
-		httpx.Error(w, r, err)
+		uploadError(w, r, err)
 		return
 	}
 	httpx.OK(w, visitorState(st))
@@ -237,7 +241,7 @@ func upPutPart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := sr.d.Uploads.PutPart(r.Context(), a, chi.URLParam(r, "id"), n, r.Body, r.ContentLength, sha); err != nil {
-		httpx.Error(w, r, err)
+		uploadError(w, r, err)
 		return
 	}
 	httpx.NoContent(w)
@@ -250,7 +254,7 @@ func upStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	st, err := sr.d.Uploads.Status(r.Context(), a, chi.URLParam(r, "id"))
 	if err != nil {
-		httpx.Error(w, r, err)
+		uploadError(w, r, err)
 		return
 	}
 	httpx.OK(w, visitorState(st))
@@ -263,7 +267,7 @@ func upCompleteFile(w http.ResponseWriter, r *http.Request) {
 	}
 	st, err := sr.d.Uploads.CompleteFile(r.Context(), a, chi.URLParam(r, "id"))
 	if err != nil {
-		httpx.Error(w, r, err)
+		uploadError(w, r, err)
 		return
 	}
 	httpx.OK(w, visitorState(st))
@@ -275,7 +279,7 @@ func upAbortFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := sr.d.Uploads.AbortFile(r.Context(), a, chi.URLParam(r, "id")); err != nil {
-		httpx.Error(w, r, err)
+		uploadError(w, r, err)
 		return
 	}
 	httpx.NoContent(w)
@@ -289,7 +293,7 @@ func upGetBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	b, err := sr.d.Uploads.GetBatch(r.Context(), a, chi.URLParam(r, "id"))
 	if err != nil {
-		httpx.Error(w, r, err)
+		uploadError(w, r, err)
 		return
 	}
 	httpx.OK(w, visitorBatch(b))
@@ -302,7 +306,7 @@ func upCompleteBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	b, err := sr.d.Uploads.CompleteBatch(r.Context(), a, chi.URLParam(r, "id"))
 	if err != nil {
-		httpx.Error(w, r, err)
+		uploadError(w, r, err)
 		return
 	}
 	status := http.StatusOK
@@ -318,7 +322,7 @@ func upAbortBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := sr.d.Uploads.AbortBatch(r.Context(), a, chi.URLParam(r, "id")); err != nil {
-		httpx.Error(w, r, err)
+		uploadError(w, r, err)
 		return
 	}
 	httpx.NoContent(w)

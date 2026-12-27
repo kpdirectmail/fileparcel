@@ -261,7 +261,14 @@ func (svc *Service) PutSmall(ctx context.Context, a core.UploadActor, batchID, c
 			return nil, err
 		}
 	}
-	w, err := svc.blobs.Create(ctx)
+	// Only the commit that finishes the file waits for the disk (db.Relaxed):
+	// commitNode's, or for a .zip the one that records the data.
+	steps := db.Relaxed(ctx)
+	last := steps
+	if b.Mode != core.UploadModeFiles {
+		last = ctx
+	}
+	w, err := svc.blobs.Create(steps)
 	if err != nil {
 		return nil, err
 	}
@@ -282,7 +289,7 @@ func (svc *Service) PutSmall(ctx context.Context, a core.UploadActor, batchID, c
 	case size < 0 && br.trailing():
 		return fail(br.trailingError(fmt.Sprintf("the body must be exactly %d bytes", f.Size)))
 	}
-	info, err := w.Commit(ctx)
+	info, err := w.Commit(steps)
 	if err != nil {
 		return fail(err)
 	}
@@ -296,7 +303,7 @@ func (svc *Service) PutSmall(ctx context.Context, a core.UploadActor, batchID, c
 	defer unlock()
 	now := db.Ms(svc.env.Now())
 	var updated int64
-	err = svc.env.DB.Tx(ctx, func(tx *sql.Tx) error {
+	err = svc.env.DB.Tx(last, func(tx *sql.Tx) error {
 		var bstate string
 		if err := tx.QueryRowContext(ctx, `SELECT state FROM upload_batches WHERE id = ?`, b.ID).Scan(&bstate); err != nil {
 			return err
@@ -607,10 +614,11 @@ func sameContent(node *core.Node, info *core.BlobInfo) bool {
 }
 
 // permanent reports whether a node-commit error is final (the file is then
-// marked failed) rather than transient (the client may retry completion).
+// marked failed) rather than transient (the client may retry completion). A
+// full quota is transient: everything was sent and stored, it may have been a
+// copy that took the space meanwhile, and making room is enough.
 func permanent(err error) bool {
-	for _, e := range []*core.Error{core.ErrConflict, core.ErrInvalid, core.ErrQuota, core.ErrForbidden,
-		core.ErrNotFound, core.ErrTooLarge} {
+	for _, e := range []*core.Error{core.ErrConflict, core.ErrInvalid, core.ErrForbidden, core.ErrNotFound, core.ErrTooLarge} {
 		if errors.Is(err, e) {
 			return true
 		}
@@ -623,7 +631,7 @@ func permanent(err error) bool {
 // creates the missing folders of rel_path. With conflict=skip an existing
 // name leaves the file "skipped" (CommitFile then returns the existing node,
 // whose blob differs, and the unused blob is deleted); a permanent failure
-// (conflict=fail, quota, permission) marks it "failed".
+// (conflict=fail, permission) marks it "failed".
 //
 // The blob is stored and recorded by now, so the node commit and its
 // bookkeeping run to the end even if the client goes away: a cancelled
@@ -632,18 +640,24 @@ func permanent(err error) bool {
 // store it a second time.
 func (svc *Service) commitNode(ctx context.Context, a core.UploadActor, b *core.UploadBatch, f *fileRow, info *core.BlobInfo) (*core.UploadFileState, error) {
 	ctx = context.WithoutCancel(ctx)
-	node, err := svc.files.CommitFile(ctx, a.P, b.FolderID, f.RelPath, info,
-		core.FileMeta{MIME: f.MIME, ClientMtime: f.ClientMtime}, b.Conflict)
+	policy, unlock, err := svc.policyFor(ctx, b, f)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	// Relaxed: the transaction below puts it on the disk with its own commit.
+	node, err := svc.files.CommitFile(db.Relaxed(ctx), a.P, b.FolderID, f.RelPath, info,
+		core.FileMeta{MIME: f.MIME, ClientMtime: f.ClientMtime}, policy)
 	state, msg := core.UploadCommitted, ""
 	identical := false
 	switch {
-	case err != nil && b.Conflict == core.ConflictSkip && errors.Is(err, core.ErrConflict):
+	case err != nil && policy == core.ConflictSkip && errors.Is(err, core.ErrConflict):
 		state = core.UploadSkipped
 	case err != nil && !permanent(err):
 		return nil, err // stays "uploaded": completing the file or the batch retries the node commit
 	case err != nil:
 		state, msg = core.UploadFailed, errMessage(err)
-	case unused(node, info) && b.Conflict == core.ConflictReplace && sameContent(node, info):
+	case unused(node, info) && policy == core.ConflictReplace && sameContent(node, info):
 		// The file already holds exactly these bytes: CommitFile added no
 		// version. The upload still did its job (the file is up to date),
 		// so it is committed to that node, and the unused blob goes.
@@ -687,6 +701,36 @@ func (svc *Service) commitNode(ctx context.Context, a core.UploadActor, b *core.
 		return nil, err
 	}
 	return svc.fileState(ctx, f.ID)
+}
+
+// policyFor returns the conflict policy for one file of batch b. "Replace"
+// and "skip" are about what was in the folder before. Two files of the same
+// upload can have the same name here as well (Makefile and makefile, from a
+// disk that tells them apart): once one of them is stored, the other gets a
+// name of its own instead of replacing it or being left out. Files with such
+// a twin are stored one after the other; unlock ends that.
+func (svc *Service) policyFor(ctx context.Context, b *core.UploadBatch, f *fileRow) (c core.ConflictPolicy, unlock func(), err error) {
+	unlock = func() {}
+	if b.Conflict != core.ConflictReplace && b.Conflict != core.ConflictSkip {
+		return b.Conflict, unlock, nil
+	}
+	const twin = `SELECT EXISTS(SELECT 1 FROM upload_files o JOIN upload_files f ON f.batch_id = o.batch_id AND f.rel_key = o.rel_key
+		WHERE f.id = ? AND o.id <> f.id AND o.kind = 'file'`
+	var has bool
+	if err := svc.env.DB.QueryRow(ctx, twin+`)`, f.ID).Scan(&has); err != nil || !has {
+		return b.Conflict, unlock, err
+	}
+	if unlock, err = svc.locks.Lock(ctx, "n:"+b.ID); err != nil {
+		return "", nil, err
+	}
+	if err := svc.env.DB.QueryRow(ctx, twin+` AND o.state = 'committed')`, f.ID).Scan(&has); err != nil {
+		unlock()
+		return "", nil, err
+	}
+	if has {
+		return core.ConflictRename, unlock, nil
+	}
+	return b.Conflict, unlock, nil
 }
 
 // forgetDigests drops the part digests of the committed files that match cond

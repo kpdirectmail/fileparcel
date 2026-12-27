@@ -93,6 +93,15 @@ type Service struct {
 	wake      chan struct{}
 	schedWake chan struct{}
 	warned    map[string]bool // unknown schedule kinds already logged
+	unsaved   []jobResult     // results that could not be written yet (see finish)
+}
+
+// jobResult is the outcome of a job as its row records it.
+type jobResult struct {
+	id, state, msg, note string
+	result               json.RawMessage
+	done, total          int64
+	at                   time.Time
 }
 
 var _ core.Jobs = (*Service)(nil)
@@ -675,6 +684,7 @@ func (s *Service) Stop(ctx context.Context) error {
 	}
 	s.runCancel()
 	s.loops.Wait()
+	s.saveUnsaved()
 	s.flushProgress(context.Background())
 	return err
 }
@@ -986,16 +996,15 @@ func (s *Service) finish(rj *runningJob, state, msg string) {
 	result := rj.result
 	rj.dirty = false
 	rj.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	err := s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE jobs SET state = ?, error = ?, result = ?, progress_done = ?,
-			progress_total = ?, note = ?, finished_at = ? WHERE id = ?`,
-			state, db.NullString(msg), nullJSON(result), done, total, db.NullString(note), db.Ms(now), rj.id)
-		return err
-	})
-	if err != nil {
-		s.log.Error("jobs: record job result", "job", rj.id, "state", state, "err", err)
+	res := jobResult{id: rj.id, state: state, msg: msg, note: note, result: result, done: done, total: total, at: now}
+	if err := s.saveResult(res, 30*time.Second); err != nil {
+		// A full disk, or a database that is busy for long. The row still says
+		// "running", which keeps its schedule from starting the next run, so
+		// the result is kept and written as soon as that works.
+		s.log.Error("jobs: record job result; trying again", "job", rj.id, "state", state, "err", err)
+		s.mu.Lock()
+		s.unsaved = append(s.unsaved, res)
+		s.mu.Unlock()
 	}
 	j := rj.snapshot(state)
 	j.Error = msg
@@ -1004,6 +1013,34 @@ func (s *Service) finish(rj *runningJob, state, msg string) {
 	rj.ended = true
 	s.publish(events.TopicJobDone, j)
 	rj.pubMu.Unlock()
+}
+
+func (s *Service) saveResult(r jobResult, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE jobs SET state = ?, error = ?, result = ?, progress_done = ?,
+			progress_total = ?, note = ?, finished_at = ? WHERE id = ? AND state = 'running'`,
+			r.state, db.NullString(r.msg), nullJSON(r.result), r.done, r.total, db.NullString(r.note), db.Ms(r.at), r.id)
+		return err
+	})
+}
+
+// saveUnsaved writes the results that finish could not write.
+func (s *Service) saveUnsaved() {
+	s.mu.Lock()
+	todo := s.unsaved
+	s.unsaved = nil
+	s.mu.Unlock()
+	for i, r := range todo {
+		if err := s.saveResult(r, 5*time.Second); err != nil {
+			s.mu.Lock()
+			s.unsaved = append(s.unsaved, todo[i:]...)
+			s.mu.Unlock()
+			return
+		}
+		s.log.Info("jobs: job result recorded late", "job", r.id, "state", r.state)
+	}
 }
 
 func nullJSON(b json.RawMessage) sql.NullString {
@@ -1031,6 +1068,7 @@ func (s *Service) progressLoop() {
 		case <-s.runCtx.Done():
 			return
 		case <-t.C:
+			s.saveUnsaved()
 			s.flushProgress(s.runCtx)
 		}
 	}

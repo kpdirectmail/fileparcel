@@ -38,7 +38,7 @@ func (svc *Service) openBlob(ctx context.Context, blobID string, size int64, lk 
 }
 
 // Open implements core.Files: the node and a reader of its content
-// (PermView; files in the trash included). versionID "" is the current
+// (PermView; for files in the trash PermEdit). versionID "" is the current
 // version; for another version the returned node carries that version's
 // VersionID, Size, ContentHash, (as UpdatedAt) its creation time and
 // names.OctetStream as MIME — nothing records the type an older version was

@@ -138,6 +138,13 @@ type SparseBlobStore interface {
 	CreatePartedSparse(ctx context.Context, size int64) (PartedBlob, error)
 }
 
+// StreamVerifier is implemented by blob stores that can check a blob whose
+// file is not on the disk but arrives as a stream (a member of a backup), so
+// that checking a large file needs no space for it.
+type StreamVerifier interface {
+	VerifyStream(ctx context.Context, blobID string, stored io.Reader) error
+}
+
 // PartSize is the fixed upload part size: 8 MiB = 128 segments of 64 KiB.
 const PartSize = 8 << 20
 

@@ -15,7 +15,7 @@ import { h } from '../core/dom.js';
 import { api, errorMessage, ApiError, itemsOf } from '../core/api.js';
 import { navigate } from '../core/router.js';
 import { events } from '../core/store.js';
-import { plural } from '../core/format.js';
+import { plural, number } from '../core/format.js';
 import { can, previewKind, opensInline, contentURL, downloadNodes, showInFolderHref, isFolder, nameError } from '../core/nodes.js';
 
 export { nameError };
@@ -41,6 +41,67 @@ import { ensureOpen, lockMenuItems, withUnlock } from './lock.js';
  * @property {(node: Node, tab: import('./details-panel.js').DetailsTab) => void} [onDetails] show details (default: dialog)
  * @property {(nodes: Node[]) => void} [onSelectMode] touch: "Select" entry that starts selection mode
  */
+
+/** The server takes at most this many items in one request (internal/files maxBatch): larger selections go in parts. */
+const MAX_IDS = 1000;
+
+/**
+ * Send ids to the server in requests of at most MAX_IDS.
+ * @param {string[]} ids
+ * @param {(part: string[]) => Promise<any>} send
+ * @returns {Promise<{done: string[], out: any[], error: unknown}>} the ids that went through, the items the server
+ *   returned for them, and what stopped the rest (undefined: nothing)
+ */
+async function inParts(ids, send) {
+  /** @type {any[]} */
+  const out = [];
+  for (let i = 0; i < ids.length; i += MAX_IDS) {
+    try {
+      const res = await send(ids.slice(i, i + MAX_IDS));
+      if (res) out.push(...itemsOf(res));
+    } catch (error) {
+      return { done: ids.slice(0, i), out, error };
+    }
+  }
+  return { done: ids, out, error: undefined };
+}
+
+/**
+ * Run one request per item, four at a time. The server's rate limit (429) is waited out instead of failing the rest.
+ * @template T
+ * @param {T[]} list
+ * @param {(x: T) => Promise<any>} send
+ * @returns {Promise<unknown[]>} the error of each item (undefined: it went through)
+ */
+async function eachItem(list, send) {
+  /** @type {unknown[]} */
+  const errors = new Array(list.length).fill(undefined);
+  let next = 0;
+  let hold = 0;
+  const work = async () => {
+    while (next < list.length) {
+      const i = next;
+      next += 1;
+      for (let tries = 1; ; tries += 1) {
+        const wait = hold - Date.now();
+        if (wait > 0) await new Promise((resolve) => { setTimeout(resolve, wait); });
+        try {
+          await send(list[i]);
+          break;
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 429 && tries < 20) {
+            hold = Math.max(hold, Date.now() + Math.min(60, err.retryAfter || 1) * 1000);
+            continue;
+          }
+          errors[i] = err;
+          break;
+        }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, list.length) }, work));
+  return errors;
+}
 
 /**
  * Ask how to resolve a name conflict. Resolves the policy or null (cancel).
@@ -107,6 +168,10 @@ export function fileActions(ctx) {
 
   /** @param {Node[]} nodes @param {'zip' | 'tar'} [format] */
   const download = async (nodes, format) => {
+    if (nodes.length > MAX_IDS) {
+      toast.warning(`At most ${number(MAX_IDS)} selected items fit into one download. Select fewer, or download the folder they are in.`);
+      return;
+    }
     // A single file is fetched by the browser itself, which could only show the refusal: ask before that.
     if (nodes.length === 1 && !(await ensureOpen(nodes[0]))) return;
     try {
@@ -171,19 +236,42 @@ export function fileActions(ctx) {
       return false;
     }
     let conflict = kind === 'move' ? 'fail' : 'rename';
+    let left = nodes.map((n) => n.id);
+    /** what was moved or copied so far; skipped: a conflicting item left where it was (the server leaves it out) */
+    const gone = new Set();
+    let skipped = 0;
+    const finish = () => {
+      const n = nodes.length - left.length - skipped;
+      if (n + skipped === 0) return false;
+      const names = skipped === 1 ? 'the name already exists there' : 'the names already exist there';
+      if (!n) {
+        toast.info(nodes.length === 1 ? `“${nodes[0].name}” already exists in “${dest.name}”, so it was skipped.`
+          : `Nothing was ${kind === 'move' ? 'moved' : 'copied'}: ${names}.`);
+        return false;
+      }
+      const what = nodes.length === 1 ? `“${nodes[0].name}”` : plural(n, 'item');
+      toast.success(`${kind === 'move' ? 'Moved' : 'Copied'} ${what} to “${dest.name}”${skipped ? `, ${number(skipped)} skipped (${names})` : ''}`, {
+        action: { label: 'Open folder', onClick: () => navigate(`/files/${encodeURIComponent(dest.id)}`) },
+      });
+      if (kind === 'move') ctx.onRemoved?.(nodes.filter((x) => gone.has(x.id) && x.parent_id !== dest.id).map((x) => x.id));
+      changed({ dest: dest.id });
+      refresh();
+      return true;
+    };
     for (;;) {
       try {
-        const ids = nodes.map((n) => n.id);
+        const ids = left.slice(0, MAX_IDS);
         const policy = conflict;
-        await withUnlock([...ids, dest.id], () => api.post(`/nodes/${kind}`, { ids, dest: dest.id, conflict: policy }));
-        const what = nodes.length === 1 ? `“${nodes[0].name}”` : plural(nodes.length, 'item');
-        toast.success(`${kind === 'move' ? 'Moved' : 'Copied'} ${what} to “${dest.name}”`, {
-          action: { label: 'Open folder', onClick: () => navigate(`/files/${encodeURIComponent(dest.id)}`) },
-        });
-        if (kind === 'move') ctx.onRemoved?.(nodes.filter((n) => n.parent_id !== dest.id).map((n) => n.id));
-        changed({ dest: dest.id });
-        refresh();
-        return true;
+        const res = await withUnlock([...ids, dest.id], () => api.post(`/nodes/${kind}`, { ids, dest: dest.id, conflict: policy }));
+        if (policy === 'skip') {
+          const n = itemsOf(res).length; // a copy has a new id, so only the number tells
+          skipped += Math.max(0, ids.length - n);
+          const stored = new Set(itemsOf(res).map((x) => x.id));
+          ids.forEach((id) => { if (kind === 'copy' || stored.has(id)) gone.add(id); });
+        } else ids.forEach((id) => gone.add(id));
+        left = left.slice(ids.length);
+        if (left.length) continue;
+        return finish();
       } catch (err) {
         // A name conflict: ask. Replace only replaces files with files, so a batch in which a folder conflicts fails
         // as a whole (409, nothing moved) — ask again then, without Replace (Skip and Keep both never answer 409).
@@ -192,12 +280,12 @@ export function fileActions(ctx) {
             allowReplace: conflict === 'fail' && nodes.some((n) => n.kind === 'file'),
             verb: kind,
           });
-          if (!choice) return false;
+          if (!choice) return finish();
           conflict = choice;
           continue;
         }
         showError(err);
-        return false;
+        return finish();
       }
     }
   };
@@ -226,14 +314,14 @@ export function fileActions(ctx) {
 
   /** @param {Node[]} nodes @param {boolean} on */
   const star = async (nodes, on) => {
-    const results = await Promise.allSettled(nodes.map((n) => (on
+    const errors = await eachItem(nodes, (n) => (on
       ? api.put(`/nodes/${encodeURIComponent(n.id)}/star`, {})
-      : api.del(`/nodes/${encodeURIComponent(n.id)}/star`))));
-    const failed = results.filter((r) => r.status === 'rejected');
+      : api.del(`/nodes/${encodeURIComponent(n.id)}/star`)));
+    const failed = errors.filter((e) => e !== undefined);
     // Only the requests that succeeded change anything: a row whose unstar failed stays on the Starred page.
-    const ok = nodes.filter((_, i) => results[i].status === 'fulfilled');
+    const ok = nodes.filter((_, i) => errors[i] === undefined);
     ok.forEach((n) => ctx.onUpdated?.({ ...n, starred: on }));
-    if (failed.length) toast.error(errorMessage(/** @type {PromiseRejectedResult} */ (failed[0]).reason));
+    if (failed.length) toast.error(`${nodes.length > 1 ? `${number(failed.length)} of ${plural(nodes.length, 'item')} could not be changed: ` : ''}${errorMessage(failed[0])}`);
     else toast.success(on ? (nodes.length === 1 ? 'Added to starred' : `Starred ${plural(nodes.length, 'item')}`) : 'Removed from starred', { timeout: 2500 });
     if (!ok.length) return;
     if (ctx.context === 'starred' && !on) ctx.onRemoved?.(ok.map((n) => n.id));
@@ -247,53 +335,44 @@ export function fileActions(ctx) {
       toast.warning('You don’t have permission to delete these items.');
       return false;
     }
-    const ids = editable.map((n) => n.id);
-    try {
-      await withUnlock(ids, () => api.post('/nodes/trash', { ids }));
-      ctx.onRemoved?.(ids);
-      changed();
-      refresh();
-      const what = editable.length === 1 ? `“${editable[0].name}”` : plural(editable.length, 'item');
-      toast.show({
-        kind: 'success',
-        message: `Moved ${what} to the trash`,
-        timeout: 8000,
-        action: {
-          label: 'Undo',
-          onClick: async () => {
-            try {
-              await api.post('/trash/restore', { ids });
-              toast.success('Restored', { timeout: 2500 });
-              changed();
-              refresh();
-            } catch (err) {
-              toast.error(err);
-            }
-          },
+    const { done: ids, error } = await inParts(editable.map((n) => n.id), (part) => withUnlock(part, () => api.post('/nodes/trash', { ids: part })));
+    if (error) showError(error);
+    if (!ids.length) return false;
+    ctx.onRemoved?.(ids);
+    changed();
+    refresh();
+    const what = editable.length === 1 ? `“${editable[0].name}”` : plural(ids.length, 'item');
+    toast.show({
+      kind: 'success',
+      message: `Moved ${what} to the trash`,
+      timeout: 8000,
+      action: {
+        label: 'Undo',
+        onClick: async () => {
+          const back = await inParts(ids, (part) => api.post('/trash/restore', { ids: part }));
+          if (back.error) toast.error(back.error);
+          else toast.success('Restored', { timeout: 2500 });
+          if (!back.done.length) return;
+          changed();
+          refresh();
         },
-      });
-      return true;
-    } catch (err) {
-      showError(err);
-      return false;
-    }
+      },
+    });
+    return true;
   };
 
   /** @param {Node[]} nodes */
   const restore = async (nodes) => {
-    try {
-      const ids = nodes.map((n) => n.id);
-      const restored = await withUnlock(ids, () => api.post('/trash/restore', { ids }));
-      ctx.onRemoved?.(nodes.map((n) => n.id));
-      const first = Array.isArray(restored) ? restored[0] : restored?.items?.[0];
-      toast.success(nodes.length === 1 ? `Restored “${nodes[0].name}”` : `Restored ${plural(nodes.length, 'item')}`, {
-        action: first ? { label: 'Show', onClick: () => navigate(showInFolderHref(first)) } : undefined,
-      });
-      changed();
-      refresh();
-    } catch (err) {
-      showError(err);
-    }
+    const { done, out, error } = await inParts(nodes.map((n) => n.id), (part) => withUnlock(part, () => api.post('/trash/restore', { ids: part })));
+    if (error) showError(error);
+    if (!done.length) return;
+    ctx.onRemoved?.(done);
+    const first = out[0];
+    toast.success(nodes.length === 1 ? `Restored “${nodes[0].name}”` : `Restored ${plural(done.length, 'item')}`, {
+      action: first ? { label: 'Show', onClick: () => navigate(showInFolderHref(first)) } : undefined,
+    });
+    changed();
+    refresh();
   };
 
   /** @param {Node[]} nodes */
@@ -305,15 +384,13 @@ export function fileActions(ctx) {
       confirmLabel: 'Delete forever',
     });
     if (!ok) return;
-    try {
-      await api.post('/trash/purge', { ids: nodes.map((n) => n.id) });
-      ctx.onRemoved?.(nodes.map((n) => n.id));
-      toast.success(nodes.length === 1 ? 'Deleted forever' : `Deleted ${plural(nodes.length, 'item')} forever`);
-      changed();
-      refresh();
-    } catch (err) {
-      toast.error(err);
-    }
+    const { done, error } = await inParts(nodes.map((n) => n.id), (part) => api.post('/trash/purge', { ids: part }));
+    if (error) toast.error(error);
+    if (!done.length) return;
+    ctx.onRemoved?.(done);
+    toast.success(nodes.length === 1 ? 'Deleted forever' : `Deleted ${plural(done.length, 'item')} forever`);
+    changed();
+    refresh();
   };
 
   const emptyTrash = async () => {

@@ -513,6 +513,7 @@ export async function mount(root, ctx) {
       }
       if (detailsPref.peek() && wideMq.matches) toggleDetails(true);
       await loadChildren(false);
+      if (signal.aborted) return;
       afterLoad();
     } catch (err) {
       if (err instanceof ApiError && err.aborted) return;

@@ -589,8 +589,12 @@ func (s *Service) SetStatus(ctx context.Context, by *core.Principal, id, status 
 	})
 	if err != nil {
 		s.auditDeniedUser(ctx, by, action, cur, err)
+		return err
 	}
-	return err
+	if status == core.UserDisabled {
+		s.publishAuthz(core.AuthzChangedEvent{UserIDs: []string{id}, Reason: core.AuthzAccountClosed})
+	}
+	return nil
 }
 
 // ---------- delete ----------
@@ -682,6 +686,11 @@ func (s *Service) Delete(ctx context.Context, by *core.Principal, id, transferTo
 		if err := s.revokeInvitesOfTx(ctx, tx, by, id, revokeCreatorDeleted, now); err != nil {
 			return err
 		}
+		if _, root, err := personalSpace(ctx, tx, id); err != nil {
+			return err
+		} else if err := flattenForDelete(ctx, tx, root); err != nil {
+			return fmt.Errorf("users: delete: %w", err)
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id); err != nil {
 			return fmt.Errorf("users: delete: %w", err)
 		}
@@ -693,6 +702,7 @@ func (s *Service) Delete(ctx context.Context, by *core.Principal, id, transferTo
 		s.auditDeniedUser(ctx, by, core.ActUserDelete, cur, err)
 		return err
 	}
+	s.publishAuthz(core.AuthzChangedEvent{UserIDs: []string{id}, Reason: core.AuthzAccountClosed})
 	s.sweepLocks(ctx)
 	return nil
 }

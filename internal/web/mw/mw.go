@@ -224,11 +224,13 @@ type writerOnly struct{ io.Writer }
 func (t *trackWriter) Unwrap() http.ResponseWriter { return t.ResponseWriter }
 
 // Flush supports streaming responses (SSE, archives).
-func (t *trackWriter) Flush() {
+func (t *trackWriter) Flush() { _ = t.FlushError() }
+
+// FlushError is what http.ResponseController calls to flush. It looks through
+// the writers below, whichever way they flush.
+func (t *trackWriter) FlushError() error {
 	t.wrote = true
-	if f, ok := t.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
+	return http.NewResponseController(t.ResponseWriter).Flush()
 }
 
 func logger(r *http.Request) *slog.Logger {

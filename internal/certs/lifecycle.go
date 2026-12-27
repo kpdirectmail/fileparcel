@@ -13,6 +13,7 @@ import (
 // Background timing.
 const (
 	renewInterval   = 12 * time.Hour  // renewal check (DESIGN §9.7 certs.renew_check)
+	clockCheck      = 5 * time.Minute // is the leaf still valid (a clock that was wrong at the start)
 	renewSchedule   = "17 */12 * * *" // certs.renew_check schedule
 	renewJobTimeout = 10 * time.Minute
 )
@@ -127,6 +128,8 @@ func (svc *Service) loop(ctx context.Context, ch <-chan events.Event) {
 	debounce := time.NewTimer(time.Hour)
 	debounce.Stop()
 	defer debounce.Stop()
+	clock := time.NewTicker(clockCheck)
+	defer clock.Stop()
 	var p pending
 	for {
 		select {
@@ -134,6 +137,13 @@ func (svc *Service) loop(ctx context.Context, ch <-chan events.Event) {
 			return
 		case <-tick:
 			svc.runCheck(ctx, "timer")
+		case <-clock.C:
+			// A computer without a battery for its clock starts in the past,
+			// where every certificate is "not valid yet" and a new one ends
+			// too early. When the time is corrected, do not wait for tick.
+			if svc.leafExpired() {
+				svc.apply(ctx, pending{leaf: true})
+			}
 		case e, ok := <-ch:
 			if !ok {
 				ch = nil
@@ -177,6 +187,9 @@ func (svc *Service) classify(e events.Event, p *pending) {
 				// certificate through issueLeaf, so without this a change sat
 				// unapplied until something else happened to reissue the leaf.
 				p.leaf = true
+				if k == KeyExtraSANs {
+					svc.exactSANs.Store(true)
+				}
 			case strings.HasPrefix(k, "acme."):
 				p.acme = true
 			case strings.HasPrefix(k, "tailscale."):

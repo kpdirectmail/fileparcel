@@ -25,6 +25,8 @@ type urlInput struct {
 	ingress       []core.AccessURL // Tailscale Serve and Funnel (app mode) while active (core.Ingress.AccessURLs)
 	extra         []string
 	trusted       func(host string) bool // certificate covers host and is publicly trusted
+	binds         []string               // server.bind: the addresses the server listens on (none: every one)
+	uncovered     []string               // addresses the local CA cannot sign for (browsers refuse them)
 }
 
 // hostPort renders "host:port" for an https URL (":443" omitted, IPv6 bracketed).
@@ -121,7 +123,7 @@ func buildURLs(in urlInput) []core.AccessURL {
 		}
 		for _, p := range ni.Addrs {
 			a := p.Addr().Unmap().WithZone("")
-			if !offeredAddr(ni, a) {
+			if !offeredAddr(ni, a) || !listensOn(in.binds, a) || a.Is6() && slices.Contains(in.uncovered, a.String()) {
 				continue
 			}
 			ips = append(ips, ipURL{ni: ni, addr: a, rank: ipRank(ni, a)})
@@ -160,6 +162,37 @@ func buildURLs(in urlInput) []core.AccessURL {
 		add(core.AccessURL{URL: httpsURL(n, in.port), Kind: core.URLKindExtra, Label: "Extra name", Trusted: trusted(n)})
 	}
 	return out
+}
+
+// listensOn reports whether the server listens on a with server.bind binds
+// (none: on every address). "::" is every address, "0.0.0.0" every IPv4 one.
+func listensOn(binds []string, a netip.Addr) bool {
+	if len(binds) == 0 {
+		return true
+	}
+	for _, b := range binds {
+		ip, err := netip.ParseAddr(strings.TrimSpace(b))
+		if err != nil {
+			continue
+		}
+		if ip = ip.Unmap().WithZone(""); ip == a || ip == netip.IPv6Unspecified() || ip == netip.IPv4Unspecified() && a.Is4() {
+			return true
+		}
+	}
+	return false
+}
+
+// listensOnAny reports whether the server listens on an offered address of
+// one of the interfaces that match.
+func listensOnAny(binds []string, ifaces []core.NetInterface, match func(core.NetInterface) bool) bool {
+	if len(binds) == 0 {
+		return true
+	}
+	return slices.ContainsFunc(ifaces, func(ni core.NetInterface) bool {
+		return offered(ni) && match(ni) && slices.ContainsFunc(ni.Addrs, func(p netip.Prefix) bool {
+			return offeredAddr(ni, p.Addr()) && listensOn(binds, p.Addr().Unmap().WithZone(""))
+		})
+	})
 }
 
 // validHostname reports whether s is a syntactically valid DNS host name.

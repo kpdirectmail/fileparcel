@@ -723,7 +723,7 @@ export function accessLogDialog(s) {
       t.setRows(rows);
       more.hidden = !cursor;
     } catch (err) {
-      t.setRows([]);
+      t.setRows(rows); // what was loaded before stays
       toast.error(err);
     }
   };

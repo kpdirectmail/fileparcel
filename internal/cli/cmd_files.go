@@ -413,8 +413,10 @@ func newFilesPutCmd() *cobra.Command {
 folders) into a remote folder. As in the web UI, system files inside folders
 (.DS_Store, Thumbs.db, desktop.ini, .localized) are left out and counted.
 Large files are sent in 8 MiB parts, several in parallel, each verified with
-SHA-256 and retried on network errors. An upload that is interrupted or fails
-is cancelled on the server; running the command again starts over.
+SHA-256 and retried on network errors. Every file is stored as soon as it has
+arrived: when an upload is interrupted or fails, the files sent until then stay
+in the folder, and a file that was only partly sent starts over. Run the command
+again with --conflict skip to send only the rest.
 
 --conflict decides what happens when a name already exists: rename (default:
 "name (1).ext"), replace (adds a new version), skip or fail.

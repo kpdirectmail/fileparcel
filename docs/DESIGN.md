@@ -328,6 +328,8 @@ type BlobStore interface {
     GC(ctx context.Context, minAge time.Duration) (removed int, freed int64, err error) // unreferenced + stale staging
     Reencrypt(ctx context.Context, blobID string) (newID string, err error)
 }
+type StreamVerifier interface { VerifyStream(ctx context.Context, blobID string, stored io.Reader) error } // optional: checks a file that
+                                                                                // arrives as a stream (a deep backup check), without disk space
 const PartSize = 8 << 20
 type BlobWriter interface{ io.Writer; Commit(ctx context.Context) (*BlobInfo, error); Abort() error }
 type PartedBlob interface {
@@ -449,7 +451,8 @@ type Exposure struct{ ID, Severity /* info|warn|fail */, Message, Hint string } 
 // ---------- bus payloads of roles, ingress and VPNs (events.go) ----------
 type AuthzChangedEvent struct{ UserIDs []string; RoleID, Reason string } // "authz.changed", published by users after commit
 const ( AuthzRoleAssigned = "role_assigned"; AuthzRoleUpdated = "role_updated"; AuthzRoleDeleted = "role_deleted"
-        AuthzRoleGroups = "role_groups"; AuthzRoleDetails = "role_details" ) // Reason
+        AuthzRoleGroups = "role_groups"; AuthzRoleDetails = "role_details"
+        AuthzAccountClosed = "account_closed" ) // Reason
 ```
 
 The remaining interfaces (`Users`, `Auth`, `Files`, `Uploads`, `Shares`, `Audit`, `Jobs`, `Backups`, `Certs`, `Network`, `MDNS`, `Notify`,
@@ -709,6 +712,10 @@ type Backups interface {
     SetConfig(ctx context.Context, by *Principal, c BackupConfig) error
     GenerateIdentity(ctx context.Context, by *Principal) (recipient, identity string, err error)
 }
+// Backup.missing_files (files the database lists that had no file on the disk) and Backup.copy_failed (the copy to backup.copy_to) are
+// read back from the error text of a ready backup. Such a backup, one that failed verification and one whose archive is gone do not
+// count for retention (backup/retention.go), and the doctor (backup.full, backup.files, backup.copy) and the dashboard report them.
+// No copy is made when copy_to lies on the disk of the backups and none of the earlier copies is in it (a drive that is not connected).
 
 // ---------- certs ----------
 type Certs interface {
@@ -860,8 +867,8 @@ unknown errors → 500 `internal` with message "internal error" and the error lo
 `system.restart` (asks the running server to restart; never delivered over SSE), and
 `authz.changed{user_ids,role_id,reason}` (`core.AuthzChangedEvent`; the permissions of the listed accounts or of every
 holder of `role_id` changed: `role_assigned`, `role_updated` (its permissions), `role_deleted`, `role_groups`, and
-`role_details` when only a role's name, description or `delegable` flag changed; published by `users` after
-commit) and `ingress.changed` (nil; the Funnel/Serve status changed; published by `tsingress`). Who receives which topic
+`role_details` when only a role's name, description or `delegable` flag changed, `account_closed` when the accounts were
+disabled or deleted; published by `users` after commit) and `ingress.changed` (nil; the Funnel/Serve status changed; published by `tsingress`). Who receives which topic
 over SSE (`GET /events`) is decided per permission in `opsapi/sse.go` (§6a): `ingress.changed` needs `network.manage`, and
 an `authz.changed` addressed to the stream's own principal is delivered and then closes the stream (except
 `role_groups` and `role_details`), so the client reconnects with its new permissions.
@@ -912,7 +919,10 @@ so no feature edits another's code:
 ## 6. SQLite schema (`internal/db/migrations/`)
 
 Conventions: `*_at` = INTEGER Unix ms UTC; IDs TEXT with prefixes; JSON columns TEXT; sensitive columns field-encrypted (`_enc`, §7.5).
-Pragmas at open: `journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout=10000`, `temp_store=MEMORY`,
+Pragmas at open: `journal_mode=WAL`, `synchronous=FULL` (a commit is on the disk before a file is replaced or deleted because of
+it, see key rotation in §7.6 and the blob commit in §7.3; the steps of storing a small file and of a thumbnail use `db.Relaxed`, whose
+commits reach the disk with the next ordinary one: one flush for each file instead of six; `blobstore` marks a blob for deletion with
+`db.Strict` whatever the caller uses), `foreign_keys=ON`, `busy_timeout=10000`, `temp_store=MEMORY`,
 `cache_size=-65536`, `mmap_size=268435456`, `wal_autocheckpoint=1000`. Writer pool: `SetMaxOpenConns(1)`, `_txlock=immediate`.
 Reader pool: N=min(8, GOMAXPROCS) conns with `PRAGMA query_only=ON`.
 A write transaction lowers `busy_timeout` to 250 ms on the connection it holds and retries in `db.Tx` for up to 10 s, so a
@@ -922,7 +932,7 @@ Migration runner: embedded `migrations/NNNN_name.sql`, table `schema_migrations(
 each migration in one transaction, refuses to open a DB whose version is newer than the binary knows.
 
 **Migration numbering.** The migrations are `0001_init`, `0002_roles`, `0003_zip_password`, `0004_fts_name_key`,
-`0005_locks_public_quota` and `0006_known_browsers`.
+`0005_locks_public_quota`, `0006_known_browsers` and `0007_indexes`.
 - **No gaps:** after sorting, the embedded versions must be exactly `1..N`; otherwise `db.Migrations()` fails with
   `db: missing migration NNNN (migrations must be numbered without gaps)` and the binary refuses to start, rather than
   leave a database without a migration. A file name that is not `NNNN_name.sql` (four digits) or a duplicate version fails the
@@ -1443,6 +1453,29 @@ UPDATE blobs SET locked_at = (SELECT MAX(l.created_at) FROM blob_locks bl JOIN n
 CREATE INDEX blobs_locked ON blobs(locked_at) WHERE locked_at IS NOT NULL;
 ```
 
+**(0007)** `0007_indexes.sql`: indexes for what got slower with every stored file, and the name of an upload entry as names are compared:
+
+```sql
+-- 0007_indexes: what got slower with every stored file (DESIGN §6), and names that differ only in case.
+
+-- Deleting a stored file asks whether a thumbnail or an upload still uses it, and SQLite itself looks for
+-- the rows that point at it. Without these each deletion read both tables from start to end.
+CREATE INDEX nodes_thumb ON nodes(thumb_blob_id) WHERE thumb_blob_id IS NOT NULL;
+CREATE INDEX upload_files_blob ON upload_files(blob_id) WHERE blob_id IS NOT NULL;
+
+-- One page of a folder by name, folders first, without sorting the whole folder.
+CREATE INDEX nodes_listing ON nodes(parent_id, (kind = 'file'), name_key, id) WHERE trashed_at IS NULL;
+
+-- rel_path as names are compared (names.Key): two entries of one upload that only differ in case or in
+-- how an accent is written are the same name here, and the second must not replace the first.
+ALTER TABLE upload_files ADD COLUMN rel_key TEXT;
+CREATE INDEX upload_files_key ON upload_files(batch_id, rel_key) WHERE rel_key IS NOT NULL;
+```
+
+`upload_files.rel_key` (NULL in rows from before) finds the entries of one batch that have the same name here. With `conflict`
+`replace` or `skip` such entries are committed one after the other, and once one of them is stored the others get a name of their own
+(`rename`): the policy is about what was in the folder before the upload.
+
 **Permission model** (implemented in `files`):
 - Personal space (`kind=user`): owner → PermOwner on everything in it. Guests — and custom roles based on guest — have
   **no** personal space.
@@ -1459,6 +1492,14 @@ CREATE INDEX blobs_locked ON blobs(locked_at) WHERE locked_at IS NOT NULL;
   get the override, and it does not open password locks (§7.9).
 - PermView: list/download/preview; PermEdit: upload/mkdir/rename/move-within/trash/restore; PermManage: grants + shares; PermOwner: purge/transfer.
   Restoring an item whose parent is in the trash puts it into the space root, which needs PermEdit there (403 otherwise).
+  Items in the trash take PermEdit to see: for whoever may only view the folder they are gone (404), by id too; only their star
+  can be taken away.
+- **A move gives nobody rights** (`files/tree.go`). Whoever holds less than PermManage on an item cannot move it to a place in the
+  same space where they hold more (403; copying is allowed). A move to another space takes the rights to delete the item for good, and:
+  what was deleted from the folder stays behind in the trash of the old space (`leaveTrash`; except what a password inside the
+  folder protects); and an item that is shared, or has something shared in it (a valid grant or link), or is locked with a password,
+  is refused where the mover may not share or lock (`checkBringIn`). The access, the link or the password would go on working there,
+  for everything somebody puts into that folder later.
 - Creating a share link on a node requires PermManage (owner always qualifies), `sharing.links_enabled` and the
   `shares.links` permission of the creator's role (a file request: `sharing.requests_enabled` and `shares.requests`; §6a).
   A link works while its creator still has the access it needs. The administrators' access to everyone's files counts only for a
@@ -2038,6 +2079,8 @@ recovered**; the only thing left to do with such an item is to delete it.
    re-select the files (browsers can't persist `File` handles); the client matches by `rel_path`+`size`+`mtime`
    (then `rel_path`+`size`). Files picked without their folder, or a folder re-picked from inside, match by file
    name+`size`+`mtime` only where that is unambiguous; a picked file is attached to one item at most.
+   A file that matches without its `mtime` may have other content, so the client sends every part again: the server answers 204
+   for a part it has and 409 for one that differs, and the upload stops with "This file has changed since the upload started".
 4. **Complete** — `POST /api/v1/uploads/{upf}/complete` (all parts present → blob commit → node commit for mode=files; a gap is
    409 "the upload is incomplete: have 2 of 3 parts (missing: 1)"). Conflict `replace` with byte-identical content (the same
    content hash and zip protection as the current version) adds no version: `Files.CommitFile` returns the node unchanged, the
@@ -2055,6 +2098,9 @@ recovered**; the only thing left to do with such an item is to delete it.
    the session that could open it. In a locked folder it can.
 5. **Abort** — `DELETE /api/v1/upload-batches/{upb}` or `DELETE /api/v1/uploads/{upf}` → staged blobs removed, reservation released
    (409 once the batch is finalizing).
+   With conflict `replace` and `skip`, files of one batch whose paths are one name here (`rel_key`, §6) each keep their content: the
+   first is stored by the policy, the others get a numbered name. A commit refused by the quota leaves the file `uploaded`, so that
+   completing again after making room is enough.
 6. **Expiry** — batches not completed within `storage.upload_expiry_hours` (48) are expired by the `maintenance.uploads` job.
 7. **Limits** — `storage.max_file_gb` (0 = unlimited), user/space quota, disk free-space check (refuse if it would leave < 1 GiB or
    < 2% free; zip mode needs 2× space temporarily), request body limits (`MaxBody(part length + 0)`), per-user concurrent batch cap (20;
@@ -2119,7 +2165,12 @@ pre-upload dialog offers destination, **"Bundle into a single .zip"** + name, **
 conflict policy. A Web Worker (`hash-worker.js`)
 computes per-part SHA-256 with `crypto.subtle.digest` (reads `file.slice()` per part). 4 parts in flight overall, exponential
 backoff (1s→30s, 6 tries), pause/resume/cancel per file and globally, speed + ETA, `navigator.wakeLock` while uploading, and a
-`beforeunload` warning. A 429 on a data request (the per-IP `api` or `share` rate limit, which a folder of many small files
+`beforeunload` warning. A request that got no answer, or 502–504 from a proxy, may mean that the server is away: `outage.js` asks
+`/healthz` (1 s→30 s apart, and at once when the browser is `online` again), nothing is sent meanwhile, no file is charged a try, the
+panel says "No connection — continues by itself", and the uploads go on when it answers. Only when `/healthz` does answer does the
+failure count for the file. The public upload page does the same. While a tab uploads a batch it holds the Web Lock
+`fp:upload:<batch id>`, so that no other tab of the browser offers to resume or discard it; the resume record is forgotten only when
+the server says that the batch is gone (404, 409, 410), not after any other error. A 429 on a data request (the per-IP `api` or `share` rate limit, which a folder of many small files
 reaches — each is one request) is not charged to the file: the whole engine waits for `Retry-After` (1 s without one) and then
 spaces its requests out (a gap of 25 ms, doubled by every further 429 up to 1 s, 2 % shorter after every success). The
 upload panel also lists the user's unfinished batches this browser has no record of (`GET /upload-batches`: another device,
@@ -2670,7 +2721,10 @@ system responder publishes it), the MagicDNS FQDN (unless the Tailscale interfac
 `server.public_url`, `tls.extra_sans` DNS names, and while they are active the Tailscale Serve address (`tailscale_serve`,
 recommended) and the Funnel `app` address (`funnel`) from `Ingress.AccessURLs()` (§10.6). `AccessURL{url, kind, interface, label,
 trusted (cert covers it and is publicly trusted), recommended}`. The same offered addresses are the leaf's IP SANs
-(`Network.IPs()`), so an exit VPN coming and going no longer reissues the leaf. Shown in the admin UI,
+(`Network.IPs()`), so an exit VPN coming and going no longer reissues the leaf. Left out of the list is what cannot work: addresses
+(and names that lead to them) on which `server.bind` does not listen, and IPv6 addresses the local CA may not sign for because the
+provider gave out a new prefix since (`UncoveredNames`; browsers refuse them, and a new CA would have to be installed on every
+device). With a loopback-only `server.bind` the list can be empty. Shown in the admin UI,
 `fileparcel network urls [--qr]`, and the installer summary (with terminal QR codes).
 
 ### 10.3 Access policy (allowlist)
@@ -2741,8 +2795,11 @@ addresses are then seen and checked). The request path adds `tailscale.bypass` (
 - **Leaf**: ECDSA P-256, validity `tls.leaf_days` (default 397, max 825 = Apple's limit for user-trusted CAs), SANs = `Network.Hostnames()` + `Network.IPs()` + `localhost` +
   127.0.0.1 + ::1; EKU serverAuth; auto-renew when less than `min(30 days, a third of the certificate's own validity)` is left — so
   the promise also holds at the short end of `tls.leaf_days` (7 days) instead of putting the leaf into permanent renewal — or when the
-  SAN set changes (`network.changed`, `mdns.changed`, `settings.changed{tls.extra_sans}`; while the keys are locked the change is
-  remembered and applied on `keys.state` unlocked), or when the leaf's validity span no longer
+  SAN set needs a name it does not have (`network.changed`, `mdns.changed`, `settings.changed{tls.extra_sans}`; an address, a MagicDNS
+  name or a numbered `.local` name that only went away stays until the next renewal, `coveredBy`, so that Wi-Fi or Tailscale coming
+  up late does not cost a new key at every start; a changed `tls.extra_sans` is applied exactly); while the keys are locked the change is
+  remembered and applied on `keys.state` unlocked, or when it is outside its validity, looked at every 5 minutes (a clock that was
+  wrong at the start), or when the leaf's validity span no longer
   matches `tls.leaf_days` (`settings.changed{tls.leaf_days}`, renewal reason `validity_changed`; skipped when `NotAfter` was clamped to
   the CA's own expiry, so the check converges). The assembled SAN set is capped at 128 DNS names and 128 IP addresses, in collection
   order (`localhost`, this machine's own names, then `tls.extra_sans`), so an overlong list can never push the server's own names out;
@@ -2811,6 +2868,9 @@ Name `mdns.name` (default = `server.name` = `fileparcel`) → `fileparcel.local`
   tunnel, which early builds announced on while it classified them `lan`), plus ZeroTier when `mdns.zerotier`; named interfaces are added
   whatever their role (a container interface only when set to `local`). A role change changes the `network.changed` fingerprint,
   so the publication follows.
+- **Taking the name back**: while a numbered name is published, the configured one is tried again after 10 minutes, then after six
+  times as long each time, at most a day, and when the network changes. The name is often taken for a moment only (this machine's
+  own records after a restart); whoever really has it sees ours come and go rarely.
 - mDNS never crosses L3 VPNs (Tailscale/WireGuard/NetBird): use MagicDNS or IPs there. ZeroTier (L2) can opt in (`mdns.zerotier`).
 - `MDNSStatus{mode, backend, name, configured (differs from name while a collision rename is in effect), state
   (publishing|published|collision|error|off), error, interfaces[]}`.
@@ -2897,12 +2957,15 @@ are FileParcel-side policy and never touch tailscaled. User calls apply first an
 Automatic reconciles are conservative: a failing capability or MagicDNS check leaves the entry as it is (state `unavailable`) —
 only an entry that would take FileParcel's own port is removed (`port_clash_removed`); tailscaled unreachable or not Running keeps
 the listeners open and retries (5 s doubling to 5 min) because tailscaled keeps its serve config across its own restarts; an entry
+that waits to be written (`pending`/`suspended`) and was refused, or could not be written because tailscaled did not know its own
+capabilities yet just after a boot, keeps its marker and is retried in the same way; an entry
 missing from tailscaled is re-added only for a `pending`/`suspended` marker — `applied` but missing, or wanted without a marker (a
 restored backup, a new install), is `drift` ("Re-apply to publish"); FileParcel never publishes without a marker. A DNS rename moves
 the entries (`renamed`). **Detach** (shutdown, ≤ 5 s, returns within its context: it cancels a running change — every reconcile's tailscaled I/O runs
 under a context the detach cancels — and waits for the change lock only within its context): TCP backend → the marker's 127.0.0.1
 entries and those of the open 127.0.0.1 listeners removed, marker `suspended` (another local program could squat the port while
-FileParcel is down; after a crash they remain — the doctor warns about `backend.tcp`); Unix backend → nothing (502 while down).
+FileParcel is down; after a crash they remain — the doctor warns about `backend.tcp`; the same when tailscaled stopped first, as when
+the computer shuts down); Unix backend → nothing (502 while down).
 
 **Checks** (`IngressCheck{id, label, status ok|warn|fail|skip, message?, hint?, fix_url?}` per entry): `container` (Funnel/Serve are
 unavailable inside Docker/Podman), `tailscale.running`, `tailscale.control` (informational), `tailscale.magicdns`, `tailscale.https`
@@ -3568,10 +3631,14 @@ on `ingress.changed`, `network.changed` or `mdns.changed`:
    about a replaced default port stays only when that port is used; `boot` is recorded false without a service; `--dry-run --service
    system` as a normal user prints root's plan with the note that it needs `sudo`; `--access any` is explained in the plan, warned
    about in the summary, and its firewall hint opens the ports to any source only (no redundant per-network rules).
-2. If `<dir>/fileparcel.toml` exists → **upgrade**: metadata backup (trigger `pre-upgrade`), stop service, `bin/fileparcel` →
-   `bin/fileparcel.prev`, atomic copy of the new binary, run migrations via start, health-check `https://127.0.0.1:<port>/healthz`
+2. If `<dir>/fileparcel.toml` exists → **upgrade**: metadata backup (trigger `pre-upgrade`), copy the new binary to
+   `bin/fileparcel.new` and check its hash (before the stop: a full disk leaves the server running), stop service, `bin/fileparcel` →
+   `bin/fileparcel.prev`, rename `.new` into place, run migrations via start, health-check `https://127.0.0.1:<port>/healthz`
    (pinned to the local CA) for 30 s; on failure (the start itself failing, an unhealthy server, or Ctrl-C during the check) restore
-   `.prev` and restart. `VERSION`, `docs/` and `uninstall.sh` are refreshed only after the health check passes, so a rolled-back upgrade
+   `.prev` and restart. An error or Ctrl-C between the stop and the start does the same, or only starts the service again when
+   nothing was replaced yet; both run on a context the interrupt does not cancel. When the previous version does not start or is not
+   healthy (it refuses a database the new one migrated), the error names the pre-upgrade archive and the restore command with
+   `--identity-file`: without explicit credentials `backup restore` cannot open such a home. `VERSION`, `docs/` and `uninstall.sh` are refreshed only after the health check passes, so a rolled-back upgrade
    leaves them describing the binary that is actually in `bin/`. A home without `installed.json` (made with `init`), or whose record
    is marked incomplete (`uninstall --keep-data`, an install that failed after step 3) or names another directory (a moved home), is
    repaired: service account and ownership (system installs), symlink and service registration are set up from the install options
@@ -4080,8 +4147,8 @@ Backend (package A; §6a):
 - **Open event streams keep their principal**: a change that publishes no `authz.changed` (e.g. toggling
   `sharing.allow_guests_share`) reaches an open stream only at its next reconnect (at most 30 minutes); no topic
   depends on it.
-- **Staff invitation limits are checked when the invitation is created**: a multi-use invitation for a role that later
-  gains a server permission stays usable until it expires or is revoked (the list shows it).
+- **Staff invitation limits follow the role**: when a role gains a server permission, its open invitations that are not
+  single-use or last longer than 7 days are revoked (`staff_limits`), and accepting one checks the limits again.
 - **Role names and descriptions are visible** to everyone who may search the directory (`GET /roles`): they must hold
   no secrets.
 - **API tokens and grant names**: `GET /admin/grants` and the access preview name items, so a token needs `files:read`

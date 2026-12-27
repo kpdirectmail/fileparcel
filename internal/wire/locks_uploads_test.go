@@ -148,6 +148,22 @@ func TestUploadsAndLocks(t *testing.T) {
 		if n := parts("packed.txt"); n != 0 {
 			t.Errorf("%d digests of a file in a locked .zip", n)
 		}
+		// The jobs list is the administrators': nothing of it names the .zip
+		// or its files, while a .zip elsewhere keeps its name there.
+		named := func(what string) (n int) {
+			t.Helper()
+			if err := fs.d.DB.QueryRow(ctx, `SELECT COUNT(*) FROM jobs WHERE kind = 'upload.zip' AND state = 'succeeded'
+				AND COALESCE(note,'') || COALESCE(result,'') || COALESCE(error,'') LIKE ?`, "%"+what+"%").Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		for end := time.Now().Add(5 * time.Second); named("node_id") == 0 && time.Now().Before(end); {
+			time.Sleep(20 * time.Millisecond) // the job's own record follows the batch's
+		}
+		if named("node_id") != 1 || named("packed") != 0 {
+			t.Errorf("jobs of a .zip in a locked folder: %d, naming it: %d", named("node_id"), named("packed"))
+		}
 		// … and for a .zip that gets its password later.
 		zip(plain, "later-locked")
 		if parts("later-locked.txt") != 1 {

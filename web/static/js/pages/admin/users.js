@@ -155,8 +155,10 @@ export async function mount(root, ctx) {
 
   const loadMore = async () => {
     if (!cursor) return;
+    const mine = seq;
     try {
       const res = await api.get('/admin/users', { signal: ctx.signal, query: { ...query(), cursor } });
+      if (mine !== seq) return; // the filters changed meanwhile: these rows belong to the old list
       rows = rows.concat(itemsOf(res));
       cursor = res?.next_cursor || '';
       t.setRows(rows);

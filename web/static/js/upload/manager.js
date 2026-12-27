@@ -85,6 +85,51 @@ function forget(key) {
   writeSaved(loadSaved().filter((s) => s.key !== key));
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// Which tab uploads a batch (Web Locks): the saved records are shared by all tabs of the browser, so without it
+// another tab offers to resume, or discard, an upload that is running.
+// ---------------------------------------------------------------------------------------------------------------
+
+/** @type {Map<string, () => void>} batch id → release */
+const held = new Map();
+/** @param {string} id */
+const lockName = (id) => `fp:upload:${id}`;
+
+/** Hold the lock of a batch while this tab has work for it. @param {Batch} b */
+function syncLock(b) {
+  if (!b.id || !navigator.locks) return;
+  const mine = !b.finished && b.state !== 'bundling';
+  if (!mine) {
+    held.get(b.id)?.();
+    held.delete(b.id);
+  } else if (!held.has(b.id)) {
+    held.set(b.id, () => {});
+    navigator.locks.request(lockName(b.id), { ifAvailable: true }, (lock) => (lock && held.has(b.id)
+      ? new Promise((resolve) => { held.set(b.id, () => resolve(undefined)); }) : undefined)).catch(() => {});
+  }
+}
+
+/** After every change of the engine: take the locks of new batches, release those of settled or removed ones. */
+function syncLocks() {
+  for (const b of engine.batches) syncLock(b);
+  for (const [id, release] of held) {
+    if (engine.batches.some((b) => b.id === id)) continue;
+    release();
+    held.delete(id);
+  }
+}
+
+/** The ids of the batches some other tab of this browser is uploading. @returns {Promise<Set<string>>} */
+async function uploadingElsewhere() {
+  try {
+    const state = await navigator.locks.query();
+    const names = (state.held || []).map((l) => String(l.name)).filter((n) => n.startsWith(lockName('')));
+    return new Set(names.map((n) => n.slice(lockName('').length)).filter((id) => !held.has(id)));
+  } catch {
+    return new Set(); // no Web Locks in this browser
+  }
+}
+
 /** @type {Map<string, number>} */
 const persistTimers = new Map();
 
@@ -453,14 +498,17 @@ function batchTitle(b) {
   return `${plural(files, 'file')}`;
 }
 
+/** While the server cannot be reached (engine.outage()): nothing is lost and there is nothing to do. */
+const NO_CONNECTION = 'No connection — continues by itself';
+
 /** @param {Batch} b */
 function batchStatus(b) {
   const p = b.progress;
   switch (b.state) {
-    case 'preparing': return `Preparing ${plural(p.count, 'file')}…`;
-    case 'uploading': return `${pct(p.sent, p.total)} · ${bytes(p.sent)} of ${bytes(p.total)}`;
+    case 'preparing': return engine.offline ? NO_CONNECTION : `Preparing ${plural(p.count, 'file')}…`;
+    case 'uploading': return `${engine.offline ? `${NO_CONNECTION} · ` : ''}${pct(p.sent, p.total)} · ${bytes(p.sent)} of ${bytes(p.total)}`;
     case 'paused': return `Paused · ${pct(p.sent, p.total)}`;
-    case 'finishing': return 'Finishing…';
+    case 'finishing': return engine.offline ? NO_CONNECTION : 'Finishing…';
     case 'bundling': {
       const j = b.job;
       return `Creating ${b.zipName || 'the .zip'}${b.zipEncryption ? ' (encrypting)' : ''}…${j && j.total ? ` ${pct(j.done, j.total)}` : ''}`;
@@ -720,7 +768,7 @@ const panel = (() => {
       titleEl.textContent = `Uploading ${plural(files, 'file')}`;
       const sp = engine.speed;
       const eta = engine.eta;
-      metaEl.textContent = [pct(prog.sent, prog.total), sp > 0 ? speed(sp) : '', Number.isFinite(eta) && eta > 0 ? `${duration(eta * 1000)} left` : ''].filter(Boolean).join(' · ');
+      metaEl.textContent = engine.offline ? NO_CONNECTION : [pct(prog.sent, prog.total), sp > 0 ? speed(sp) : '', Number.isFinite(eta) && eta > 0 ? `${duration(eta * 1000)} left` : ''].filter(Boolean).join(' · ');
       bar.max = Math.max(1, prog.total);
       bar.value = prog.sent;
       bar.hidden = false;
@@ -836,7 +884,8 @@ function folderPickSupported() {
 }
 
 /** Render the "resume" cards for batches saved before a reload. */
-function renderResumeCards() {
+async function renderResumeCards() {
+  const elsewhere = await uploadingElsewhere();
   const uid = session.peek()?.user?.id || '';
   const now = Date.now();
   const all = loadSaved();
@@ -845,7 +894,7 @@ function renderResumeCards() {
   // existed have none and are dropped by the same rule).
   const mine = all.filter((s) => s.uid === uid && (!s.expiresAt || Date.parse(s.expiresAt) > now));
   if (mine.length !== all.length) writeSaved(mine);
-  const live = mine.filter((s) => s.apiBase === '/api/v1' && s.id && !engine.batches.some((b) => b.key === s.key));
+  const live = mine.filter((s) => s.apiBase === '/api/v1' && s.id && !elsewhere.has(s.id) && !engine.batches.some((b) => b.key === s.key));
   if (!live.length) return;
   const area = panel.resumeArea();
   area.replaceChildren(...area.querySelectorAll('[data-server]'), ...live.map((s) => {
@@ -868,7 +917,8 @@ function renderResumeCards() {
           class: 'btn btn--ghost btn--sm',
           attrs: { type: 'button' },
           on: {
-            click: () => {
+            click: async () => {
+              if (await startedElsewhere(s, card)) return;
               forget(s.key);
               card.remove();
               api.del(`/upload-batches/${encodeURIComponent(s.id)}`, undefined, { handle: false }).catch(() => {});
@@ -964,24 +1014,33 @@ async function renderServerCards(idleMs) {
   panel.show();
 }
 
+/** Another tab resumed this batch after its card was drawn here: leave it alone. @param {any} saved @param {HTMLElement} card */
+async function startedElsewhere(saved, card) {
+  if (!(await uploadingElsewhere()).has(saved.id)) return false;
+  card.remove();
+  panel.schedule();
+  toast.info('This upload is running in another tab.');
+  return true;
+}
+
 /**
  * @param {any} saved
  * @param {boolean} folder
  * @param {HTMLElement} card
  */
 async function resume(saved, folder, card) {
-  const files = await pickFiles(folder);
-  if (!files.length) return;
+  const files = await pickFiles(folder); // first: the picker needs the click
+  if (!files.length || await startedElsewhere(saved, card)) return;
   card.remove();
   const b = await engine.resumeSaved({
     ...saved,
     files: (saved.files || []).map((/** @type {any} */ f) => ({ file: null, relPath: f.relPath, size: f.size, mtime: f.mtime, ref: f.ref, id: f.id })),
     dirs: saved.dirs || [],
   }, files);
-  if (b.state === 'failed') {
+  if (b.resumeFailed) {
     forget(saved.key);
     toast.error(b.error || 'This upload can no longer be resumed.');
-  } else {
+  } else if (b.state !== 'failed') { // failed for now: the panel offers a retry, and the saved record stays
     const missing = b.progress.missing;
     if (missing === b.progress.count - b.progress.done && missing > 0) toast.warning('None of the selected files match this upload. Select the same files you chose before.');
     else if (missing) toast.info(`${plural(missing, 'file')} still need${missing === 1 ? 's' : ''} to be selected.`);
@@ -1155,6 +1214,7 @@ export function install() {
   engine.subscribe(() => {
     panel.schedule();
     syncWakeLock();
+    syncLocks();
   });
   engine.onBatchEnd((b) => {
     persist(b);

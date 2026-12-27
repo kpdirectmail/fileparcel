@@ -75,13 +75,15 @@ func (s *statusWriter) ReadFrom(r io.Reader) (int64, error) {
 func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
 // Flush supports streaming responses (SSE).
-func (s *statusWriter) Flush() {
+func (s *statusWriter) Flush() { _ = s.FlushError() }
+
+// FlushError is what http.ResponseController calls to flush. It looks through
+// the writers below, whichever way they flush.
+func (s *statusWriter) FlushError() error {
 	if s.status == 0 {
 		s.status = http.StatusOK
 	}
-	if f, ok := s.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
+	return http.NewResponseController(s.ResponseWriter).Flush()
 }
 
 // AccessLog logs one line per request: method, redacted path, status,

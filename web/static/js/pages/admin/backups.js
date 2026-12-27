@@ -41,7 +41,7 @@ import {
 
 export const title = 'Backups';
 
-const OPENS_LOCKED = 'Made before a password was put on some files: whoever can restore it can open them without the password. Delete it once you no longer need it.';
+const OPENS_LOCKED = 'Made before a password was put on some files: whoever can restore it may be able to open them without the password. Delete it once you no longer need it.';
 
 /** Cron presets for the schedule editor. */
 const CRON_PRESETS = [
@@ -115,6 +115,8 @@ export async function mount(root, ctx) {
           stateBadge(b.state),
           b.verify_ok === true ? badge({ text: 'Verified', kind: 'success', icon: 'check', title: b.verified_at ? `Verified ${dateTime(b.verified_at)}` : '' }) : null,
           b.verify_ok === false ? badge({ text: 'Verification failed', kind: 'danger', icon: 'alert-circle' }) : null,
+          b.missing_files ? badge({ text: 'Files missing', kind: 'danger', icon: 'alert-circle', title: b.error || '' }) : null,
+          b.copy_failed ? badge({ text: 'Not copied', kind: 'warning', icon: 'alert-triangle', title: b.error || '' }) : null,
           b.holds_unlocked ? badge({ text: 'Opens locked files', kind: 'warning', icon: 'unlock', title: OPENS_LOCKED }) : null),
       },
       { key: 'enc', label: 'Encryption', hideBelow: 'md', render: (b) => (b.encryption === 'passphrase' ? 'Passphrase' : 'Key (age)') },
@@ -146,7 +148,7 @@ export async function mount(root, ctx) {
       replace(listBody, 
         age > 8 ? alertEl('warning', newest ? `The last good backup is ${Math.floor(age)} days old`
           : backups.some((b) => b.state === 'ready') ? 'There is no good backup of this server yet' : 'There is no backup yet', 'Create one now and check that the schedule is on.') : null,
-        backups.some((b) => b.holds_unlocked) ? alertEl('info', 'Some backups can open files that are locked now', 'They were made before a password was put on some files: whoever can restore them can open these files without the password. They are marked in the list; delete them once you no longer need them.') : null,
+        backups.some((b) => b.holds_unlocked) ? alertEl('info', 'Some backups can open files that are locked now', 'They were made before a password was put on some files: whoever can restore them may be able to open these files without the password. They are marked in the list; delete them once you no longer need them.') : null,
         t.el);
     } catch (err) {
       if (err instanceof ApiError && err.aborted) return;

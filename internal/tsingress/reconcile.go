@@ -334,7 +334,12 @@ func (s *Service) reconcileLocked(ctx context.Context, d desired, o recOpts) *ou
 		} else {
 			s.settleKind(k, final, own, false)
 		}
-		retry = retry || !d.wants(k) && out.k[i].state == core.IngressStateError
+		// Once more later: an entry that could not be removed, and one that
+		// waits to be written (every start with the TCP backend) and was not:
+		// tailscaled just after a boot may refuse a change or not know its own
+		// capabilities yet.
+		retry = retry || !d.wants(k) && out.k[i].state == core.IngressStateError ||
+			d.wants(k) && m.waiting() && out.k[i].state != core.IngressStateActive
 	}
 	if retry {
 		s.scheduleRetry()
@@ -343,7 +348,7 @@ func (s *Service) reconcileLocked(ctx context.Context, d desired, o recOpts) *ou
 	}
 
 	if final != nil {
-		m = s.updateMarker(m, final, own, name, st.NodeID(), pr, out.wrote)
+		m = s.updateMarker(m, final, own, name, st.NodeID(), pr, [2]bool{d.wants(kinds[0]), d.wants(kinds[1])}, out.wrote)
 	}
 	s.finish(d, v, m, be, out, pr.changed)
 	s.auditAutomatic(ctx, d, o, pr, out)
@@ -467,6 +472,9 @@ func driftMessage(kind string, m *marker) string {
 	label := kindLabel(kind)
 	if m.entry(kind) == nil {
 		return label + " is configured but was not published from this install: Re-apply to publish."
+	}
+	if m.waiting() {
+		return "FileParcel's " + label + " entry is not in Tailscale yet. FileParcel tries again by itself; Re-apply does it now."
 	}
 	return "Tailscale no longer has FileParcel's " + label + " entry (it was changed outside FileParcel): " +
 		"Re-apply to publish it again."
@@ -664,7 +672,8 @@ func (s *Service) clearSnapshots() {
 // now has (final). A wanted entry reported as drift keeps its old record,
 // so the next status still tells "removed outside FileParcel" apart from
 // "never published from this install".
-func (s *Service) updateMarker(m *marker, final *tslocal.ServeConfig, own ownership, name, node string, pr planResult, wrote bool) *marker {
+func (s *Service) updateMarker(m *marker, final *tslocal.ServeConfig, own ownership, name, node string,
+	pr planResult, wanted [2]bool, wrote bool) *marker {
 	nm := &marker{NodeID: node, DNSName: name, State: markerApplied}
 	for _, e := range own.entries(final) {
 		nm.Entries = append(nm.Entries, markerEntry{Kind: e.kind, HostPort: e.hostPort, Port: e.port, Proxy: e.proxy, Funnel: e.funnel})
@@ -677,6 +686,15 @@ func (s *Service) updateMarker(m *marker, final *tslocal.ServeConfig, own owners
 	for _, e := range nm.Entries {
 		if b := backendOf(e.Proxy); b != "" {
 			nm.Backend = b
+		}
+	}
+	// An entry that still waits to be written goes on waiting: without its
+	// record it would never be published again.
+	if m.waiting() {
+		for i, k := range kinds {
+			if old := m.entry(k); wanted[i] && old != nil && nm.entry(k) == nil {
+				nm.Entries, nm.State = append(nm.Entries, *old), m.State
+			}
 		}
 	}
 	switch {

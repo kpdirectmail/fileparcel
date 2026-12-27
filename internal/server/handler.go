@@ -135,6 +135,10 @@ func (w *pacedWriter) FlushError() error {
 	return err
 }
 
+// Flush makes it an http.Flusher too: a wrapper that asks for that interface
+// and does not find it would keep live events in the buffer for good.
+func (w *pacedWriter) Flush() { _ = w.FlushError() }
+
 // Unwrap exposes the underlying writer to http.ResponseController.
 func (w *pacedWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 

@@ -63,6 +63,47 @@ func groupSpace(ctx context.Context, q queryer, groupID string) (spaceID, rootID
 	return spaceID, rootID, err
 }
 
+// cascadeDepth is how deep a tree of folders may be to go with its space by
+// ON DELETE CASCADE. SQLite allows 1000 nested trigger levels and each folder
+// level takes some of them.
+const cascadeDepth = 300
+
+// flattenForDelete deletes what lies deeper than cascadeDepth below the root
+// folder rootID, from the bottom up, so that the account or group the space
+// belongs to can be deleted however deep somebody nested their folders.
+func flattenForDelete(ctx context.Context, tx *sql.Tx, rootID string) error {
+	if rootID == "" {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE sub(id, depth) AS (
+			SELECT ?, 0
+			UNION ALL
+			SELECT c.id, sub.depth + 1 FROM nodes c JOIN sub ON c.parent_id = sub.id
+		) SELECT id FROM sub WHERE depth > ? ORDER BY depth DESC`, rootID, cascadeDepth)
+	if err != nil {
+		return err
+	}
+	var deep []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		deep = append(deep, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range deep {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM nodes WHERE id = ?`, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // removeEmptyPersonalSpace deletes the personal space of userID when it holds
 // nothing but its root (live or trashed). It returns ErrConflict otherwise.
 func removeEmptyPersonalSpace(ctx context.Context, tx *sql.Tx, userID string) error {

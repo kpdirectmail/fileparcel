@@ -23,7 +23,10 @@
  *
  * Scheduling: at most `parallel` (server-provided, default 4) requests in flight across all batches; parts are
  * uploaded with XMLHttpRequest for byte-level progress; retries use exponential backoff 1 s → 30 s, 6 tries, for
- * network errors, 408 and 5xx; a stalled request (no progress for 60 s) is aborted and retried. A 429 (the server's
+ * network errors, 408 and 5xx; a stalled request (no progress for 60 s) is aborted and retried. When the server cannot
+ * be reached at all (the connection dropped, it restarts, a proxy answers for it), that is no failure of a file
+ * either: the engine waits until something answers again (upload/outage.js), however long that takes, and then sends
+ * the parts again without charging a try. A 429 (the server's
  * per-IP rate limit, which a folder of many small files reaches quickly) is not a failure of the file: the whole
  * engine waits for its Retry-After, spaces its requests out from then on (the gap shrinks back towards none while
  * requests succeed) and the file is sent again without being charged a try. The batch calls
@@ -36,6 +39,7 @@
 import { request, getCsrf, refreshCsrf, ApiError } from '../core/api.js';
 import { events } from '../core/store.js';
 import { sha256Hex } from './hasher.js';
+import { waitOutage } from './outage.js';
 
 const MiB = 1024 * 1024;
 const DECLARE_CHUNK = 1000;
@@ -92,6 +96,11 @@ export class UploadError extends Error {
     this.fatal = !!o.fatal;
     /** seconds from a 429/503 Retry-After header (0: none) */
     this.retryAfter = 0;
+  }
+
+  /** No answer from the server itself: none at all, or a proxy's in its place. It may be gone for a while. */
+  get unanswered() {
+    return this.retryable && (this.code === 'network' || (this.status >= 502 && this.status <= 504));
   }
 }
 
@@ -214,7 +223,8 @@ async function call(/** @type {Batch} */ b, /** @type {string} */ method, /** @t
 /**
  * call() with the backoff of the data requests (1 s → 30 s, MAX_TRIES tries, or the server's Retry-After) for the
  * batch calls: /files and /complete are idempotent, so every retryable failure is tried again; `when` narrows that
- * for a call that is not (creating a batch). Gives up once the batch is cancelled.
+ * for a call that is not (creating a batch). An outage is waited out and costs no try. Gives up once the batch is
+ * cancelled.
  * @param {Batch} b
  * @param {string} method
  * @param {string} path
@@ -226,7 +236,13 @@ async function callRetry(b, method, path, body, when = (e) => e.retryable) {
     try {
       return await call(b, method, path, body);
     } catch (err) {
-      if (!(err instanceof UploadError) || !when(err) || tries >= MAX_TRIES || b.state === 'canceled') throw err;
+      if (!(err instanceof UploadError) || !when(err) || b.state === 'canceled') throw err;
+      if (err.unanswered && await b.engine.outage()) {
+        if (b.state === 'canceled') throw err;
+        tries -= 1;
+        continue;
+      }
+      if (tries >= MAX_TRIES) throw err;
       const delay = err.retryAfter > 0 ? Math.min(60, err.retryAfter) * 1000 : Math.min(30_000, 1000 * 2 ** (tries - 1));
       await new Promise((resolve) => { setTimeout(resolve, delay); });
       if (b.state === 'canceled') throw err;
@@ -278,6 +294,9 @@ export class Item {
     this.tries = 0;
     this.cooldownUntil = 0;
     this.completing = false;
+    /** a re-selected file whose date differs from the one declared: its content may differ too, so every part is sent
+     * again (the server answers a part it has at once, and refuses different bytes) */
+    this.recheck = false;
   }
 
   /** Terminal = no more work for this item. */
@@ -357,6 +376,8 @@ export class Item {
     this.file = file;
     if (this.state === 'missing') this.state = 'queued';
     this.hashes.clear();
+    this.recheck = this.mtime > 0 && Math.round(file.lastModified) !== Math.round(this.mtime);
+    if (this.recheck) this.done.clear();
   }
 
   abortInflight() {
@@ -422,6 +443,8 @@ export class Batch {
     this.retryable = false;
     /** resumeSaved() found the saved batch unusable (finished, expired, gone): nothing to resume any more */
     this.resumeFailed = false;
+    /** a resumed batch whose state on the server is not known yet: retrying asks for it first */
+    this.unopened = false;
     let i = 0;
     /** @type {Item[]} */
     this.items = [];
@@ -538,7 +561,7 @@ export class Batch {
       if (!it) continue;
       if (st.id) it.id = st.id;
       if (st.part_count) it.partCount = st.part_count;
-      for (const n of Array.isArray(st.parts_done) ? st.parts_done : []) it.done.add(n);
+      if (!it.recheck) for (const n of Array.isArray(st.parts_done) ? st.parts_done : []) it.done.add(n);
       if (st.node_id) it.nodeId = st.node_id;
       if (it.kind === 'dir') continue;
       if (st.state === 'committed' || st.state === 'uploaded') it.state = 'done';
@@ -568,6 +591,11 @@ export class Batch {
       // files the user paused one by one stay paused (Item.resume() is theirs)
       if (it.state !== 'paused' || it.paused) continue;
       it.state = 'queued';
+    }
+    if (this.unopened) { // paused while reopen() asks the server: it carries on
+      this.state = 'preparing';
+      this.engine.changed();
+      return;
     }
     if (this.declaring) {
       // paused while being declared: the start() still running carries on from 'preparing' (starting it again
@@ -619,6 +647,8 @@ export class Batch {
       this.state = 'preparing';
       this.error = '';
       this.engine.start(this);
+    } else if (this.state === 'failed' && this.unopened) {
+      this.engine.reopen(this);
     } else if (this.state === 'failed' || this.state === 'attention') {
       this.state = 'uploading';
       this.error = '';
@@ -668,6 +698,11 @@ export class Batch {
         this.engine.changed();
         this.engine.persist(this);
         await this.engine.watchJob(this);
+        if (this.state === 'failed') {
+          // the job is listed for administrators and leaves out names from locked folders; the batch has the full reason
+          const own = await call(this, 'GET', `/upload-batches/${encodeURIComponent(this.id)}`).catch(() => null);
+          if (own?.error) this.error = own.error;
+        }
       } else {
         if (res?.result_node_id) this.resultNodeId = res.result_node_id;
         // a .zip whose name was taken under conflict "skip" when the batch was declared: no job, no .zip
@@ -715,6 +750,10 @@ export class Engine {
     /** @type {[number, number][]} */
     this.samples = [];
     this.paused = false;
+    /** the server does not answer: nothing is sent until it does (outage()) */
+    this.offline = false;
+    /** @type {Promise<boolean> | null} the running outage() check */
+    this.checking = null;
   }
 
   /**
@@ -740,27 +779,44 @@ export class Engine {
     const b = new Batch(this, { ...saved, files: saved.files.map((f) => ({ ...f, file: null })) });
     attachFiles(b, picked);
     this.batches.push(b);
+    await this.reopen(b);
+    return b;
+  }
+
+  /** Ask the server how far a saved batch is, then carry on with it. @param {Batch} b */
+  async reopen(b) {
+    b.state = 'preparing';
+    b.error = '';
+    b.retryable = false;
+    b.unopened = true;
     this.changed();
     try {
-      const res = await call(b, 'GET', `/upload-batches/${encodeURIComponent(b.id)}`, undefined);
+      const res = await callRetry(b, 'GET', `/upload-batches/${encodeURIComponent(b.id)}`, undefined);
+      if (b.finished) return; // cancelled meanwhile
       if (res?.state && res.state !== 'open') {
-        throw new UploadError(res.state === 'done' ? 'This upload already finished.' : `This upload can no longer be resumed (${res.state}).`, { fatal: true });
+        throw new UploadError(res.state === 'done' ? 'This upload already finished.' : `This upload can no longer be resumed (${res.state}).`, { status: 410, fatal: true });
       }
+      b.unopened = false;
       b.applyParams(res || {});
       b.applyStates(res?.files || []);
       if (b.mode === 'zip' && res?.zip_encryption) b.zipEncryption = res.zip_encryption; // the server's word, for the queue's lock
+      if (/** @type {BatchState} */ (b.state) === 'paused') return; // paused meanwhile: resume() carries on
       b.state = 'uploading';
       this.changed();
       b.checkFinished();
       this.pump();
     } catch (err) {
+      if (b.finished) return;
       b.state = 'failed';
       b.error = err instanceof Error ? err.message : String(err);
-      b.resumeFailed = true; // the saved record is of no use any more (manager.js persist forgets it)
+      // Only an answer about the batch itself makes the saved record useless (manager.js persist forgets it then):
+      // after a lost session, a locked server or a server error it can still be resumed.
+      const status = err instanceof UploadError ? err.status : 0;
+      b.resumeFailed = status === 404 || status === 409 || status === 410;
+      b.retryable = !b.resumeFailed;
       this.changed();
       this.batchEnded(b);
     }
-    return b;
   }
 
   /** Declare a batch on the server, then start uploading it. @param {Batch} b */
@@ -958,6 +1014,7 @@ export class Engine {
    * @returns {{b: Batch, it: Item, part: number | 'complete'} | {wait: number} | null}
    */
   next() {
+    if (this.checking) return null; // outage() pumps again
     const now = Date.now();
     // the server's rate limit answered 429: every batch waits, then requests are spaced out
     const gate = Math.max(this.holdUntil, this.gap ? this.lastStart + this.gap : 0);
@@ -1004,7 +1061,7 @@ export class Engine {
         this.eased();
         this.persist(b);
       } catch (err) {
-        this.fail(it, err);
+        await this.failed(it, err);
       } finally {
         it.completing = false;
       }
@@ -1064,7 +1121,7 @@ export class Engine {
         throw e;
       }
     } catch (err) {
-      this.fail(it, err);
+      await this.failed(it, err);
     } finally {
       it.inflight.delete(n);
       this.changed();
@@ -1074,6 +1131,35 @@ export class Engine {
     // 'uploading' forever (no /complete, no Retry/Skip, the resume record and the wake lock leak).
     // checkFinished() is a no-op unless every file is terminal/failed/missing, so it cannot finish early.
     b.checkFinished();
+  }
+
+  /**
+   * A request of a file failed. When the server cannot be reached the file is not to blame: it waits for the end of the
+   * outage and goes on. Everything else is fail()'s.
+   * @param {Item} it
+   * @param {unknown} err
+   */
+  async failed(it, err) {
+    if (err instanceof UploadError && err.unanswered && await this.outage()) return;
+    this.fail(it, err);
+  }
+
+  /**
+   * After a request without an answer: check whether the server can be reached, and wait until it can.
+   * @returns {Promise<boolean>} true: it could not be reached (and can again, or no batch needs it any more);
+   *   false: it answers, so the failure was that request's own
+   */
+  outage() {
+    this.checking ||= waitOutage({
+      onDown: () => { this.offline = true; this.changed(); },
+      stop: () => !this.batches.some((b) => b.active || b.state === 'paused'),
+    }).finally(() => {
+      this.offline = false;
+      this.checking = null;
+      this.changed();
+      this.pump();
+    });
+    return this.checking;
   }
 
   /** A data request succeeded: the gap a 429 set shrinks by 2 % (gone below 2 ms), back towards full speed. */
@@ -1110,6 +1196,8 @@ export class Engine {
       it.error = `The server is busy — continuing in ${Math.max(1, Math.round((this.holdUntil - Date.now()) / 1000))} s`;
       return;
     }
+    // the parts of one file fail together when a connection breaks: one failed try, not one for each of them
+    if (e.retryable && it.cooldownUntil > Date.now()) return;
     it.tries += 1;
     if (e.retryable && it.tries < MAX_TRIES) {
       const delay = Math.min(30_000, 1000 * 2 ** (it.tries - 1));
@@ -1118,7 +1206,7 @@ export class Engine {
       return;
     }
     it.state = 'failed';
-    it.error = e.message;
+    it.error = it.recheck && e.status === 409 ? 'This file has changed since the upload started. Cancel it here and upload it again.' : e.message;
     it.abortInflight();
     this.persist(it.batch);
   }

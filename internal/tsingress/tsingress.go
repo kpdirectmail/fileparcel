@@ -380,7 +380,12 @@ func (s *Service) Detach(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, s.t.detach)
 	defer cancel()
 	sys := core.WithPrincipal(ctx, core.SystemPrincipal(core.ViaOffline))
-	if err := s.removeMarked(sys, own); err != nil {
+	if err := s.removeMarked(sys, own); errors.Is(err, tslocal.ErrNoDaemon) {
+		// The computer is shutting down and tailscaled went first: nothing can
+		// reach the entries until it is back, and the next start takes them over.
+		s.log.Info("tsingress: tailscaled has stopped already; FileParcel's entries stay in its configuration")
+		return
+	} else if err != nil {
 		s.log.Warn("tsingress: could not remove the TCP-backend entries from tailscaled on shutdown", "err", err)
 		for _, e := range m.entries() {
 			if backendOf(e.Proxy) == BackendTCP {
@@ -547,7 +552,7 @@ func (s *Service) autoReconcile(ctx context.Context, reasons []string) {
 	if slices.Equal(reasons, []string{"network"}) {
 		v := s.readView(ctx, s.t.reconcileTTL)
 		s.stMu.Lock()
-		same := v.st != nil && v.st.HostPortName() == s.lastName && v.st.NodeID() == s.lastNode
+		same := v.st != nil && v.st.HostPortName() == s.lastName && v.st.NodeID() == s.lastNode && s.retryTimer == nil
 		s.stMu.Unlock()
 		if same || v.err != nil {
 			return

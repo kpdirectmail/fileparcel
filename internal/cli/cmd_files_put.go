@@ -263,6 +263,8 @@ type uploader struct {
 	pool  sync.Pool
 
 	committed, skipped, filesDone atomic.Int64
+	stored                        atomic.Int64 // files that are in the folder already (a zip has none)
+	storedBytes, skippedBytes     atomic.Int64
 	totalFiles                    int64
 }
 
@@ -278,7 +280,7 @@ type partTask struct {
 
 // upload uploads entries into folderID. o.ZipPassword is cleared once the
 // batch is created.
-func upload(ctx context.Context, cmd *cobra.Command, c *Client, folderID string, entries []localEntry, o *putOptions) (*putResult, error) {
+func upload(ctx context.Context, cmd *cobra.Command, c *Client, folderID string, entries []localEntry, o *putOptions) (_ *putResult, err error) {
 	start := time.Now()
 	u := &uploader{c: c, cmd: cmd, opts: *o}
 	u.opts.ZipPassword = ""
@@ -309,7 +311,7 @@ func upload(ctx context.Context, cmd *cobra.Command, c *Client, folderID string,
 		in.ZipEncryption, in.ZipPassword = cmp.Or(o.ZipEncryption, core.ZipEncAES256), core.Secret(o.ZipPassword)
 	}
 	var batch core.UploadBatch
-	err := c.Do(ctx, http.MethodPost, api("/upload-batches"), in, &batch)
+	err = c.Do(ctx, http.MethodPost, api("/upload-batches"), in, &batch)
 	if n := zipPasswordMinFrom(err); n > len(o.ZipPassword) && n <= ziputil.MaxPasswordLen && o.regenerate != nil {
 		// A generated password shorter than storage.zip_password_min: the
 		// refused batch was not created, so ask again with a longer one.
@@ -332,6 +334,7 @@ func upload(ctx context.Context, cmd *cobra.Command, c *Client, folderID string,
 	defer func() {
 		if !ok {
 			u.abort()
+			err = u.explainStored(err)
 		}
 	}()
 
@@ -374,11 +377,8 @@ func upload(ctx context.Context, cmd *cobra.Command, c *Client, folderID string,
 		}
 		switch st.State {
 		case core.UploadCommitted, core.UploadSkipped, core.UploadUploaded:
-			if st.State == core.UploadSkipped {
-				// --conflict skip onto a taken name: the server declared it
-				// skipped, nothing is sent (nor counted as sent).
-				total -= e.Size
-			}
+			// --conflict skip onto a taken name: the server declared it
+			// skipped, nothing is sent (nor counted as sent).
 			u.finished(st, e)
 			continue
 		case core.UploadFailed, core.UploadAborted:
@@ -414,7 +414,7 @@ func upload(ctx context.Context, cmd *cobra.Command, c *Client, folderID string,
 			tasks = append(tasks, partTask{e: e, st: st, part: n, left: left, count: count})
 		}
 	}
-	u.prog.SetTotal(total)
+	u.prog.SetTotal(total - u.skippedBytes.Load())
 
 	par := o.Parallel
 	if par <= 0 {
@@ -456,7 +456,7 @@ func upload(ctx context.Context, cmd *cobra.Command, c *Client, folderID string,
 	case core.BatchFailed, core.BatchAborted, core.BatchExpired:
 		return nil, &lateUploadError{fmt.Errorf("upload batch %s %s: %s", fin.ID, fin.State, dash(fin.Error))}
 	}
-	res := &putResult{Batch: &fin, Files: int(u.totalFiles), Bytes: total, Elapsed: time.Since(start),
+	res := &putResult{Batch: &fin, Files: int(u.totalFiles), Bytes: total - u.skippedBytes.Load(), Elapsed: time.Since(start),
 		Committed: int(u.committed.Load()), Skipped: int(u.skipped.Load())}
 	if len(fin.Files) > 0 {
 		res.Committed, res.Skipped = 0, 0
@@ -482,8 +482,13 @@ func (u *uploader) finished(st *core.UploadFileState, e *localEntry) {
 	switch st.State {
 	case core.UploadSkipped:
 		u.skipped.Add(1)
+		u.skippedBytes.Add(e.Size)
 	default:
 		u.committed.Add(1)
+		if st.State == core.UploadCommitted && u.opts.ZipName == "" {
+			u.stored.Add(1)
+			u.storedBytes.Add(e.Size)
+		}
 	}
 	u.filesDone.Add(1)
 	if u.prog != nil {
@@ -499,6 +504,18 @@ func (u *uploader) abort() {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	_ = u.c.Do(ctx, http.MethodDelete, api("/upload-batches/"+pathEsc(u.batch.ID)), nil, nil)
+}
+
+// explainStored adds to the error of an upload that ended early how much of
+// it is in the folder already: every file is stored as soon as it has
+// arrived, so running the same command again would store those files twice.
+func (u *uploader) explainStored(err error) error {
+	n := u.stored.Load()
+	if err == nil || n == 0 {
+		return err
+	}
+	return &hintError{explainError(err), fmt.Sprintf("%d of %s (%s) were uploaded before that and stay in the folder; "+
+		"run the command again with --conflict skip to send only the rest", n, Plural(u.totalFiles, "file"), HumanBytes(u.storedBytes.Load()))}
 }
 
 // retry runs fn with the transfer backoff policy.

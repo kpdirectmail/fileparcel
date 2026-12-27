@@ -297,6 +297,11 @@ func (s *Service) DeleteGroup(ctx context.Context, by *core.Principal, id string
 		if _, err := tx.ExecContext(ctx, `DELETE FROM node_grants WHERE subject_type = 'group' AND subject_id = ?`, id); err != nil {
 			return err
 		}
+		if _, root, err := groupSpace(ctx, tx, id); err != nil {
+			return err
+		} else if err := flattenForDelete(ctx, tx, root); err != nil {
+			return err
+		}
 		// role_groups rows go with the group (ON DELETE CASCADE).
 		if _, err := tx.ExecContext(ctx, `DELETE FROM groups WHERE id = ?`, id); err != nil {
 			return err

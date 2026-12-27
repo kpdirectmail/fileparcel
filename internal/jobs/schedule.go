@@ -191,6 +191,36 @@ func (s *Service) schedLoop() {
 	}
 }
 
+// pullBack corrects next runs that are later than the schedule asks for: the
+// clock was ahead when they were computed (a wrong clock at start, set right
+// afterwards), or the time zone changed. Such a schedule would not run until
+// that far-off time came.
+func (s *Service) pullBack(ctx context.Context, now time.Time) error {
+	list, err := s.Schedules(ctx)
+	if err != nil {
+		return err
+	}
+	for _, js := range list {
+		if !js.Enabled || js.NextRunAt == nil {
+			continue
+		}
+		sc, err := cron.Parse(js.Cron)
+		if err != nil {
+			continue
+		}
+		next := sc.Next(now.In(s.loc))
+		if next.IsZero() || !js.NextRunAt.After(next) {
+			continue
+		}
+		s.log.Info("jobs: next run corrected", "schedule", js.Name, "was", js.NextRunAt, "next", next)
+		if _, err := s.env.DB.Exec(ctx, `UPDATE schedules SET next_run_at = ? WHERE name = ? AND next_run_at = ?`,
+			nullNext(next), js.Name, db.Ms(*js.NextRunAt)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type dueSchedule struct {
 	name, spec, kind, params string
 	lastJob                  sql.NullString
@@ -200,6 +230,9 @@ type dueSchedule struct {
 // (0 = none known).
 func (s *Service) runDue(ctx context.Context) time.Duration {
 	now := s.env.Now()
+	if err := s.pullBack(ctx, now); err != nil && ctx.Err() == nil {
+		s.log.Error("jobs: check the next runs", "err", err)
+	}
 	rows, err := s.env.DB.Query(ctx, `SELECT name, cron, kind, params, last_job_id FROM schedules
 		WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at, name`, db.Ms(now))
 	if err != nil {

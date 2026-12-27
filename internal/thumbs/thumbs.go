@@ -148,8 +148,9 @@ func magic(head []byte) string {
 // Generate decodes the image read from r (size bytes; the reader is rewound
 // between the header check and the decode) and returns its thumbnail.
 // Images already within MaxSize are re-encoded at their own size (never
-// upscaled). ctx is checked between the steps (decoding itself cannot be
-// interrupted, but it is bounded by the limits).
+// upscaled). ctx ends it at any point: the decoders read as they go, and a
+// small file can keep one busy for hours (a progressive JPEG may hold any
+// number of scans that each cover the whole image).
 func Generate(ctx context.Context, r io.ReadSeeker, size int64, o Options) (*Thumb, error) {
 	o = o.withDefaults()
 	if size > MaxSourceBytes {
@@ -158,6 +159,7 @@ func Generate(ctx context.Context, r io.ReadSeeker, size int64, o Options) (*Thu
 	if size <= 0 {
 		return nil, ErrUnsupported
 	}
+	r = ctxReader{ctx, r}
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
@@ -195,6 +197,9 @@ func Generate(ctx context.Context, r io.ReadSeeker, size int64, o Options) (*Thu
 		return nil, err
 	}
 	img, err := dec.decode(bufio.NewReader(io.LimitReader(r, MaxSourceBytes)))
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
 	}
@@ -210,6 +215,19 @@ func Generate(ctx context.Context, r io.ReadSeeker, size int64, o Options) (*Thu
 		orient = exifOrientation(head)
 	}
 	return render(img, orient, o.MaxSize)
+}
+
+// ctxReader stops reading once ctx is done.
+type ctxReader struct {
+	ctx context.Context
+	io.ReadSeeker
+}
+
+func (r ctxReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.ReadSeeker.Read(p)
 }
 
 // checkConfig applies the pixel limits to the announced header (which also

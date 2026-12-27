@@ -1212,14 +1212,14 @@ func insertEntries(ctx context.Context, tx *sql.Tx, batchID string, entries []en
 		return nil
 	}
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO upload_files (id, batch_id, client_ref, rel_path, kind, size,
-		client_mtime, mime, part_count, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		client_mtime, mime, part_count, state, created_at, updated_at, rel_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for _, e := range entries {
 		if _, err := stmt.ExecContext(ctx, e.id, batchID, e.ref, e.relPath, e.kind, e.size, e.mtime,
-			db.NullString(e.mime), e.partCount, e.initialState(), db.Ms(now), db.Ms(now)); err != nil {
+			db.NullString(e.mime), e.partCount, e.initialState(), db.Ms(now), db.Ms(now), names.Key(e.relPath)); err != nil {
 			if db.IsUnique(err) {
 				return core.Errorf(core.ErrConflict, "client_ref %q is already used in this batch", e.ref)
 			}

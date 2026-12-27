@@ -180,7 +180,7 @@ export function sharesPage(root, ctx, o) {
       subtitle: o.subtitle,
       actions: isReq && available ? button({ label: 'New file request', icon: 'plus', variant: 'primary', onClick: () => create() }) : undefined,
     }),
-    available ? null : h('div', { class: 'alert alert--info', attrs: { role: 'status' } }, icon('info'),
+    available ? '' : h('div', { class: 'alert alert--info', attrs: { role: 'status' } }, icon('info'),
       h('div', { class: 'alert-body' }, h('strong', { text: isReq ? 'You can’t create file requests' : 'You can’t create public links' }),
         h('span', { text: `${unavailableText} Existing ones are listed below; you can still close or delete them.` }))),
     h('div', { class: 'files-toolbar' }, filter.el),

@@ -109,6 +109,13 @@ func (svc *Service) zipBatch(ctx context.Context, j core.JobHandle, batchID stri
 		return err
 	}
 
+	// The list of jobs is for administrators: it must not tell what is put
+	// into a locked folder (DESIGN §7.9). Whoever uploads sees it in the batch.
+	var locked bool
+	if err := svc.env.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM nodes WHERE id = ? AND lock_id IS NOT NULL)`,
+		b.FolderID).Scan(&locked); err != nil {
+		return err
+	}
 	var w core.BlobWriter
 	fail := func(err error) error {
 		if w != nil {
@@ -128,6 +135,9 @@ func (svc *Service) zipBatch(ctx context.Context, j core.JobHandle, batchID stri
 			msg += ": " + ce.Message
 		}
 		svc.failBatch(ctx, b, msg)
+		if locked {
+			return errors.New("the zip file for a locked folder could not be created")
+		}
 		return err
 	}
 	p, err := svc.files.SysPrincipalFor(ctx, b.UserID)
@@ -182,7 +192,11 @@ func (svc *Service) zipBatch(ctx context.Context, j core.JobHandle, batchID stri
 		}
 		files++
 		done += f.Size
-		j.Progress(done, total, f.RelPath)
+		if locked {
+			j.Progress(done, total, "")
+		} else {
+			j.Progress(done, total, f.RelPath)
+		}
 	}
 	if err := zw.Close(); err != nil {
 		return fail(err)
@@ -269,7 +283,10 @@ func (svc *Service) zipBatch(ctx context.Context, j core.JobHandle, batchID stri
 	svc.decorate(nb)
 	res := zipResult{Size: info.Size, Files: files}
 	if nodeID.Valid {
-		res.NodeID, res.Name = nodeID.String, node.Name
+		res.NodeID = nodeID.String
+		if !locked {
+			res.Name = node.Name
+		}
 		res.Encryption = recorded
 	}
 	j.SetResult(res)

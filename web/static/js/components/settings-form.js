@@ -110,7 +110,7 @@ function controlFor(s) {
       setError: c.setError,
       read: () => {
         const raw = String(c.input.value).trim();
-        if (raw === '') return { changed: false };
+        if (raw === '') return s.value === null || s.value === undefined ? { changed: false } : { changed: true, error: 'Enter a whole number.' };
         const n = Number(raw);
         if (!Number.isInteger(n)) return { changed: true, error: 'Enter a whole number.' };
         if (s.min !== undefined && s.min !== null && n < s.min) return { changed: true, error: `Minimum is ${s.min}.` };
@@ -180,7 +180,8 @@ export function settingsForm(opts) {
 
   const banner = h('div', { class: 'app-banners' });
 
-  const load = async () => {
+  /** @param {string} [resetKey] keep what was typed into the other settings (after one was reset) */
+  const load = async (resetKey) => {
     let catalog;
     try {
       catalog = itemsOf(await api.get('/admin/settings'));
@@ -193,12 +194,13 @@ export function settingsForm(opts) {
       .filter((s) => (s.section || String(s.key).split('.')[0]) === opts.section)
       .filter((s) => !opts.keys || opts.keys.includes(s.key))
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || String(a.key).localeCompare(String(b.key)));
-    render(list);
+    const typed = new Map(resetKey === undefined ? [] : rows.filter(({ s, c }) => s.key !== resetKey && c.read().changed).map(({ s, c }) => [s.key, c]));
+    render(list, typed);
   };
 
-  /** @param {SettingView[]} list */
-  const render = (list) => {
-    rows = list.map((s) => ({ s, c: controlFor(s) }));
+  /** @param {SettingView[]} list @param {Map<string, ReturnType<typeof controlFor>>} typed controls to keep */
+  const render = (list, typed) => {
+    rows = list.map((s) => ({ s, c: typed.get(s.key) || controlFor(s) }));
     if (!rows.length) {
       root.replaceChildren(h('p', { class: 'muted', text: 'There are no settings in this section.' }));
       return;
@@ -315,7 +317,7 @@ export function settingsForm(opts) {
       });
       toast.success(s.secret ? 'Saved value cleared' : 'Setting reset');
       if (s.restart) showRestart([s.key]);
-      await load();
+      await load(s.key);
     } catch (err) {
       toast.error(err);
     }

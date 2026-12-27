@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -771,5 +772,78 @@ func TestLeafWarnFollowsLifetime(t *testing.T) {
 	te.certs.st.Leaf = leaf(te.now.Add(-6*day-12*time.Hour), 7*day)
 	if c := te.doctor("").find("cert.leaf"); c.Status != CheckWarn {
 		t.Errorf("overdue 7-day leaf: %+v", c)
+	}
+}
+
+// TestDoctorFullBackups: the nightly metadata backup hid that no full backup,
+// the only kind that holds files, had worked for weeks, and that no copy had
+// reached the second disk.
+func TestDoctorFullBackups(t *testing.T) {
+	const day = 24 * time.Hour
+	for _, tt := range []struct {
+		name               string
+		full               func(now time.Time) []core.Backup
+		copyErr            bool
+		wantFull, wantCopy string // part of the message, "" = no such check
+		wantFiles          string
+	}{
+		{name: "all is well", full: func(now time.Time) []core.Backup {
+			return []core.Backup{{State: core.BackupReady, CreatedAt: now.Add(-6 * day)}}
+		}},
+		{name: "every one failed", full: func(now time.Time) []core.Backup {
+			return []core.Backup{{State: core.BackupFailed, CreatedAt: now.Add(-2 * day), Error: "not enough free disk space"},
+				{State: core.BackupFailed, CreatedAt: now.Add(-9 * day), Error: "not enough free disk space"}}
+		}, wantFull: "2 days ago, failed: not enough free disk space"},
+		{name: "the last one failed", full: func(now time.Time) []core.Backup {
+			return []core.Backup{{State: core.BackupFailed, CreatedAt: now.Add(-2 * day), Error: "not enough free disk space"},
+				{State: core.BackupReady, CreatedAt: now.Add(-9 * day)}}
+		}, wantFull: "the last good one was made 9 days ago"},
+		{name: "none for a month", full: func(now time.Time) []core.Backup {
+			return []core.Backup{{State: core.BackupReady, CreatedAt: now.Add(-30 * day)}}
+		}, wantFull: "30 days old"},
+		{name: "never", full: func(time.Time) []core.Backup { return nil }, wantFull: "No full backup"},
+		{name: "files lost", full: func(now time.Time) []core.Backup {
+			return []core.Backup{{State: core.BackupReady, CreatedAt: now.Add(-2 * day), MissingFiles: 3, Error: "stored files missing on the disk: 3"},
+				{State: core.BackupReady, CreatedAt: now.Add(-9 * day)}}
+		}, wantFiles: "3 stored files are missing"},
+		{name: "copies fail", full: func(now time.Time) []core.Backup {
+			return []core.Backup{{State: core.BackupReady, CreatedAt: now.Add(-6 * day)}}
+		}, copyErr: true, wantCopy: "copy to /mnt/usb failed"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			te := newTestEnv(t, app.ModeNetwork)
+			te.backups.config = core.BackupConfig{Enabled: true, ScheduleMeta: "0 3 * * *", ScheduleFull: "0 4 * * 0", CopyTo: "/mnt/usb"}
+			te.backups.items = nil
+			for d := range 45 {
+				b := core.Backup{Scope: core.BackupMetadata, State: core.BackupReady, CreatedAt: te.now.Add(-time.Duration(d)*day - time.Hour)}
+				if tt.copyErr {
+					b.Error, b.CopyFailed = "copy to /mnt/usb failed: no such file or directory", true
+				}
+				te.backups.items = append(te.backups.items, b)
+			}
+			for _, b := range tt.full(te.now) {
+				b.Scope = core.BackupFull
+				te.backups.items = append(te.backups.items, b)
+			}
+			slices.SortFunc(te.backups.items, func(a, b core.Backup) int { return b.CreatedAt.Compare(a.CreatedAt) })
+			rep := te.doctor("")
+			var dash core.Dashboard
+			te.do("GET", "/admin/dashboard", "admin", nil).json(t, &dash)
+			warnings := strings.Join(dash.Warnings, "\n")
+			for id, want := range map[string]string{"backup.full": tt.wantFull, "backup.copy": tt.wantCopy, "backup.files": tt.wantFiles} {
+				msg := ""
+				for _, c := range rep.Checks {
+					if c.ID == id {
+						msg = c.Message
+					}
+				}
+				if (want == "") != (msg == "") || !strings.Contains(msg, want) {
+					t.Errorf("%s says %q, want %q", id, msg, want)
+				}
+				if !strings.Contains(warnings, want) {
+					t.Errorf("the dashboard does not say %q:\n%s", want, warnings)
+				}
+			}
+		})
 	}
 }

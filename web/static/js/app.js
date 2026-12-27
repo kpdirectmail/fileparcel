@@ -226,7 +226,7 @@ function guard(r) {
  * for the accounts it names (by id, or by the role they held). The server ends the event stream of those accounts
  * right after, and EventSource reconnects with their new rights. Reason "role_details" (only the role's name,
  * description or "delegable" flag changed) changes nothing the holders may do: /me is read again for the new name,
- * without the toast, and the stream stays open. The role lists of the admin pages drop their cache on the same event
+ * without the toast, and the stream stays open. Reason "account_closed": the accounts were disabled or deleted. The role lists of the admin pages drop their cache on the same event
  * (pages/admin/common.js).
  * @param {any} d
  * @param {ReturnType<typeof renderShell>} shell

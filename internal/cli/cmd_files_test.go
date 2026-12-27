@@ -10,8 +10,10 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -519,7 +521,7 @@ func TestFilesHelpUploadNotResumable(t *testing.T) {
 	if long := newFilesCmd().Long; strings.Contains(long, "resumable parts") || !strings.Contains(long, "retried on network errors") {
 		t.Fatalf("files help: %q", long)
 	}
-	if long := newFilesPutCmd().Long; !strings.Contains(long, "starts over") {
+	if long := newFilesPutCmd().Long; !strings.Contains(long, "starts over") || !strings.Contains(long, "with --conflict skip") {
 		t.Fatalf("files put help: %q", long)
 	}
 }
@@ -754,6 +756,85 @@ func TestFilesPutAbortsOnPermanentError(t *testing.T) {
 	if aborted != 1 {
 		t.Fatalf("batch not aborted (%d)", aborted)
 	}
+}
+
+// An upload that ends early keeps the files that had arrived: the error says
+// so and how to send only the rest, and doing that stores nothing twice.
+func TestFilesPutEndsEarly(t *testing.T) {
+	fastBackoff(t)
+	f := newFakeAPI(t)
+	src := filepath.Join(t.TempDir(), "src")
+	want := writeTree(t, src, map[string]int{"a.txt": 10, "b.txt": 20, "z.bin": 2 * int(f.partSize)})
+	full := true
+	f.partHook = func(string, int) error {
+		if full {
+			return core.ErrQuota
+		}
+		return nil
+	}
+	res := f.run(t, "", "files", "put", src, "/My files", "--parallel", "1")
+	if res.code != ExitFailure || !strings.Contains(res.stderr, "quota") ||
+		!strings.Contains(res.stderr, "2 of 3 files (30 B) were uploaded before that") || !strings.Contains(res.stderr, "--conflict skip") {
+		t.Fatalf("put: %+v", res)
+	}
+	full = false
+	res = f.run(t, "", "files", "put", src, "/My files", "--conflict", "skip")
+	if res.code != 0 || !strings.Contains(res.stdout, "uploaded 1 file (128 KiB)") || !strings.Contains(res.stderr, "2 files skipped") {
+		t.Fatalf("put again: %+v", res)
+	}
+	prefixed := map[string][]byte{}
+	for p, d := range want {
+		prefixed["src/"+p] = d
+	}
+	checkUploaded(t, f, f.myRoot(), prefixed)
+	if n := f.lookup(f.myRoot(), "src/a (1).txt"); n != nil {
+		t.Error("a.txt was stored twice")
+	}
+}
+
+// Files skipped only when they are stored (a name taken meanwhile) do not
+// count as uploaded bytes.
+func TestFilesPutSkippedBytes(t *testing.T) {
+	f := newFakeAPI(t)
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]int{"a.txt": 5, "x.bin": int(f.partSize) + 1})
+	var once sync.Once
+	f.partHook = func(string, int) error {
+		once.Do(func() { f.addFile(f.myRoot(), "x.bin", []byte("someone else")) })
+		return nil
+	}
+	res := f.run(t, "", "files", "put", filepath.Join(dir, "a.txt"), filepath.Join(dir, "x.bin"), "/My files",
+		"--conflict", "skip", "--parallel", "1")
+	if res.code != 0 || !strings.Contains(res.stdout, "uploaded 1 file (5 B)") || !strings.Contains(res.stderr, "1 file skipped") {
+		t.Fatalf("put: %+v", res)
+	}
+}
+
+// A folder in the way is noticed before the download, also with --force.
+func TestFilesGetOntoFolder(t *testing.T) {
+	f := newFakeAPI(t)
+	f.addFile(f.myRoot(), "big.bin", []byte("data"))
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "big.bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{}, {"--force"}, {"--force", "--zip", "-o", filepath.Join(dir, "big.bin", "..", "big.bin")}} {
+		cmd := append([]string{"files", "get", "/My files/big.bin"}, args...)
+		if !slices.Contains(args, "-o") {
+			cmd = append(cmd, dir)
+		} else if err := os.MkdirAll(filepath.Join(dir, "big.bin", "big.bin.zip"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if res := f.run(t, "", cmd...); res.code != ExitFailure || !strings.Contains(res.stderr, "is a folder") {
+			t.Errorf("%v: %+v", args, res)
+		}
+	}
+	_ = filepath.WalkDir(dir, func(p string, _ os.DirEntry, _ error) error {
+		if strings.Contains(p, partialSuffix) {
+			t.Errorf("left behind: %s", p)
+		}
+		return nil
+	})
 }
 
 func TestFilesPutLocalFileChanges(t *testing.T) {

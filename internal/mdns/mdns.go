@@ -40,6 +40,10 @@ const (
 	// avahiRecheck is how often mode "auto" looks for Avahi again while it
 	// runs the builtin responder.
 	avahiRecheck = 30 * time.Second
+	// reclaimMin … reclaimMax: when the configured name is tried again while
+	// another one is published.
+	reclaimMin = 10 * time.Minute
+	reclaimMax = 24 * time.Hour
 )
 
 // Service implements core.MDNS.
@@ -60,6 +64,8 @@ type Service struct {
 	retryMin   time.Duration
 	retryMax   time.Duration
 	recheck    time.Duration // avahiRecheck
+	reclaimMin time.Duration
+	reclaimMax time.Duration
 
 	status atomic.Pointer[core.MDNSStatus]
 
@@ -87,7 +93,11 @@ func New(env *core.Env, net core.Network) (*Service, error) {
 		retryMin: retryMin,
 		retryMax: retryMax,
 		recheck:  avahiRecheck,
-		bevents:  make(chan backendEvent, 64),
+
+		reclaimMin: reclaimMin,
+		reclaimMax: reclaimMax,
+
+		bevents: make(chan backendEvent, 64),
 	}
 	s.detect = s.detectBackend
 	s.newBackend = s.systemBackend
@@ -218,12 +228,16 @@ type supervisor struct {
 	backoff     time.Duration
 	retry       *time.Timer
 	debounce    *time.Timer
+	reclaim     *time.Timer   // tries the configured name again
+	reclaimIn   time.Duration // 0 while it is published
+	renamedAt   time.Time     // when another name was published last
 }
 
 func (s *Service) run(ctx context.Context, ch <-chan events.Event) {
 	sv := &supervisor{s: s, ctx: ctx, attempt: 1, instAttempt: 1}
 	sv.retry = stoppedTimer()
 	sv.debounce = stoppedTimer()
+	sv.reclaim = stoppedTimer()
 	defer sv.teardown()
 	recheck := time.NewTicker(max(s.recheck, time.Millisecond))
 	defer recheck.Stop()
@@ -253,7 +267,14 @@ func (s *Service) run(ctx context.Context, ch <-chan events.Event) {
 				sv.debounce.Reset(s.debounce)
 			}
 		case <-sv.debounce.C:
+			// Another network, other neighbours: the name may be free there.
+			if sv.reclaimIn > 0 && time.Since(sv.renamedAt) >= s.reclaimMin {
+				sv.attempt = 1
+			}
 			sv.apply(false)
+		case <-sv.reclaim.C:
+			sv.attempt = 1
+			sv.apply(true)
 		case <-sv.retry.C:
 			sv.apply(true)
 		case ev := <-s.bevents:
@@ -449,7 +470,17 @@ func (sv *supervisor) handle(ev backendEvent) {
 		sv.retry.Stop()
 		s.setStatus(statusFor(mode, kind, pub, core.MDNSPublished, ""))
 		s.log.Info("mdns: published", "name", pub.FQDN(), "backend", kind, "interfaces", pub.ifaceNames())
-		if sv.base != "" && pub.Host != sv.base {
+		if sv.base == "" || pub.Host == sv.base {
+			sv.reclaim.Stop()
+			sv.reclaimIn = 0
+		} else {
+			// The name may have been taken for a moment only: by a second
+			// server that is gone since, or by this machine's own old records
+			// after a restart. Look again, less and less often: somebody who
+			// really has the name would see ours come and go.
+			sv.reclaimIn = min(max(sv.reclaimIn*6, s.reclaimMin), s.reclaimMax)
+			sv.reclaim.Reset(sv.reclaimIn)
+			sv.renamedAt = time.Now()
 			s.log.Warn("mdns: published under a renamed host name; the configured name does not resolve",
 				"configured", sv.base+".local", "published", pub.FQDN())
 		}
@@ -469,6 +500,7 @@ func (sv *supervisor) handle(ev backendEvent) {
 			err = errors.New("publishing failed")
 		}
 		sv.current = nil
+		sv.attempt, sv.instAttempt = 1, 1 // the names are looked for afresh
 		sv.fail(mode, kind, pub.Host, err)
 	}
 }
@@ -487,6 +519,7 @@ func (sv *supervisor) closeBackend() {
 func (sv *supervisor) teardown() {
 	sv.retry.Stop()
 	sv.debounce.Stop()
+	sv.reclaim.Stop()
 	sv.closeBackend()
 	st := sv.s.Status()
 	st.State, st.Error, st.Interfaces = core.MDNSOff, "", []string{}

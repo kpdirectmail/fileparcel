@@ -700,7 +700,8 @@ func TestUpgradeRollback(t *testing.T) {
 	must(t, os.WriteFile(newBin, []byte("bad binary"), 0o755))
 	e.healthErrs = []error{errors.New("down"), errors.New("still down")}
 	err = e.in.Upgrade(context.Background(), UpgradeOptions{Home: h, Binary: newBin, Yes: true})
-	if err == nil || !strings.Contains(err.Error(), "not healthy either") || !strings.Contains(err.Error(), "bkp_1") {
+	if err == nil || !strings.Contains(err.Error(), "not healthy either") ||
+		!strings.Contains(err.Error(), "backup restore") || !strings.Contains(err.Error(), "fp-20260919.fpbak") {
 		t.Fatalf("err %v", err)
 	}
 }
@@ -733,6 +734,81 @@ func TestUpgradeStartFailureRollsBack(t *testing.T) {
 	}
 	if len(e.health) != 1 {
 		t.Fatalf("health %v", e.health)
+	}
+}
+
+// An upgrade that ends between the stop and the start of the new version (a
+// full disk, Ctrl-C) leaves a running server and the binary it runs.
+func TestUpgradeEndsWhileStopped(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		stop func(h *home.Home, cancel func()) // runs during "systemctl stop"
+		want string
+	}{
+		{"interrupted", func(_ *home.Home, cancel func()) { cancel() }, "nothing was changed"},
+		{"swap fails", func(h *home.Home, _ func()) { _ = os.Remove(h.Binary() + ".new") }, "nothing was changed"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEnv(t, "linux", 1000)
+			h := installedHome(t, e)
+			newBin := e.dir("new-fileparcel")
+			must(t, os.WriteFile(newBin, []byte("new binary"), 0o755))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			e.runner.onRun = func(line string) {
+				if strings.HasPrefix(line, "systemctl --user stop") {
+					tt.stop(h, cancel)
+				}
+			}
+			err := e.in.Upgrade(ctx, UpgradeOptions{Home: h, Binary: newBin, Yes: true})
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err %v", err)
+			}
+			cmds := e.runner.joined()
+			if stop, start := strings.Index(cmds, "systemctl --user stop"), strings.LastIndex(cmds, "systemctl --user start fileparcel.service"); stop < 0 || start < stop {
+				t.Fatalf("the service was not started again:\n%s", cmds)
+			}
+			if b, _ := os.ReadFile(h.Binary()); string(b) != "old binary" {
+				t.Fatalf("binary %q", b)
+			}
+			if _, err := os.Stat(h.Binary() + ".new"); !os.IsNotExist(err) {
+				t.Error("the copy of the new binary was left behind")
+			}
+		})
+	}
+
+	// The copy fails before the stop (a full disk, a read-only bin/): the
+	// service is not touched at all.
+	e := newEnv(t, "linux", 1000)
+	h := installedHome(t, e)
+	newBin := e.dir("new-fileparcel")
+	must(t, os.WriteFile(newBin, []byte("new binary"), 0o755))
+	must(t, os.Mkdir(h.Binary()+".new", 0o755))
+	must(t, os.WriteFile(filepath.Join(h.Binary()+".new", "x"), nil, 0o600))
+	if err := e.in.Upgrade(context.Background(), UpgradeOptions{Home: h, Binary: newBin, Yes: true}); err == nil {
+		t.Fatal("installed without a copy")
+	}
+	if cmds := e.runner.joined(); strings.Contains(cmds, "stop") || strings.Contains(cmds, "restart") {
+		t.Fatalf("the service was touched:\n%s", cmds)
+	}
+}
+
+// The new version updated the database and failed, and the previous one
+// refuses the newer database: the message says how to get going again.
+func TestRollbackNamesTheRestoreCommand(t *testing.T) {
+	e := newEnv(t, "linux", 1000)
+	h := installedHome(t, e)
+	newBin := e.dir("new-fileparcel")
+	must(t, os.WriteFile(newBin, []byte("new binary"), 0o755))
+	e.runner.resp["systemctl --user restart"] = fakeResp{code: 1}
+	e.runner.resp["systemctl --user start"] = fakeResp{code: 1}
+	err := e.in.Upgrade(context.Background(), UpgradeOptions{Home: h, Binary: newBin, Yes: true})
+	if err == nil || !strings.Contains(err.Error(), "did not start") ||
+		!strings.Contains(err.Error(), "fileparcel backup restore "+h.BackupsDir()) || !strings.Contains(err.Error(), "--identity-file") {
+		t.Fatalf("err %v", err)
+	}
+	if b, _ := os.ReadFile(h.Binary()); string(b) != "old binary" {
+		t.Fatalf("binary %q", b)
 	}
 }
 
@@ -817,8 +893,12 @@ func TestUpgradeChecksVerifiedHash(t *testing.T) {
 	}
 	// The staged copy is checked too (the file swapped after the first check).
 	must(t, os.WriteFile(newBin, []byte("new binary"), 0o755))
-	if _, err := swapBinary(h, e.dir("new-fileparcel"), sum("other")); err == nil {
-		t.Fatal("mismatching copy installed")
+	staged := h.Binary() + ".new"
+	if err := stageBinary(staged, newBin, sum("other")); err == nil {
+		t.Fatal("mismatching copy accepted")
+	}
+	if _, err := os.Stat(staged); !os.IsNotExist(err) {
+		t.Fatal("mismatching copy kept")
 	}
 	if b, _ := os.ReadFile(h.Binary()); string(b) != "old binary" {
 		t.Fatalf("binary %q", b)
@@ -1314,6 +1394,7 @@ func TestUninstallFinalBackupGuards(t *testing.T) {
 		!strings.Contains(err.Error(), "not a directory") {
 		t.Fatalf("err %v", err)
 	}
+	backup := e.in.Hooks.Backup
 	e.in.Hooks.Backup = func(context.Context, *home.Home, core.BackupInput) (*core.Backup, error) { return nil, nil }
 	if err := e.in.Uninstall(context.Background(), UninstallOptions{Home: h, Yes: true, Purge: true, BackupTo: e.dir("final")}); err == nil ||
 		!strings.Contains(err.Error(), "not created") {
@@ -1321,6 +1402,19 @@ func TestUninstallFinalBackupGuards(t *testing.T) {
 	}
 	if !h.Exists() {
 		t.Fatal("home deleted without a final backup")
+	}
+	// The key of the server is destroyed with it: both the plan and the
+	// summary say what the backup needs.
+	e.in.Hooks.Backup = backup
+	e.out.Reset()
+	must(t, e.in.Uninstall(context.Background(), UninstallOptions{Home: h, Purge: true, BackupTo: e.dir("final"), DryRun: true}))
+	if !strings.Contains(e.out.String(), "only be restored with your backup identity") {
+		t.Fatalf("plan:\n%s", e.out.String())
+	}
+	e.out.Reset()
+	must(t, e.in.Uninstall(context.Background(), UninstallOptions{Home: h, Yes: true, Purge: true, BackupTo: e.dir("final")}))
+	if !strings.Contains(e.out.String(), "keep your backup identity") {
+		t.Fatalf("summary:\n%s", e.out.String())
 	}
 	// Without --purge the backup may stay in the home.
 	e = newEnv(t, "linux", 1000)

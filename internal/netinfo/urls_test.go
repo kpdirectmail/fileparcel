@@ -1,6 +1,7 @@
 package netinfo
 
 import (
+	"strings"
 	"testing"
 
 	"fileparcel/internal/core"
@@ -112,5 +113,40 @@ func TestValidDNSName(t *testing.T) {
 	}
 	if !validDNSName("*.example.org", true) || validDNSName("*.*.example.org", true) {
 		t.Fatal("wildcard")
+	}
+}
+
+// TestURLsAreReachable: with server.bind set to single addresses only those
+// (and the names that lead to them) are offered, and an IPv6 address the local
+// CA cannot sign for is left out: browsers refuse it.
+func TestURLsAreReachable(t *testing.T) {
+	const v6 = "2001:db8:f030:b300:393:9548:676a:9ded"
+	ifs := []core.NetInterface{
+		iface("tailscale0", core.IfTailscale, true, "100.64.0.10/32"),
+		iface("eth2", core.IfLAN, false, "192.168.1.10/24", v6+"/64"),
+	}
+	for _, tt := range []struct {
+		binds, uncovered []string
+		want             string
+	}{
+		{nil, nil, "192.168.1.10 " + v6 + " 100.64.0.10"},
+		{[]string{"::"}, nil, "192.168.1.10 " + v6 + " 100.64.0.10"},
+		{[]string{"0.0.0.0"}, nil, "192.168.1.10 100.64.0.10"},
+		{[]string{"192.168.1.10", "127.0.0.1"}, nil, "192.168.1.10"},
+		{[]string{"100.64.0.10"}, nil, "100.64.0.10"},
+		{[]string{"127.0.0.1"}, nil, ""},
+		{[]string{"::"}, []string{v6, "192.168.1.10"}, "192.168.1.10 100.64.0.10"},
+	} {
+		var got []string
+		for _, u := range buildURLs(urlInput{port: 443, ifaces: ifs, binds: tt.binds, uncovered: tt.uncovered}) {
+			got = append(got, strings.Trim(strings.TrimPrefix(u.URL, "https://"), "[]/"))
+		}
+		if s := strings.Join(got, " "); s != tt.want {
+			t.Errorf("bind %v, uncovered %v: %q, want %q", tt.binds, tt.uncovered, s, tt.want)
+		}
+	}
+	local := func(ni core.NetInterface) bool { return RoleOf(ni) == core.VPNRoleLocal }
+	if listensOnAny([]string{"100.64.0.10"}, ifs, local) || !listensOnAny([]string{"192.168.1.10"}, ifs, local) {
+		t.Error("the names of the local network follow the wrong addresses")
 	}
 }

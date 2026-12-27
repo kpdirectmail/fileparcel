@@ -315,7 +315,7 @@ func (d *deepVerifier) close() {
 }
 
 // member writes database, configuration and key members into the temporary
-// home and verifies blob members.
+// home and verifies blob members as they pass by.
 func (d *deepVerifier) member(ctx context.Context, m memberInfo, r io.Reader, res *VerifyResult) error {
 	switch m.Kind {
 	case kindDB, kindConfig, kindKey:
@@ -328,15 +328,14 @@ func (d *deepVerifier) member(ctx context.Context, m memberInfo, r io.Reader, re
 			return nil
 		}
 		id := filepath.Base(m.Name)
-		p := filepath.Join(d.dir, filepath.FromSlash(m.Name))
-		if err := writeMember(p, r, 0o600); err != nil {
-			return err
-		}
-		verr := d.blobs.Verify(ctx, id)
-		_ = os.Remove(p)
+		src := &memberReader{r: r}
+		verr := d.verifyBlob(ctx, id, m, src)
 		if verr != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if src.err != nil {
+				return src.err // the archive cannot be read, not this file
 			}
 			if errors.Is(verr, core.ErrNodeLocked) {
 				res.BlobsLocked++
@@ -351,6 +350,36 @@ func (d *deepVerifier) member(ctx context.Context, m memberInfo, r io.Reader, re
 		res.BlobsVerified++
 	}
 	return nil
+}
+
+// verifyBlob checks one blob member. The blob store reads it from the archive
+// itself: a file can be larger than the free space (or than what the running
+// server can spare), so it is not written to the disk first.
+func (d *deepVerifier) verifyBlob(ctx context.Context, id string, m memberInfo, r io.Reader) error {
+	if sv, ok := d.blobs.(core.StreamVerifier); ok {
+		return sv.VerifyStream(ctx, id, r)
+	}
+	p := filepath.Join(d.dir, filepath.FromSlash(m.Name))
+	defer os.Remove(p)
+	if err := writeMember(p, r, 0o600); err != nil {
+		return err
+	}
+	return d.blobs.Verify(ctx, id)
+}
+
+// memberReader remembers the error of reading the archive, which must not be
+// taken for a damaged file.
+type memberReader struct {
+	r   io.Reader
+	err error
+}
+
+func (m *memberReader) Read(p []byte) (int, error) {
+	n, err := m.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		m.err = err
+	}
+	return n, err
 }
 
 // open opens the temporary database, keys and blob store (once).

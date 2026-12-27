@@ -547,8 +547,7 @@ const (
 //     invitation valid for at most 7 days from its creation — an invitation
 //     created before the role gained the permission does not become a
 //     reusable staff link (built-in admin invitations were checked when they
-//     were created; those from before v4 keep working, as the upgrade notes
-//     promise);
+//     were created, and older ones keep working);
 //   - an invitation created by an account manager (not a built-in
 //     owner/admin, not the system principal) needs its creator to be active
 //     and to pass what CreateInvite demanded: invites.manage,

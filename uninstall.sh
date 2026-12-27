@@ -533,6 +533,11 @@ shred_tree() {
     find "$1" -type f -print | while IFS= read -r f; do shred_file "$f"; done
 }
 
+# the ports the installation recorded (none when it recorded none); read
+# before --purge deletes the record
+fw_https=$(json_num https_port "$REC" 2>/dev/null || true)
+fw_http=$(json_num http_port "$REC" 2>/dev/null || true)
+
 if [ "$PURGE" -eq 1 ]; then
     guard_home
     say "Destroying the keys"
@@ -567,9 +572,7 @@ if [ -n "$SUDO_HINTS" ]; then
     printf '%s' "$SUDO_HINTS" >&2
 fi
 say ""
-# the ports the installation recorded (the defaults when it recorded none)
-fw_https=$(json_num https_port "$REC" 2>/dev/null || true)
-fw_http=$(json_num http_port "$REC" 2>/dev/null || true)
+# the recorded ports (the defaults when there are none)
 fw_ports="--remove-port=${fw_https:-8443}/tcp"
 if [ -z "$fw_https" ] && [ -z "$fw_http" ]; then
     fw_ports="$fw_ports --remove-port=8080/tcp"

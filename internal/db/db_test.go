@@ -24,6 +24,57 @@ func openTest(t *testing.T) *DB {
 	return d
 }
 
+// A relaxed transaction must leave the writer strict, however it ends:
+// everything outside the database counts on that (see connPragmas).
+func TestRelaxed(t *testing.T) {
+	d := openTest(t)
+	ctx := context.Background()
+	level := func(q interface {
+		QueryRowContext(context.Context, string, ...any) *sql.Row
+	}) (n int) {
+		t.Helper()
+		if err := q.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	const normal, full = 1, 2
+	boom := errors.New("boom")
+	inside := func(ctx context.Context, end error) (n int) {
+		t.Helper()
+		if err := d.Tx(ctx, func(tx *sql.Tx) error { n = level(tx); return end }); !errors.Is(err, end) {
+			t.Fatal(err)
+		}
+		if got := level(d.Writer()); got != full {
+			t.Errorf("synchronous = %d after the transaction", got)
+		}
+		return n
+	}
+	for _, c := range []struct {
+		name string
+		ctx  context.Context
+		want int
+	}{{"default", ctx, full}, {"relaxed", Relaxed(ctx), normal}, {"strict again", Strict(Relaxed(ctx)), full}, {"relaxed again", Relaxed(Strict(Relaxed(ctx))), normal}} {
+		for _, end := range []error{nil, boom} {
+			if got := inside(c.ctx, end); got != c.want {
+				t.Errorf("%s: synchronous = %d, want %d", c.name, got, c.want)
+			}
+		}
+	}
+	func() {
+		defer func() { _ = recover() }()
+		_ = d.Tx(Relaxed(ctx), func(*sql.Tx) error { panic("x") })
+	}()
+	gone, cancel := context.WithCancel(ctx)
+	_ = d.Tx(Relaxed(gone), func(*sql.Tx) error { cancel(); return nil })
+	for range 20 { // database/sql ends a cancelled transaction in the background
+		if got := level(d.Writer()); got != full {
+			t.Fatalf("synchronous = %d after a panic and a cancelled transaction", got)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestPragmas(t *testing.T) {
 	d := openTest(t)
 	ctx := context.Background()
@@ -40,7 +91,7 @@ func TestPragmas(t *testing.T) {
 	for _, pool := range []*sql.DB{d.Writer(), d.Reader()} {
 		check(pool, "foreign_keys", 1)
 		check(pool, "busy_timeout", 10000)
-		check(pool, "synchronous", 1) // NORMAL
+		check(pool, "synchronous", 2) // FULL: see connPragmas
 		check(pool, "temp_store", 2)  // MEMORY
 		check(pool, "cache_size", -65536)
 		check(pool, "wal_autocheckpoint", 1000)

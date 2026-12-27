@@ -284,6 +284,9 @@ func (in *Installer) Uninstall(ctx context.Context, o UninstallOptions) error {
 			return in.writeRecord(h, &keep)
 		})
 	}
+	if o.Purge && o.FinalBackup {
+		plan.Note("Note: the final backup can only be restored with your backup identity (printed once at the installation) or its passphrase: make sure you have it before you go on, --purge destroys the server's copy.")
+	}
 	if o.RemoveUser {
 		if rec.CreatedUser != "" {
 			plan.Add("Delete the service account "+rec.CreatedUser, func(ctx context.Context) error {
@@ -334,15 +337,16 @@ func (in *Installer) Uninstall(ctx context.Context, o UninstallOptions) error {
 			return errors.New("uninstall cancelled")
 		}
 	}
+	version, cfgPort := readVersion(h), configPort(h) // --purge deletes both
 	if err := plan.Execute(ctx, in.Err); err != nil {
 		return err
 	}
-	s := &Summary{Action: "uninstall", Home: h.Dir(), Version: readVersion(h), Service: rec.Kind, Backup: backupDesc,
+	s := &Summary{Action: "uninstall", Home: h.Dir(), Version: version, Service: rec.Kind, Backup: backupDesc,
 		Warnings: warnings}
 	fi := svc.HintInput{HTTPSPort: rec.HTTPSPort, HTTPPort: rec.HTTPPort, VPNIfaces: rec.FirewallIfaces, Binary: h.Binary(),
 		Anywhere: rec.FirewallAnywhere, BuiltinMDNS: svc.BuiltinMDNSLikely(in.Host)}
 	if fi.HTTPSPort == 0 {
-		fi.HTTPSPort = configPort(h)
+		fi.HTTPSPort = cfgPort
 	}
 	for _, c := range rec.FirewallSubnets {
 		if p, err := netip.ParsePrefix(c); err == nil {
@@ -351,6 +355,9 @@ func (in *Installer) Uninstall(ctx context.Context, o UninstallOptions) error {
 	}
 	if fi.HTTPSPort > 0 {
 		s.Firewall = firewallAdvice(svc.DetectFirewalls(ctx, in.Host), fi, true)
+	}
+	if o.Purge && o.FinalBackup {
+		s.NextSteps = append(s.NextSteps, "keep your backup identity (or passphrase) with the final backup: without it the backup cannot be restored")
 	}
 	if !o.Purge {
 		s.NextSteps = append(s.NextSteps,

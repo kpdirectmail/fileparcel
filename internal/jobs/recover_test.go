@@ -1,0 +1,102 @@
+package jobs
+
+import (
+	"context"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"fileparcel/internal/core"
+	"fileparcel/internal/db"
+)
+
+// shiftClock is the real clock plus an offset the test changes.
+type shiftClock struct{ off atomic.Int64 }
+
+func (c *shiftClock) Now() time.Time      { return time.Now().Add(time.Duration(c.off.Load())) }
+func (c *shiftClock) set(d time.Duration) { c.off.Store(int64(d)) }
+func waitUntil(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("timed out waiting for: " + what)
+		}
+	}
+}
+
+// TestResultRecordedLate: the disk is full at the moment a scheduled job
+// ends. Its row used to say "running" until the next restart, and every later
+// run of the schedule was skipped.
+func TestResultRecordedLate(t *testing.T) {
+	te := newTestEnv(t)
+	clk := &shiftClock{}
+	te.env.Clock = clk
+	ctx := context.Background()
+	var runs atomic.Int64
+	te.svc.Register("test.backup", func(_ context.Context, h core.JobHandle) error {
+		if runs.Add(1) > 1 {
+			return nil
+		}
+		// "database or disk is full" for every statement that needs room.
+		if _, err := te.env.DB.Writer().Exec(`PRAGMA max_page_count = 1`); err != nil {
+			t.Error(err)
+		}
+		h.SetResult(strings.Repeat("x", 20000))
+		return core.Errorf(core.ErrQuota, "%s", strings.Repeat("no space left on device ", 60))
+	}, core.JobOptions{})
+	if err := te.svc.Schedule("backup.schedule_full", "* * * * *", "test.backup", nil); err != nil {
+		t.Fatal(err)
+	}
+	te.start(t)
+	clk.set(2 * time.Minute)
+	te.svc.signal(te.svc.schedWake)
+	waitUntil(t, "a result that could not be written", func() bool {
+		te.svc.mu.Lock()
+		defer te.svc.mu.Unlock()
+		return len(te.svc.unsaved) == 1
+	})
+	state := func() (st string) {
+		_ = te.env.DB.QueryRow(ctx, `SELECT state FROM jobs WHERE kind = 'test.backup' ORDER BY created_at LIMIT 1`).Scan(&st)
+		return st
+	}
+	if st := state(); st != core.JobRunning {
+		t.Fatalf("the test did not fill the disk: %s", st)
+	}
+	if _, err := te.env.DB.Writer().Exec(`PRAGMA max_page_count = 1073741823`); err != nil { // room again
+		t.Fatal(err)
+	}
+	waitUntil(t, "the result", func() bool { return state() == core.JobFailed })
+	clk.set(4 * time.Minute)
+	te.svc.signal(te.svc.schedWake)
+	waitUntil(t, "the next scheduled run", func() bool { return runs.Load() == 2 })
+}
+
+// TestNextRunPulledBack: the clock was far ahead when the next runs were
+// computed. After it was set right the schedules waited for that time, across
+// restarts.
+func TestNextRunPulledBack(t *testing.T) {
+	te := newTestEnv(t)
+	clk := &shiftClock{}
+	te.env.Clock = clk
+	ctx := context.Background()
+	var runs atomic.Int64
+	te.svc.Register("test.backup", func(context.Context, core.JobHandle) error { runs.Add(1); return nil }, core.JobOptions{})
+	clk.set(10 * 365 * 24 * time.Hour)
+	if err := te.svc.Schedule("backup.schedule_meta", "0 3 * * *", "test.backup", nil); err != nil {
+		t.Fatal(err)
+	}
+	clk.set(0)
+	te.start(t)
+	waitUntil(t, "a next run within a day", func() bool {
+		var next int64
+		_ = te.env.DB.QueryRow(ctx, `SELECT next_run_at FROM schedules WHERE name = 'backup.schedule_meta'`).Scan(&next)
+		return next != 0 && time.Until(db.FromMs(next)) < 26*time.Hour
+	})
+	if runs.Load() != 0 {
+		t.Fatal("it ran although it was not due")
+	}
+	clk.set(26 * time.Hour)
+	te.svc.signal(te.svc.schedWake)
+	waitUntil(t, "the run of the next day", func() bool { return runs.Load() == 1 })
+}
