@@ -39,6 +39,7 @@ const settingShareLogDays = "sharing.access_log_days"
 // SessionsResult is the result of maintenance.sessions.
 type SessionsResult struct {
 	Sessions int64 `json:"sessions"`
+	Browsers int64 `json:"browsers"` // known_browsers not used for core.KnownBrowserTTL
 	Tickets  int64 `json:"tickets"`
 }
 
@@ -120,12 +121,17 @@ func (s *Service) deleteBatched(ctx context.Context, query string, args ...any) 
 }
 
 // jobSessions deletes sessions that expired or were revoked more than a week
-// ago and archive tickets that expired (or were used) more than an hour ago.
+// ago, browsers nobody signed in with for core.KnownBrowserTTL, and archive tickets that expired (or were used) more than an hour ago.
 func (s *Service) jobSessions(ctx context.Context, h core.JobHandle) error {
 	now := s.env.Now()
 	cut := db.Ms(now.Add(-sessionGrace))
 	sessions, err := s.deleteBatched(ctx, `DELETE FROM sessions WHERE id IN (SELECT id FROM sessions
 		WHERE expires_at < ? OR idle_expires_at < ? OR (revoked_at IS NOT NULL AND revoked_at < ?) LIMIT ?)`, cut, cut, cut)
+	if err != nil {
+		return err
+	}
+	browsers, err := s.deleteBatched(ctx, `DELETE FROM known_browsers WHERE id IN (SELECT id FROM known_browsers
+		WHERE last_used_at < ? LIMIT ?)`, db.Ms(now.Add(-core.KnownBrowserTTL)))
 	if err != nil {
 		return err
 	}
@@ -137,7 +143,7 @@ func (s *Service) jobSessions(ctx context.Context, h core.JobHandle) error {
 		return err
 	}
 	h.Progress(2, 2, "archive tickets")
-	h.SetResult(SessionsResult{Sessions: sessions, Tickets: tickets})
+	h.SetResult(SessionsResult{Sessions: sessions, Browsers: browsers, Tickets: tickets})
 	return nil
 }
 

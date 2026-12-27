@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import time
 
 import pytest
 from conftest import ApiClient, assert_no_overflow, assert_tap_targets, cookie_state, png_bytes, shot
@@ -297,3 +298,119 @@ def test_new_screens_fit_a_phone(new_page, server, member, admin_state, request,
     assert_tap_targets(apage)
     shot(apage, request, "all-files")
     awatch.assert_clean()
+
+
+def test_names_in_a_locked_folder_are_hidden_in_the_records(new_page, server, member, admin_state, request):
+    """The activity list, the audit log and the lists of links say that something is in a locked folder, not what."""
+    api = member
+    name = unique("zebra") + ".txt"
+    nid = api.upload_small(api.folder["id"], name, b"stripes\n")
+    api.ok("POST", "/api/v1/shares", {"kind": "link", "node_id": nid})
+    page, watch = new_page(storage_state=cookie_state(server, api))
+    page.goto("/activity")
+    expect(page.get_by_text(re.compile(re.escape(name))).first).to_be_visible()
+    lock_folder(api, api.folder["id"])
+
+    page.reload()
+    expect(page.get_by_text(re.compile("something in a locked folder")).first).to_be_visible()
+    expect(page.get_by_text(re.compile(re.escape(name)))).to_have_count(0)
+    shot(page, request, "activity")
+    page.goto("/links")
+    expect(page.get_by_text("In a locked folder").first).to_be_visible()
+    expect(page.get_by_text(re.compile(re.escape(name)))).to_have_count(0)
+    shot(page, request, "links")
+    watch.assert_clean()
+
+    page, watch = new_page(storage_state=admin_state)
+    page.goto("/admin/audit")
+    entry = page.locator(".audit-row").filter(has_text="(in a locked folder)").first
+    expect(entry).to_be_visible()
+    expect(page.get_by_text(re.compile(re.escape(name)))).to_have_count(0)
+    entry.get_by_role("button").first.click()
+    dlg = page.get_by_role("dialog")
+    expect(dlg).to_contain_text("in a locked folder")
+    expect(dlg).not_to_contain_text(name)
+    shot(page, request, "audit")
+    page.goto("/admin")
+    expect(page.locator(".activity-row").first).to_be_visible()
+    expect(page.get_by_text(re.compile(re.escape(name)))).to_have_count(0)
+    watch.assert_clean()
+
+
+def test_older_backups_that_open_a_locked_file_are_shown(new_page, server, member, roles_admin, request):
+    admin = roles_admin.api
+    roles_admin.call("POST", "/api/v1/admin/backups", {"scope": "metadata", "note": unique("before ")})
+    deadline = time.monotonic() + 60
+    while not any(b["state"] == "ready" for b in admin.ok("GET", "/api/v1/admin/backups")["items"]):
+        assert time.monotonic() < deadline, "the backup did not finish"
+        time.sleep(0.2)
+    page, watch = new_page(storage_state=cookie_state(server, member))
+    page.goto("/files")
+    item_menu(page, "Private", r"Lock with a password")
+    dlg = page.get_by_role("dialog", name=re.compile("Lock “Private”"))
+    dlg.locator("input[name=password]").fill(PASSWORD)
+    dlg.locator("input[name=again]").fill(PASSWORD)
+    dlg.get_by_role("button", name="Lock folder").click()
+    expect(page.get_by_text(re.compile(r"older backups? of this server can still open it"))).to_be_visible()
+    shot(page, request, "warning")
+    watch.assert_clean()
+
+    page, watch = new_page(storage_state=roles_admin.elevated_state())
+    page.goto("/admin/backups")
+    expect(page.get_by_text("Opens locked files").first).to_be_visible()
+    expect(page.get_by_text("Some backups can open files that are locked now")).to_be_visible()
+    field = page.get_by_label("Full backups at most")
+    field.fill("2")
+    shot(page, request, "backups")
+    page.get_by_role("button", name="Save schedule").click()
+    try:
+        expect(page.get_by_text("Backup schedule saved")).to_be_visible()
+        assert admin.ok("GET", "/api/v1/admin/backups/config")["keep_full"] == 2
+    finally:
+        cfg = admin.ok("GET", "/api/v1/admin/backups/config")
+        roles_admin.call("PUT", "/api/v1/admin/backups/config", {**cfg, "keep_full": 0})
+    watch.assert_clean()
+
+
+def test_password_change_offers_to_cancel_api_tokens(new_page, server, fresh_user, request):
+    name, pw = fresh_user("tok")
+    api: ApiClient = server.client()
+    api.login(name, pw)
+    page, watch = new_page(storage_state=cookie_state(server, api))
+
+    def change(old: str, cancel: bool | None) -> str:
+        new = "Ui-" + secrets.token_hex(12)
+        page.goto("/settings/profile")
+        box = page.get_by_role("switch", name="Also cancel my API tokens")
+        if cancel is None:
+            expect(page.locator("input[type=password]").first).to_be_visible()
+            page.wait_for_load_state("networkidle")
+            expect(box).to_be_hidden()
+        else:
+            expect(box).to_be_visible()
+            expect(box).to_be_checked()
+            if not cancel:
+                box.uncheck()
+        for i, v in enumerate((old, new, new)):
+            page.locator("input[type=password]").nth(i).fill(v)
+        if cancel:
+            shot(page, request, "form")
+        page.get_by_role("button", name="Change password", exact=True).last.click()
+        expect(page.get_by_text(re.compile("Password changed"))).to_be_visible()
+        return new
+
+    def live() -> int:
+        c = server.client()
+        c.login(name, pw)
+        return sum(1 for t in c.ok("GET", "/api/v1/me/tokens")["items"] if not t.get("revoked_at"))
+
+    pw = change(pw, None)  # no tokens: nothing is offered
+    c = server.client()
+    c.login(name, pw)
+    c.ok("POST", "/api/v1/me/tokens", {"name": "script", "scopes": ["files:read"]})
+    pw = change(pw, False)
+    assert live() == 1
+    pw = change(pw, True)
+    expect(page.get_by_text(re.compile("your API tokens cancelled"))).to_be_visible()
+    assert live() == 0
+    watch.assert_clean()

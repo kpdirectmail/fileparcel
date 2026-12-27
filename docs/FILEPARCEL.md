@@ -164,8 +164,8 @@ Download the release zip `fileparcel-vN.zip` from the
 as your normal user (no `sudo` needed):
 
 ```sh
-unzip fileparcel-v2.zip
-cd fileparcel-v2
+unzip fileparcel-v3.zip
+cd fileparcel-v3
 ./install.sh
 ```
 
@@ -432,8 +432,17 @@ with, not an administrator, not someone who copies the server's disk.
 - One password covers up to 20,000 files, counting their earlier versions. Lock smaller folders if you have more.
 - **Uploading a new .zip over a locked one** (*Bundle into a single .zip* with *replace*) is refused: choose another name.
 
-What the lock does not hide: the names, sizes and dates inside a locked folder are still in the server's database,
-which whoever runs the server can read. Backups made **before** you set the password still contain a readable copy.
+The activity list, the audit log and the lists of links say "in a locked folder" instead of naming what is inside, for
+everyone. The names are back when you remove the password.
+
+What the lock does not hide:
+
+- The name and size of the locked item itself, for people who have access to it.
+- The names, sizes and dates inside a locked folder are still in the server's database file, which whoever runs the
+  server can read. To hide them too, pack the folder into one `.zip` and lock that.
+- Backups made **before** you set the password can still open the content without it. FileParcel tells you how many there
+  are when you set the password and in Details, and marks them *Opens locked files* on Admin → Backups. Only an
+  administrator can delete them; nothing deletes them for this reason alone.
 
 Command line: `fileparcel files lock set "/My files/Taxes"`, then `lock open`, `lock close`, `lock edit`, `lock remove`
 and `lock show` ([files](COMMANDS.md#files--upload-download-and-organize-files)). The password is asked for, or
@@ -644,6 +653,8 @@ Settings (the avatar menu) has these pages:
   others (from the web interface only: API tokens cannot see or end sessions). Sessions end after 12 hours of inactivity (`auth.session_idle_min`); "Remember me" sessions last
   up to 30 days (`auth.session_max_days`), others end with the browser (at most 24 hours). *Keep me signed
   in* on the sign-in page applies to a sign-in with a passkey alone too.
+- **Password**: changing it signs out your other sessions. API tokens keep working unless you leave *Also cancel my API
+  tokens* on in the form (it shows when you have some). Do that when somebody may know your password.
 - **API tokens**: personal tokens (`fpt_…`) for scripts and the remote CLI, with scopes (`files:read`,
   `files:write`, `shares`, `admin`) and an expiry. Creating a share link needs `shares` and `files:read`;
   a file request or a link that accepts uploads needs `files:write` as well, and so does turning uploads on
@@ -1372,7 +1383,10 @@ view as the internet.
   mode do not (Funnel is public by design). Visitors from the internet are rate-limited per address (IPv6
   per /64) and in total (`ratelimit.funnel_per_min`, `ratelimit.funnel_global_per_min`).
 - In *Full app* mode, failed sign-ins over Funnel never lock the account on your LAN; they only slow down
-  further attempts for that account over Funnel (10 at once, then 2 per hour). Wrong share passwords over
+  further attempts for that account over Funnel (10 at once, then 2 per hour; 5 at once from one address, then
+  1 per hour). A browser that signed in over Funnel before has 10 tries of its own, so nobody can keep you out of
+  your account by typing wrong passwords for it. A new browser can still be refused during such an attack; sign in from
+  your own network then. Wrong share passwords over
   Funnel are limited per share (20 at once, then 20 per hour). Sessions of accounts without two-factor
   authentication (a browser signed in on your LAN, API tokens) can only set up a second factor over Funnel.
   A password sign-in of such an account over Funnel is refused. The message names the missing second factor
@@ -1747,8 +1761,13 @@ A backup is a standard age file; it can be inspected without FileParcel:
 - Retention keeps the last 7, plus the newest of each of the last 7 days, 4 weeks and 6 months
   (`backup.keep_last|keep_daily|keep_weekly|keep_monthly`), per scope. Only scheduled backups are
   pruned: manual, imported, pre-upgrade and final backups are kept until they are deleted by hand. With
-  all four values at 0 retention is off and no backup is pruned at all. (The records of backups that
+  all four values at 0 retention is off and no backup is pruned at all (except by the next rule). (The records of backups that
   failed are removed after a week either way; a failed backup that left a complete archive is kept.)
+- `backup.keep_full` limits how many full backups stay (0 = no limit of its own). A full backup holds every
+  file, so on a small disk the rules above can ask for more than fits: with 3, only the 3 newest of the full
+  backups they keep stay. A backup that failed verification does not count. Old backups are deleted after a new one
+  is complete, so leave room for one more than you keep. When the next full backup will not fit, the Backups page and
+  `fileparcel doctor` say so.
 - `backup.copy_to` copies every new backup to another directory (a mounted NAS or USB disk). It must lie
   outside the FileParcel directory (a copy there would be lost together with the backup; the Backups page
   and `fileparcel backup config set --copy-to` refuse it, and a backup reports it as a failed copy). Always
@@ -2228,10 +2247,11 @@ sections (Admin → Settings → *section*).
 | `backup.enabled` | `true` | **Scheduled backups.** Run the metadata and full backup schedules below. Manual backups are always possible. |
 | `backup.schedule_meta` | `0 3 * * *` | **Metadata backup schedule.** Cron schedule (local time) of metadata backups: database, configuration, keys and certificates, without file contents. Empty = off. Cron expression (5 fields). |
 | `backup.schedule_full` | `0 4 * * 0` | **Full backup schedule.** Cron schedule (local time) of full backups, which also contain every (already encrypted) file. Empty = off. Cron expression (5 fields). |
-| `backup.keep_last` | `7` | **Keep last.** Retention: always keep this many most recent scheduled backups (per scope). 0 = ignore this rule; with all four keep_* values at 0 retention is off and no backup is pruned. Only scheduled backups are pruned; manual, imported, pre-upgrade and final backups are kept until they are deleted by hand. Range 0–1000. |
+| `backup.keep_last` | `7` | **Keep last.** Retention: always keep this many most recent scheduled backups (per scope). 0 = ignore this rule; with all four of these at 0 retention is off and no backup is pruned (a limit for full backups still applies). Only scheduled backups are pruned; manual, imported, pre-upgrade and final backups are kept until they are deleted by hand. Range 0–1000. |
 | `backup.keep_daily` | `7` | **Keep daily.** Retention: keep the newest backup of each of this many most recent days. 0 = ignore this rule (see Keep last). Only scheduled backups are pruned; manual, imported, pre-upgrade and final backups are kept until they are deleted by hand. Range 0–3650. |
 | `backup.keep_weekly` | `4` | **Keep weekly.** Retention: keep the newest backup of each of this many most recent ISO weeks. 0 = ignore this rule (see Keep last). Only scheduled backups are pruned; manual, imported, pre-upgrade and final backups are kept until they are deleted by hand. Range 0–520. |
 | `backup.keep_monthly` | `6` | **Keep monthly.** Retention: keep the newest backup of each of this many most recent months. 0 = ignore this rule (see Keep last). Only scheduled backups are pruned; manual, imported, pre-upgrade and final backups are kept until they are deleted by hand. Range 0–1200. |
+| `backup.keep_full` | `0` | **Keep at most this many full backups.** Retention: a full backup holds every file, so a few of them can fill the disk. When set, only this many of the full backups that the rules above keep stay, the newest first; one that failed verification does not count. 0 = no limit besides the rules above. Only scheduled backups are pruned; manual, imported, pre-upgrade and final backups are kept until they are deleted by hand. Range 0–1000. |
 | `backup.encryption` | `x25519` | **Backup encryption.** x25519: encrypt to age public keys (scheduled backups need no secret). passphrase: encrypt with the backup passphrase (age scrypt). One of: `x25519`, `passphrase`. |
 | `backup.recipients` | `[]` | **Backup recipients.** age public keys (age1…) that can decrypt backups. The recipient of the backup identity is added automatically. Post-quantum (age1pq1…) and classic keys can't be mixed. List. |
 | `backup.identity` | *(secret, unset)* | **Backup identity.** The age secret key used to verify and restore backups. Generate it on the Backups page and store a copy offline. *Secret.* |

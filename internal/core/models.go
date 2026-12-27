@@ -321,6 +321,9 @@ type LoginResult struct {
 	// CookieExpires is the cookie expiry (zero = browser-session cookie).
 	CookieExpires time.Time `json:"-"`
 	Session       *Session  `json:"-"`
+	// Browser is the value for Auth.BrowserCookie ("" = set none): a sign-in
+	// over Tailscale Funnel was completed.
+	Browser string `json:"-"`
 }
 
 // ElevateInput is POST /auth/elevate: exactly one of Password, TOTP or
@@ -868,6 +871,7 @@ type Share struct {
 	URL           string `json:"url,omitempty"` // /s/<token> (owner/admin views; from token_enc)
 	NodeName      string `json:"node_name,omitempty"`
 	NodeKind      string `json:"node_kind,omitempty"`
+	NameHidden    bool   `json:"name_hidden,omitempty"` // the item is in a locked folder: NodeName is empty
 	CreatedByName string `json:"created_by_name,omitempty"`
 }
 
@@ -968,20 +972,23 @@ type AuditEntry struct {
 
 // AuditRecord is a stored audit row (table audit_log).
 type AuditRecord struct {
-	Seq        int64           `json:"seq"`
-	ID         string          `json:"id"`
-	At         time.Time       `json:"at"`
-	ActorID    string          `json:"actor_id,omitempty"`
-	ActorName  string          `json:"actor_name,omitempty"`
-	ActorVia   string          `json:"actor_via,omitempty"`
-	IP         string          `json:"ip,omitempty"`
-	UserAgent  string          `json:"user_agent,omitempty"`
-	RequestID  string          `json:"request_id,omitempty"`
-	Action     string          `json:"action"`
-	Outcome    string          `json:"outcome"`
-	TargetType string          `json:"target_type,omitempty"`
-	TargetID   string          `json:"target_id,omitempty"`
-	TargetName string          `json:"target_name,omitempty"`
+	Seq        int64     `json:"seq"`
+	ID         string    `json:"id"`
+	At         time.Time `json:"at"`
+	ActorID    string    `json:"actor_id,omitempty"`
+	ActorName  string    `json:"actor_name,omitempty"`
+	ActorVia   string    `json:"actor_via,omitempty"`
+	IP         string    `json:"ip,omitempty"`
+	UserAgent  string    `json:"user_agent,omitempty"`
+	RequestID  string    `json:"request_id,omitempty"`
+	Action     string    `json:"action"`
+	Outcome    string    `json:"outcome"`
+	TargetType string    `json:"target_type,omitempty"`
+	TargetID   string    `json:"target_id,omitempty"`
+	TargetName string    `json:"target_name,omitempty"`
+	// NameHidden: the entry is about something in a folder locked with a
+	// password. TargetName is empty and Details without names.
+	NameHidden bool            `json:"name_hidden,omitempty"`
 	Details    json.RawMessage `json:"details"`
 	PrevHash   []byte          `json:"-"`
 	Hash       []byte          `json:"-"`
@@ -1107,6 +1114,9 @@ type Backup struct {
 	VerifyOK      *bool      `json:"verify_ok,omitempty"`
 	Error         string     `json:"error,omitempty"`
 	CopiedTo      string     `json:"copied_to,omitempty"`
+	// HoldsUnlocked (derived): made before a password was put on files it
+	// holds, so whoever can restore it can open them without the password.
+	HoldsUnlocked bool `json:"holds_unlocked,omitempty"`
 }
 
 // BackupInput starts a backup.
@@ -1129,12 +1139,17 @@ type BackupConfig struct {
 	KeepDaily    int      `json:"keep_daily"`
 	KeepWeekly   int      `json:"keep_weekly"`
 	KeepMonthly  int      `json:"keep_monthly"`
+	KeepFull     int      `json:"keep_full"`  // at most this many full backups, 0 = no limit of their own
 	Encryption   string   `json:"encryption"` // BackupX25519 | BackupPassphrase
 	Recipients   []string `json:"recipients"`
 	CopyTo       string   `json:"copy_to"`
 	// HasIdentity / HasPassphrase report whether the secrets are set (output only).
 	HasIdentity   bool `json:"has_identity"`
 	HasPassphrase bool `json:"has_passphrase"`
+	// FullBytes is about how much space the next full backup takes and
+	// FreeBytes what is free where it goes (output only; 0 = unknown).
+	FullBytes int64 `json:"full_bytes,omitempty"`
+	FreeBytes int64 `json:"free_bytes,omitempty"`
 	// IdentityRecipient is the public key of the stored backup identity,
 	// which every x25519 backup is encrypted to besides Recipients (output
 	// only; "" while no identity is stored or the keys are locked).

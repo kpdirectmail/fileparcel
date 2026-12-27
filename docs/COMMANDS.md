@@ -2516,6 +2516,7 @@ fileparcel backup config set [flags]
 | `--copy-to` | string |  | also copy every backup to this absolute directory ("" = off) |
 | `--encryption` | string |  | x25519 (age recipients) or passphrase |
 | `--keep-daily` | int |  | keep one backup per day for this many days (scheduled backups only) |
+| `--keep-full` | int |  | of the full backups these rules keep, keep only this many newest (0 = all; scheduled backups only) |
 | `--keep-last` | int |  | always keep this many newest backups (scheduled backups only) |
 | `--keep-monthly` | int |  | keep one backup per month for this many months (scheduled backups only) |
 | `--keep-weekly` | int |  | keep one backup per week for this many weeks (scheduled backups only) |
@@ -2526,7 +2527,7 @@ fileparcel backup config set [flags]
 **Examples**
 
 ```sh
-fileparcel backup config set --keep-last 10 --keep-daily 14
+fileparcel backup config set --keep-last 10 --keep-daily 14 --keep-full 3
 fileparcel backup config set --encryption passphrase --passphrase-file /root/fp-backup.pass
 fileparcel backup config set --recipient age1… --recipient age1…
 fileparcel backup config set --copy-to ""
@@ -2784,9 +2785,10 @@ fileparcel backup list --limit 5 --json
 Delete old automatic backups by the retention rules.
 
 Apply the retention rules now (backup.keep_last, keep_daily, keep_weekly,
-keep_monthly; see "fileparcel backup config") and delete the automatic backups
-they do not keep. Manual, imported, pre-upgrade and final backups stay until
-you delete them. This also runs after every automatic backup.
+keep_monthly and keep_full; see "fileparcel backup config") and delete the
+automatic backups they do not keep. Manual, imported, pre-upgrade and
+final backups stay until you delete them. This also runs after every
+automatic backup.
 
 **Usage**
 

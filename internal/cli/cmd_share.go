@@ -65,6 +65,14 @@ the total, require an uploader name, and close the request when done.
 
 // ---------- helpers ----------
 
+// shareItem names what a link leads to.
+func shareItem(s *core.Share) string {
+	if s.NameHidden {
+		return "(in a locked folder)"
+	}
+	return Dash(s.NodeName)
+}
+
 // shareNoun names the kind in messages.
 func shareNoun(kind string) string {
 	if kind == core.ShareRequest {
@@ -95,7 +103,7 @@ func printShare(ctx context.Context, cmd *cobra.Command, c *Client, s *core.Shar
 	s.URL = absoluteURL(ctx, c, s.URL)
 	return Print(cmd, s, func(w io.Writer) error {
 		if created {
-			Successf(cmd, "created %s %s for %s (%s)", shareNoun(s.Kind), s.ID, Dash(s.NodeName), shareLimits(s))
+			Successf(cmd, "created %s %s for %s (%s)", shareNoun(s.Kind), s.ID, shareItem(s), shareLimits(s))
 		} else if err := renderShare(w, s); err != nil {
 			return err
 		}
@@ -159,7 +167,7 @@ func renderShare(w io.Writer, s *core.Share) error {
 	kv.Add("ID", s.ID)
 	kv.Add("Kind", s.Kind)
 	kv.Add("Status", shareStatusText(s))
-	kv.Add("Item", fmt.Sprintf("%s (%s %s)", Dash(s.NodeName), Dash(s.NodeKind), s.NodeID))
+	kv.Add("Item", fmt.Sprintf("%s (%s %s)", shareItem(s), Dash(s.NodeKind), s.NodeID))
 	kv.Add("Title", s.Title)
 	kv.Add("Message", s.Message)
 	kv.Add("Password", s.HasPassword)
@@ -318,9 +326,9 @@ auth.admin_can_access_files is on, and the URL column is then left out.`
 						}
 						var row []any
 						if kind == core.ShareRequest {
-							row = []any{s.ID, s.NodeName, Truncate(s.Title, 30), shareStatusText(s), HumanBytes(s.UploadUsedBytes), exp}
+							row = []any{s.ID, shareItem(s), Truncate(s.Title, 30), shareStatusText(s), HumanBytes(s.UploadUsedBytes), exp}
 						} else {
-							row = []any{s.ID, s.NodeName, shareStatusText(s), downloadsText(s), s.HasPassword, exp}
+							row = []any{s.ID, shareItem(s), shareStatusText(s), downloadsText(s), s.HasPassword, exp}
 						}
 						if urls {
 							row = append(row, s.URL)
@@ -401,7 +409,7 @@ func newShareDeleteCmd(kind string) *cobra.Command {
 				if err := c.Do(ctx, http.MethodDelete, api("/shares/"+pathEsc(s.ID)), nil, nil); err != nil {
 					return err
 				}
-				return done(cmd, map[string]string{"revoked": s.ID}, "deleted %s %s (%s)", shareNoun(kind), s.ID, Dash(s.NodeName))
+				return done(cmd, map[string]string{"revoked": s.ID}, "deleted %s %s (%s)", shareNoun(kind), s.ID, shareItem(s))
 			})
 		},
 	}
@@ -912,5 +920,5 @@ func setShareDisabled(ctx context.Context, cmd *cobra.Command, c *Client, id, ki
 	if kind == core.ShareRequest {
 		verb = map[bool]string{true: "closed", false: "reopened"}[disabled]
 	}
-	return done(cmd, &out, "%s %s %s (%s)", verb, shareNoun(kind), s.ID, Dash(s.NodeName))
+	return done(cmd, &out, "%s %s %s (%s)", verb, shareNoun(kind), s.ID, shareItem(s))
 }

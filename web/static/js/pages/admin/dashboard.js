@@ -220,7 +220,8 @@ export async function mount(root, ctx) {
       h('span', { class: 'activity-text' },
         h('strong', { text: a.actor_name || (a.actor_via === 'socket' || a.actor_via === 'offline' ? 'Command line' : 'Someone') }),
         ` ${actionText(a.action, a.outcome)}`,
-        a.target_name && !targetIsActor(a) ? h('span', { class: 'activity-target', text: ` ${a.target_name}` }) : null,
+        a.name_hidden ? h('span', { class: 'muted', text: ' (in a locked folder)' })
+          : a.target_name && !targetIsActor(a) ? h('span', { class: 'activity-target', text: ` ${a.target_name}` }) : null,
         a.outcome && a.outcome !== 'success' ? [' ', stateBadge(a.outcome)] : null),
       h('span', { class: 'activity-time' }, timeEl(a.at))))));
   };

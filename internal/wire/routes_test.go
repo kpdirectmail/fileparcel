@@ -309,7 +309,7 @@ func TestSettingsCatalogMatchesDesign(t *testing.T) {
 		"keys.web_unlock": `"lan"`,
 		// backup (H)
 		"backup.enabled": `true`, "backup.schedule_meta": `"0 3 * * *"`, "backup.schedule_full": `"0 4 * * 0"`,
-		"backup.keep_last": `7`, "backup.keep_daily": `7`, "backup.keep_weekly": `4`, "backup.keep_monthly": `6`,
+		"backup.keep_last": `7`, "backup.keep_daily": `7`, "backup.keep_weekly": `4`, "backup.keep_monthly": `6`, "backup.keep_full": `0`,
 		"backup.encryption": `"x25519"`, "backup.recipients": `[]`, "backup.identity": `""`,
 		"backup.passphrase": `""`, "backup.copy_to": `""`,
 		// email (C)

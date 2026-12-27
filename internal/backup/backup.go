@@ -386,7 +386,7 @@ func (s *Service) Get(ctx context.Context, id string) (*core.Backup, error) {
 	if err != nil {
 		return nil, fmt.Errorf("backup: get: %w", err)
 	}
-	return b, nil
+	return b, s.markUnlocked(ctx, b)
 }
 
 type listCursor struct {
@@ -429,6 +429,14 @@ func (s *Service) List(ctx context.Context, q core.PageReq) (core.Page[core.Back
 		items = items[:limit]
 		last := items[len(items)-1]
 		next = encodeCursor(listCursor{T: db.Ms(last.CreatedAt), ID: last.ID})
+	}
+	rows.Close()
+	marks := make([]*core.Backup, len(items))
+	for i := range items {
+		marks[i] = &items[i]
+	}
+	if err := s.markUnlocked(ctx, marks...); err != nil {
+		return core.Page[core.Backup]{}, err
 	}
 	return core.NewPage(items, next), nil
 }

@@ -254,7 +254,7 @@ type Auth interface {
 	Elevate(ctx context.Context, p *Principal, in ElevateInput) error
 	CSRFToken(p *Principal) string
 	CheckCSRF(p *Principal, token string) bool
-	ChangePassword(ctx context.Context, p *Principal, current, next string) error // revokes other sessions
+	ChangePassword(ctx context.Context, p *Principal, in PasswordChangeInput) error // revokes other sessions
 	AdminSetPassword(ctx context.Context, by *Principal, userID, pw string, mustChange bool) error
 	ListSessions(ctx context.Context, userID string) ([]Session, error)
 	RevokeSession(ctx context.Context, by *Principal, userID, sessionID string) error
@@ -274,6 +274,8 @@ type Auth interface {
 	MFAStatus(ctx context.Context, userID string) (*MFAStatus, error)
 	ResetMFA(ctx context.Context, by *Principal, userID string) error
 	SessionCookie(token string, exp time.Time) *http.Cookie
+	// BrowserCookie is the cookie for LoginResult.Browser.
+	BrowserCookie(token string) *http.Cookie
 	Setup(ctx context.Context, setupToken string, in NewUser, meta ReqMeta) (*LoginResult, error) // first-run web setup
 	SetupToken(ctx context.Context) (string, error)                                               // creates/returns one-time setup token when no users exist (printed in logs)
 	// RotateSession gives the caller's session a fresh token (same CSRF

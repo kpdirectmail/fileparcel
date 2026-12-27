@@ -27,9 +27,12 @@
 //
 //	funnel            ratelimit.funnel_per_min per client (core.IPLimitKey: IPv6 per /64)
 //	funnel_global     ratelimit.funnel_global_per_min for all Funnel requests (key "*")
-//	auth_funnel_user    wrong passwords/codes over Funnel per account: burst 10, 2 per hour
-//	auth_funnel_stepup  the same for a signed-in account confirming its identity
-//	funnel_share_pw     wrong share passwords over Funnel per share: burst 20, 20 per hour
+//	auth_funnel_user     wrong passwords over Funnel per account: burst 10, 2 per hour
+//	auth_funnel_client   the same per account and client address: burst 5, 1 per hour
+//	auth_funnel_browser  the same per browser that signed in there before (instead of the two above): burst 10, 2 per hour
+//	auth_funnel_code     wrong second-factor codes over Funnel per account: burst 10, 2 per hour
+//	auth_funnel_stepup   wrong passwords and codes of a signed-in account confirming its identity: burst 10, 2 per hour
+//	funnel_share_pw      wrong share passwords over Funnel per share: burst 20, 20 per hour
 //
 // A limit on wrong guesses has to hold for guesses made at the same time:
 // Begin sets a token aside before the (slow) check, and the Attempt takes it
@@ -77,8 +80,24 @@ const (
 	// Tailscale Funnel (requests from the internet).
 	BucketFunnel         = "funnel"           // per client, ratelimit.funnel_per_min
 	BucketFunnelGlobal   = "funnel_global"    // key "*", ratelimit.funnel_global_per_min
-	BucketAuthFunnelUser = "auth_funnel_user" // per user id: failed sign-ins over Funnel
+	BucketAuthFunnelUser = "auth_funnel_user" // per user id: wrong passwords over Funnel
 	BucketFunnelSharePW  = "funnel_share_pw"  // per share id: wrong passwords over Funnel
+
+	// BucketAuthFunnelClient: per user id and client address, wrong
+	// passwords over Funnel, on top of BucketAuthFunnelUser. One address
+	// cannot use up what an account has, nor what comes back per hour. Its
+	// keys are not bounded, so it is not a protected bucket: losing a counter
+	// leaves the limit of the account.
+	BucketAuthFunnelClient = "auth_funnel_client"
+
+	// BucketAuthFunnelBrowser: per known browser (auth.knownBrowser), wrong
+	// passwords and codes over Funnel. Its owner gets in while somebody else
+	// keeps the buckets of the account empty.
+	BucketAuthFunnelBrowser = "auth_funnel_browser"
+
+	// BucketAuthFunnelCode: per user id, wrong second-factor codes over
+	// Funnel. Only whoever knows the password can use it up.
+	BucketAuthFunnelCode = "auth_funnel_code"
 
 	// BucketAuthFunnelStepUp: per user id, wrong passwords and codes of a
 	// signed-in account over Funnel (step-up, password change). It is apart
@@ -91,10 +110,12 @@ const (
 // internet attacker gets a few guesses per account or share and hour
 // without locking the account out of the LAN (DESIGN §10.6).
 const (
-	AuthFunnelUserBurst  = 10
-	AuthFunnelUserPerMin = 2.0 / 60 // 2 per hour
-	FunnelSharePWBurst   = 20
-	FunnelSharePWPerMin  = 20.0 / 60 // 20 per hour
+	AuthFunnelUserBurst    = 10
+	AuthFunnelUserPerMin   = 2.0 / 60 // 2 per hour
+	AuthFunnelClientBurst  = 5
+	AuthFunnelClientPerMin = 1.0 / 60 // 1 per hour
+	FunnelSharePWBurst     = 20
+	FunnelSharePWPerMin    = 20.0 / 60 // 20 per hour
 )
 
 // NetFactor is how many clients' allowance one IPv6 /64 gets in the
@@ -168,7 +189,7 @@ func New(env *core.Env) (*Registry, error) {
 		done:      make(chan struct{}),
 	}
 	r.now = func() time.Time { return env.Now() }
-	r.Protect(BucketAuthFunnelUser, BucketAuthFunnelStepUp, BucketFunnelSharePW)
+	r.Protect(BucketAuthFunnelUser, BucketAuthFunnelBrowser, BucketAuthFunnelCode, BucketAuthFunnelStepUp, BucketFunnelSharePW)
 	r.ApplySettings()
 	if env != nil && env.Bus != nil {
 		ch, unsub := env.Bus.Subscribe(events.TopicSettingsChanged)
@@ -255,13 +276,16 @@ func (r *Registry) ApplySettings() {
 	r.Configure(BucketFunnel, funnelPM, int(funnelPM))
 	r.Configure(BucketFunnelGlobal, funnelGlobalPM, int(funnelGlobalPM))
 	r.Configure(BucketAuthFunnelUser, AuthFunnelUserPerMin, AuthFunnelUserBurst)
-	r.Configure(BucketAuthFunnelStepUp, AuthFunnelUserPerMin, AuthFunnelUserBurst)
+	r.Configure(BucketAuthFunnelClient, AuthFunnelClientPerMin, AuthFunnelClientBurst)
+	for _, b := range []string{BucketAuthFunnelBrowser, BucketAuthFunnelCode, BucketAuthFunnelStepUp} {
+		r.Configure(b, AuthFunnelUserPerMin, AuthFunnelUserBurst)
+	}
 	r.Configure(BucketFunnelSharePW, FunnelSharePWPerMin, FunnelSharePWBurst)
 }
 
 // Protect keeps the limiters of the named buckets in a table of their own.
 // It is for buckets keyed by something the server creates (an account, a
-// share): the number of client addresses an attacker can use is not bounded,
+// browser, a share): the number of client addresses an attacker can use is not bounded,
 // so in one common table a flood of them would evict the few counters that
 // limit guessing. Call it before the bucket is used.
 func (r *Registry) Protect(buckets ...string) {

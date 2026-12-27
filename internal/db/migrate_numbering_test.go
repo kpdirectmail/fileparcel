@@ -27,10 +27,10 @@ func TestMigrationsContiguous(t *testing.T) {
 		}
 		got = append(got, m.Name)
 	}
-	if want := []string{"init", "roles", "zip_password", "fts_name_key", "locks_public_quota"}; !slices.Equal(got, want) {
+	if want := []string{"init", "roles", "zip_password", "fts_name_key", "locks_public_quota", "known_browsers"}; !slices.Equal(got, want) {
 		t.Fatalf("embedded migrations %v, want %v", got, want)
 	}
-	if LatestVersion() != 5 {
+	if LatestVersion() != 6 {
 		t.Fatalf("LatestVersion %d", LatestVersion())
 	}
 	sql := func(s string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(s)} }
@@ -74,10 +74,10 @@ func TestMigrateFresh(t *testing.T) {
 	ctx := context.Background()
 	d := openRaw(t)
 	applied, err := d.Migrate(ctx)
-	if err != nil || !slices.Equal(applied, []int{1, 2, 3, 4, 5}) {
+	if err != nil || !slices.Equal(applied, []int{1, 2, 3, 4, 5, 6}) {
 		t.Fatalf("migrate: %v %v", applied, err)
 	}
-	if got := recorded(t, d); got != "1 init, 2 roles, 3 zip_password, 4 fts_name_key, 5 locks_public_quota" {
+	if got := recorded(t, d); got != "1 init, 2 roles, 3 zip_password, 4 fts_name_key, 5 locks_public_quota, 6 known_browsers" {
 		t.Fatalf("schema_migrations: %s", got)
 	}
 	for _, obj := range []struct{ typ, name string }{
@@ -110,7 +110,7 @@ func TestMigrateFresh(t *testing.T) {
 	if applied, err := d.Migrate(ctx); err != nil || len(applied) != 0 {
 		t.Fatalf("second migrate: %v %v", applied, err)
 	}
-	if v, err := d.SchemaVersion(ctx); err != nil || v != 5 {
+	if v, err := d.SchemaVersion(ctx); err != nil || v != 6 {
 		t.Fatalf("schema version %d %v", v, err)
 	}
 }
@@ -185,10 +185,10 @@ func TestMigrateSetBased(t *testing.T) {
 		t.Fatal(err)
 	}
 	applied, err := d.Migrate(ctx)
-	if err != nil || !slices.Equal(applied, []int{2, 3, 5}) {
+	if err != nil || !slices.Equal(applied, []int{2, 3, 5, 6}) {
 		t.Fatalf("migrate: %v %v", applied, err)
 	}
-	if got := recorded(t, d); got != "1 init, 2 roles, 3 zip_password, 4 fts_name_key, 5 locks_public_quota" {
+	if got := recorded(t, d); got != "1 init, 2 roles, 3 zip_password, 4 fts_name_key, 5 locks_public_quota, 6 known_browsers" {
 		t.Fatalf("schema_migrations: %s", got)
 	}
 	checkIntegrity(t, d)
@@ -204,13 +204,62 @@ func TestMigrateSetBased(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if applied, err := d.Migrate(ctx); err != nil || !slices.Equal(applied, []int{3, 4, 5}) {
+	if applied, err := d.Migrate(ctx); err != nil || !slices.Equal(applied, []int{3, 4, 5, 6}) {
 		t.Fatalf("migrate with an unnamed row: %v %v", applied, err)
 	}
 }
 
 // A version-1 (v3) database with data in every table the new migrations
 // touch migrates to 5 without losing or changing a row.
+// TestMigrateLocksFrom0005: a database with password locks learns since when
+// each blob is locked and hides the names of what is deleted from then on.
+func TestMigrateLocksFrom0005(t *testing.T) {
+	ctx := context.Background()
+	d := v1DB(t)
+	ms, err := Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range ms[1:5] { // up to 0005, as version 2 leaves it
+		if _, err := d.Exec(ctx, m.SQL); err != nil {
+			t.Fatalf("%04d: %v", m.Version, err)
+		}
+		if _, err := d.Exec(ctx, `INSERT INTO schema_migrations(version, name, applied_at) VALUES (?, ?, 0)`, m.Version, m.Name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{
+		`INSERT INTO users(id, username, role, webauthn_handle, created_at, updated_at) VALUES ('usr_m','mia','member',X'03',1,1)`,
+		`INSERT INTO spaces(id, kind, owner_user_id, name, created_at) VALUES ('spc_u','user','usr_m','My files',1)`,
+		`INSERT INTO nodes(id, space_id, parent_id, kind, name, name_key, lock_id, created_at, updated_at) VALUES
+			('nod_r','spc_u',NULL,'folder','','',NULL,1,1), ('nod_d','spc_u','nod_r','folder','D','d','lck_1',1,1),
+			('nod_a','spc_u','nod_d','file','a','a','lck_1',1,1), ('nod_o','spc_u','nod_r','file','o','o',NULL,1,1)`,
+		`INSERT INTO keyring(id, purpose, mk_id, wrapped, state, created_at) VALUES ('kek_1','blob','mk_1',X'00','active',1)`,
+		`INSERT INTO blobs(id, state, size, cipher, kek_id, wrapped_dek, created_at) VALUES ('b_locked','ready',5,1,'kek_1',X'',1),
+			('b_both','ready',5,1,'kek_1',X'00',1), ('b_open','ready',5,1,'kek_1',X'00',1)`,
+		`INSERT INTO node_locks(id, node_id, public_key, kdf, private_key_enc, created_at, updated_at) VALUES ('lck_1','nod_d',X'00','{}','x',700,900)`,
+		`INSERT INTO blob_locks(blob_id, lock_id, sealed_key) VALUES ('b_locked','lck_1',X'00'), ('b_both','lck_1',X'00')`,
+		`INSERT INTO shares(id, kind, node_id, created_by, token_hash, token_enc, created_at, updated_at) VALUES
+			('shr_a','link','nod_a','usr_m',X'e1','v1:x',1,1), ('shr_d','link','nod_d','usr_m',X'e2','v1:x',1,1), ('shr_o','link','nod_o','usr_m',X'e3','v1:x',1,1)`,
+	} {
+		if _, err := d.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if applied, err := d.Migrate(ctx); err != nil || !slices.Equal(applied, []int{6}) {
+		t.Fatalf("migrate: %v %v", applied, err)
+	}
+	if got := dump(t, d, `SELECT id, coalesce(locked_at, '-') FROM blobs ORDER BY id`); got != "b_both|-\nb_locked|700\nb_open|-" {
+		t.Errorf("locked_at: %s", got)
+	}
+	if _, err := d.Exec(ctx, `DELETE FROM nodes WHERE id IN ('nod_d', 'nod_o')`); err != nil {
+		t.Fatal(err)
+	}
+	if got := dump(t, d, `SELECT id FROM hidden_names ORDER BY id`); got != "nod_a\nshr_a" {
+		t.Errorf("hidden_names: %s", got)
+	}
+}
+
 func TestMigrateFromV1(t *testing.T) {
 	ctx := context.Background()
 	d := v1DB(t)
@@ -257,7 +306,7 @@ func TestMigrateFromV1(t *testing.T) {
 	grantsBefore := dump(t, d, `SELECT id, node_id, subject_type, subject_id, role, created_by, created_at, coalesce(expires_at, 0) FROM node_grants ORDER BY id`)
 
 	applied, err := d.Migrate(ctx)
-	if err != nil || !slices.Equal(applied, []int{2, 3, 4, 5}) {
+	if err != nil || !slices.Equal(applied, []int{2, 3, 4, 5, 6}) {
 		t.Fatalf("migrate: %v %v", applied, err)
 	}
 	for _, tb := range tables {

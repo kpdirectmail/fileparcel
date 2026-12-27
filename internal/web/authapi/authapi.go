@@ -21,7 +21,8 @@
 // load (passkey autofill), which must not use up the allowance of the real
 // attempts. Responses that establish or rotate a
 // session set the __Host-fp_session cookie (Auth.SessionCookie) and carry
-// the new CSRF token. Denied rate limits are 429 with Retry-After.
+// the new CSRF token; a completed sign-in over Tailscale Funnel also sets
+// __Host-fp_browser (Auth.BrowserCookie). Denied rate limits are 429 with Retry-After.
 package authapi
 
 import (
@@ -111,6 +112,9 @@ func emptyJSON(v json.RawMessage) bool {
 func (h *handlers) setSession(w http.ResponseWriter, res *core.LoginResult) {
 	if res != nil && res.Token != "" {
 		http.SetCookie(w, h.d.Auth.SessionCookie(res.Token, res.CookieExpires))
+	}
+	if res != nil && res.Browser != "" {
+		http.SetCookie(w, h.d.Auth.BrowserCookie(res.Browser))
 	}
 }
 

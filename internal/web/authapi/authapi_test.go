@@ -3,9 +3,11 @@ package authapi_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"strings"
 	"testing"
@@ -265,6 +267,86 @@ func TestLoginTOTPSessionCSRFLogout(t *testing.T) {
 	errCode(t, c.do(http.MethodGet, "/me", nil), http.StatusUnauthorized, "unauthorized")
 	c.token = ""
 	errCode(t, c.do(http.MethodPost, "/auth/logout", nil), http.StatusUnauthorized, "unauthorized")
+}
+
+// TestBrowserCookieOverFunnel: a completed sign-in over Funnel sets the cookie
+// of a known browser, and that browser gets in while strangers keep the
+// account's allowance empty. Elsewhere no such cookie is set.
+func TestBrowserCookieOverFunnel(t *testing.T) {
+	e, h := server(t)
+	e.AddUser(t, "vera", pw, core.RoleMember)
+	lan := newClient(t, h)
+	lan.login("vera", pw)
+	lan.stepUp(pw)
+	en := decode[core.TOTPEnrollment](t, lan.do(http.MethodPost, "/me/totp/begin", nil), http.StatusOK)
+	decode[core.RecoveryCodes](t, lan.do(http.MethodPost, "/me/totp/confirm", core.CodeInput{Code: totpCode(t, en.Secret, e.Clock.Now())}), http.StatusOK)
+
+	funnel := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ip := netip.MustParseAddrPort(r.RemoteAddr).Addr()
+		h.ServeHTTP(w, r.WithContext(core.WithIngress(r.Context(), &core.IngressInfo{Kind: core.IngressFunnel, ClientIP: ip, Host: "node.tail.ts.net"})))
+	})
+	browserCookie := func(w *httptest.ResponseRecorder) *http.Cookie {
+		for _, ck := range w.Result().Cookies() {
+			if ck.Name == core.BrowserCookieName {
+				return ck
+			}
+		}
+		return nil
+	}
+	signIn := func(c *client, cookie *http.Cookie) (int, *http.Cookie) {
+		t.Helper()
+		e.Clock.Advance(30 * time.Second)
+		send := func(path string, body any) *httptest.ResponseRecorder {
+			if cookie != nil {
+				c.header = http.Header{"Cookie": {cookie.Name + "=" + cookie.Value}}
+				if c.token != "" {
+					c.header["Cookie"][0] += "; " + auth.CookieName + "=" + c.token
+				}
+			}
+			return c.do(http.MethodPost, path, body)
+		}
+		c.token = ""
+		w := send("/auth/login", core.LoginInput{Username: "vera", Password: pw})
+		if w.Code != http.StatusOK {
+			return w.Code, nil
+		}
+		if browserCookie(w) != nil {
+			t.Fatal("the password alone made the browser known")
+		}
+		c.csrf = decode[core.LoginResult](t, w, http.StatusOK).CSRF
+		w = send("/auth/totp", core.CodeInput{Code: totpCode(t, en.Secret, e.Clock.Now())})
+		if strings.Contains(w.Body.String(), "browser") {
+			t.Fatalf("the cookie's value is in the answer: %s", w.Body.String())
+		}
+		return w.Code, browserCookie(w)
+	}
+
+	if code, ck := signIn(lan, nil); code != http.StatusOK || ck != nil {
+		t.Fatalf("on the local network: %d %+v", code, ck)
+	}
+	pub := newClient(t, funnel)
+	code, ck := signIn(pub, nil)
+	if code != http.StatusOK || ck == nil || !ck.Secure || !ck.HttpOnly || ck.SameSite != http.SameSiteStrictMode || ck.Path != "/" ||
+		ck.Domain != "" || ck.MaxAge != int(core.KnownBrowserTTL/time.Second) {
+		t.Fatalf("over Funnel: %d %+v", code, ck)
+	}
+
+	for i := range 40 {
+		bad := newClient(t, funnel)
+		bad.ip = fmt.Sprintf("203.0.%d.9", i)
+		if w := bad.do(http.MethodPost, "/auth/login", core.LoginInput{Username: "vera", Password: "guess guess"}); w.Code != http.StatusUnauthorized {
+			t.Fatalf("guess %d: %d", i, w.Code)
+		}
+	}
+	if code, _ := signIn(newClient(t, funnel), nil); code != http.StatusUnauthorized {
+		t.Fatalf("an unknown browser during the attack: %d", code)
+	}
+	if code, again := signIn(pub, ck); code != http.StatusOK || again == nil || again.Value != ck.Value {
+		t.Fatalf("the known browser during the attack: %d %+v", code, again)
+	}
+	if code, _ := signIn(newClient(t, h), nil); code != http.StatusOK {
+		t.Fatalf("the local network during the attack: %d", code)
+	}
 }
 
 func TestRecoveryCodeLogin(t *testing.T) {

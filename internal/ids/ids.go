@@ -47,6 +47,7 @@ const (
 	PrefixRecoveryCode = "rcv" // recovery_codes (not listed in DESIGN §6; added by foundation)
 	PrefixRole         = "rol" // roles (custom)
 	PrefixLock         = "lck" // node_locks (password locks on files and folders)
+	PrefixBrowser      = "brw" // known_browsers
 )
 
 // SuffixLen is the length of the base32 part of a typed ID.

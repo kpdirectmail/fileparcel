@@ -50,7 +50,7 @@ func TestMigrationZipPassword(t *testing.T) {
 		}
 	}
 	applied, err := d.Migrate(ctx)
-	if err != nil || !slices.Equal(applied, []int{3, 4, 5}) {
+	if err != nil || !slices.Equal(applied, []int{3, 4, 5, 6}) {
 		t.Fatalf("migrate: %v %v", applied, err)
 	}
 	if got := dump(t, d, `SELECT id, coalesce(zip_encryption, 'NULL'), coalesce(zip_password_enc, 'NULL') FROM upload_batches ORDER BY id`); got != "upb_1|NULL|NULL\nupb_2|NULL|NULL" {

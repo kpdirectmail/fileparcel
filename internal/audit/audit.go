@@ -211,6 +211,7 @@ type row struct {
 	details    string
 	prevHash   []byte
 	hash       []byte
+	hidden     bool // page only: see hiddenRow
 }
 
 // canonical returns the byte string covered by the chain hash.
@@ -232,6 +233,16 @@ func (r *row) record() core.AuditRecord {
 		Action: r.action, Outcome: r.outcome, TargetType: r.targetType, TargetID: r.targetID,
 		TargetName: r.targetName, Details: d, PrevHash: r.prevHash, Hash: r.hash,
 	}
+}
+
+// shown is record for people to read: without the names when the entry is
+// about something in a locked folder.
+func (r *row) shown() core.AuditRecord {
+	rec := r.record()
+	if r.hidden {
+		rec.TargetName, rec.NameHidden, rec.Details = "", true, withoutNames(rec.Details)
+	}
+	return rec
 }
 
 // Record writes e in its own transaction. It never fails the caller: when the
@@ -638,11 +649,11 @@ const rowCols = `seq, id, at, COALESCE(actor_id,''), COALESCE(actor_name,''), CO
 
 type scanner interface{ Scan(dest ...any) error }
 
-func scanRow(sc scanner) (*row, error) {
+func scanRow(sc scanner, more ...any) (*row, error) {
 	r := &row{}
-	err := sc.Scan(&r.seq, &r.id, &r.at, &r.actorID, &r.actorName, &r.actorVia, &r.ip, &r.userAgent,
+	err := sc.Scan(append([]any{&r.seq, &r.id, &r.at, &r.actorID, &r.actorName, &r.actorVia, &r.ip, &r.userAgent,
 		&r.requestID, &r.action, &r.outcome, &r.targetType, &r.targetID, &r.targetName, &r.details,
-		&r.prevHash, &r.hash)
+		&r.prevHash, &r.hash}, more...)...)
 	return r, err
 }
 

@@ -20,7 +20,6 @@ import (
 	"fileparcel/internal/core"
 	"fileparcel/internal/db"
 	"fileparcel/internal/ids"
-	"fileparcel/internal/ratelimit"
 )
 
 // webAuthnConfig is the go-webauthn relying party built from the settings.
@@ -675,8 +674,9 @@ func (s *Service) passkeyFailed(ctx context.Context, userID string, meta core.Re
 	if userID != "" {
 		if u, err := s.users.Get(ctx, userID); err == nil {
 			e = asUser(e, u, core.ViaSession)
-			guess, _ := s.funnelAttempt(ctx, ratelimit.BucketAuthFunnelUser, u, meta)
-			s.countFailure(ctx, u, meta, guess)
+			// Over Funnel nothing but the client address counts it: a passkey
+			// cannot be guessed, and it must not use up the wrong passwords.
+			s.countFailure(ctx, u, meta, nil)
 		}
 	}
 	s.record(ctx, withMeta(e, meta))

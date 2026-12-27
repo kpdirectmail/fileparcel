@@ -41,6 +41,37 @@ func funnelLogin(e *authtest.Env, user, pass string) (*core.LoginResult, error) 
 	return e.Auth.Login(funnelCtx(context.Background(), core.IngressFunnel), core.LoginInput{Username: user, Password: pass}, funnelMeta)
 }
 
+// funnelLoginFrom signs in from the n-th of many client networks with the
+// cookie of a browser.
+func funnelLoginFrom(e *authtest.Env, n int, user, pass, browser string) (*core.LoginResult, error) {
+	ip := netip.MustParseAddr(fmt.Sprintf("2001:db8:%x::9", 0x1000+n))
+	ctx := core.WithIngress(context.Background(), &core.IngressInfo{Kind: core.IngressFunnel, ClientIP: ip, Host: "node.tail.ts.net"})
+	return e.Auth.Login(ctx, core.LoginInput{Username: user, Password: pass},
+		core.ReqMeta{IP: ip, UserAgent: "funnel-test", Ingress: core.IngressFunnel, Browser: browser})
+}
+
+// emptyFunnelBucket uses up the wrong passwords of an account from many addresses.
+func emptyFunnelBucket(t *testing.T, e *authtest.Env, user string) {
+	t.Helper()
+	for i := range ratelimit.AuthFunnelUserBurst + 5 {
+		if _, err := funnelLoginFrom(e, i, user, "guess guess guess", ""); !isCode(err, core.ErrUnauthorized) {
+			t.Fatalf("guess %d: %v", i, err)
+		}
+	}
+	u, _ := e.Users.GetByUsername(context.Background(), user)
+	if left := e.Limiter.Tokens(ratelimit.BucketAuthFunnelUser, u.ID); left >= 1 {
+		t.Fatalf("the bucket still has %v", left)
+	}
+}
+
+// reasons lists why sign-ins were denied, in order.
+func reasons(e *authtest.Env, action string) (out []any) {
+	for _, en := range e.Audit.Entries(action, core.OutcomeDenied) {
+		out = append(out, auditDetail(en, "reason"))
+	}
+	return out
+}
+
 // ingressRequest is a request of kind's ingress listener carrying the
 // session token or the API token.
 func ingressRequest(kind, session, bearer string) *http.Request {
@@ -163,7 +194,7 @@ func TestFunnelFailuresNeverLockTheAccount(t *testing.T) {
 	u := e.AddUser(t, "vic", pw, core.RoleMember)
 	enrollTOTP(t, e, "vic")
 	for i := 0; i < ratelimit.AuthFunnelUserBurst; i++ {
-		if _, err := funnelLogin(e, "vic", "guess guess guess"); !isCode(err, core.ErrUnauthorized) {
+		if _, err := funnelLoginFrom(e, i, "vic", "guess guess guess", ""); !isCode(err, core.ErrUnauthorized) {
 			t.Fatalf("attempt %d: %v", i, err)
 		}
 	}
@@ -176,12 +207,8 @@ func TestFunnelFailuresNeverLockTheAccount(t *testing.T) {
 	if !isCode(err, core.ErrUnauthorized) {
 		t.Fatalf("limited account: %v", err)
 	}
-	var reasons []any
-	for _, en := range e.Audit.Entries(core.ActAuthLogin, core.OutcomeDenied) {
-		reasons = append(reasons, auditDetail(en, "reason"))
-	}
-	if len(reasons) != 1 || reasons[0] != "funnel_user_limited" {
-		t.Fatalf("denied reasons %v", reasons)
+	if got := reasons(e, core.ActAuthLogin); len(got) != 1 || got[0] != "funnel_user_limited" {
+		t.Fatalf("denied reasons %v", got)
 	}
 	// Over the LAN the account is fine.
 	if res := login(t, e, "vic", pw); !res.MFARequired {
@@ -411,9 +438,7 @@ func TestFunnelStepUpGuessesAreLimited(t *testing.T) {
 	ctx = core.WithPrincipal(funnelCtx(context.Background(), core.IngressFunnel), full)
 
 	// An outsider empties the sign-in allowance; stepping up still works.
-	for range ratelimit.AuthFunnelUserBurst + 1 {
-		_, _ = funnelLogin(e, "yan", "guess guess guess")
-	}
+	emptyFunnelBucket(t, e, "yan")
 	if err := e.Auth.Elevate(ctx, full, core.ElevateInput{Password: pw}); err != nil {
 		t.Fatalf("step-up while the sign-in allowance is used up: %v", err)
 	}
@@ -426,7 +451,7 @@ func TestFunnelStepUpGuessesAreLimited(t *testing.T) {
 		case 1:
 			err = e.Auth.Elevate(ctx, full, core.ElevateInput{Password: "guess guess guess"})
 		default:
-			err = e.Auth.ChangePassword(ctx, full, "guess guess guess", "another good passphrase 7")
+			err = changePassword(e, ctx, full, "guess guess guess", "another good passphrase 7")
 		}
 		if err == nil || isCode(err, core.ErrRateLimited) {
 			t.Fatalf("guess %d: %v", i, err)
@@ -435,7 +460,7 @@ func TestFunnelStepUpGuessesAreLimited(t *testing.T) {
 	for name, f := range map[string]func() error{
 		"code":     func() error { return e.Auth.Elevate(ctx, full, core.ElevateInput{TOTP: good}) },
 		"password": func() error { return e.Auth.Elevate(ctx, full, core.ElevateInput{Password: pw}) },
-		"change":   func() error { return e.Auth.ChangePassword(ctx, full, pw, "another good passphrase 7") },
+		"change":   func() error { return changePassword(e, ctx, full, pw, "another good passphrase 7") },
 	} {
 		if err := f(); !isCode(err, core.ErrRateLimited) {
 			t.Fatalf("%s with the allowance used up: %v", name, err)

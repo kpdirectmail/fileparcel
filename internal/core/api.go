@@ -89,6 +89,10 @@ type Me struct {
 type PasswordChangeInput struct {
 	CurrentPassword string `json:"current_password"`
 	NewPassword     string `json:"new_password"`
+	// RevokeTokens also revokes the account's API tokens (a token that makes
+	// the change itself stays): other sessions always end, but tokens are
+	// used by scripts and only end when asked for.
+	RevokeTokens bool `json:"revoke_tokens,omitempty"`
 }
 
 // RecoveryCodes is the response of POST /me/totp/confirm and

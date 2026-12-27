@@ -136,6 +136,9 @@ func auditCells(r *core.AuditRecord) []string {
 		actor += " (" + r.ActorVia + ")"
 	}
 	target := r.TargetName
+	if r.NameHidden {
+		return []string{r.At.Local().Format("2006-01-02 15:04:05"), actor, r.Action, r.Outcome, "(in a locked folder)", r.IP}
+	}
 	if target == "" {
 		target = r.TargetID
 	}

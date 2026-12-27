@@ -699,7 +699,7 @@ func (o *op) syncBlobLock(blobID string) error {
 			if err != nil {
 				return err
 			}
-			if _, err := o.q.ExecContext(o.ctx, `UPDATE blobs SET wrapped_dek = ?, kek_id = ?, content_hash = ? WHERE id = ?`,
+			if _, err := o.q.ExecContext(o.ctx, `UPDATE blobs SET wrapped_dek = ?, kek_id = ?, content_hash = ?, locked_at = NULL WHERE id = ?`,
 				nw, kid, db.NullString(hash), blobID); err != nil {
 				return err
 			}
@@ -713,7 +713,8 @@ func (o *op) syncBlobLock(blobID string) error {
 		}
 	}
 	if !plain && (len(wrapped) > 0 || hash != "") {
-		if _, err := o.q.ExecContext(o.ctx, `UPDATE blobs SET wrapped_dek = x'', content_hash = NULL WHERE id = ?`, blobID); err != nil {
+		if _, err := o.q.ExecContext(o.ctx, `UPDATE blobs SET wrapped_dek = x'', content_hash = NULL, locked_at = COALESCE(locked_at, ?)
+			WHERE id = ?`, db.Ms(o.now), blobID); err != nil {
 			return err
 		}
 		o.scrub = true
@@ -1089,6 +1090,14 @@ func (svc *Service) lockOf(ctx context.Context, p *core.Principal, id string, ne
 func (svc *Service) NodeLock(ctx context.Context, p *core.Principal, id string) (*core.NodeLock, error) {
 	_, l, err := svc.lockOf(ctx, p, id, core.PermView, "")
 	if err != nil {
+		return nil, err
+	}
+	// The same rule as Backup.HoldsUnlocked, for one lock.
+	if err := svc.env.DB.QueryRow(ctx, `WITH locked(at, blob_id) AS MATERIALIZED (SELECT b.locked_at, b.id FROM blob_locks bl
+			JOIN blobs b ON b.id = bl.blob_id WHERE bl.lock_id = ? AND b.locked_at IS NOT NULL)
+		SELECT COUNT(*) FROM backups k WHERE k.state = 'ready' AND k.created_at < (SELECT max(at) FROM locked)
+			AND EXISTS (SELECT 1 FROM locked l JOIN file_versions v ON v.blob_id = l.blob_id
+				WHERE l.at > k.created_at AND v.created_at <= k.created_at)`, l.ID).Scan(&l.OlderBackups); err != nil {
 		return nil, err
 	}
 	return &l.NodeLock, nil

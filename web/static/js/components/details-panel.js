@@ -25,7 +25,7 @@ import { spinner } from './progress.js';
 import { badge } from './badge.js';
 import { copyText } from './copy-field.js';
 import { activityRow } from './activity.js';
-import { closeLock, ensureOpen, lockInfo, openLock, openUntil, withUnlock } from './lock.js';
+import { closeLock, ensureOpen, lockInfo, olderBackups, openLock, openUntil, withUnlock } from './lock.js';
 
 /**
  * @typedef {import('../core/nodes.js').Node} Node
@@ -181,7 +181,7 @@ function lockValue(node) {
   const note = h('small', { class: 'muted details-lock-note' });
   lockInfo(node.id).then((l) => {
     if (!l) return;
-    note.textContent = [node.locked ? '' : `Set on the folder “${l.node_name}”.`, openUntil(l)].filter(Boolean).join(' ');
+    note.textContent = [node.locked ? '' : `Set on the folder “${l.node_name}”.`, openUntil(l), olderBackups(l)].filter(Boolean).join(' ');
   });
   return h('div', { class: 'details-lock' }, b, note,
     closed ? button({ label: 'Enter the password', icon: 'unlock', size: 'sm', onClick: () => { openLock(node); } })

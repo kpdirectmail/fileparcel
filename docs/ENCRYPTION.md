@@ -258,6 +258,8 @@ sealed_key      = HPKE-Seal(pk, info = "fileparcel node lock v1|" + lock id + "|
   unlocked file uses the blob. SQLite overwrites the old values (`secure_delete`), and the write-ahead log is emptied after
   that. A database from before v2 is rewritten once (VACUUM), because its free space may hold old wrappings. Copies of one blob inside and outside locks
   keep the server's own wrapping for the unlocked copy.
+- `blobs.locked_at` records when the server's own wrapping was emptied. A backup made before that still holds it, and is
+  marked in the list of backups (`holds_unlocked`).
 - The argon2id parameters, salt and AEAD are stored in `node_locks.kdf`. A new password re-seals `sk`; the key pair and
   the sealed DEKs stay. Removing the lock opens every sealed DEK with `sk` and wraps it with `KEK[blob]` again (§5.1).
 - KEK rotation re-seals `private_key_enc` for `KEK[field]` and skips DEKs it has no wrapping for; data re-encryption skips

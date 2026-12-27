@@ -139,6 +139,9 @@ func renderLock(w io.Writer, l *core.NodeLock) error {
 	}
 	kv.Add("Locked since", l.CreatedAt)
 	kv.Add("Password changed", l.UpdatedAt)
+	if l.OlderBackups > 0 {
+		kv.Add("Older backups", fmt.Sprintf("%d made before that can still open the content without the password", l.OlderBackups))
+	}
 	return kv.Render(w)
 }
 

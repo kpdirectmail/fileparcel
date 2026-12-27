@@ -141,6 +141,7 @@ type Principal struct {
 	IP               netip.Addr
 	UserAgent        string
 	RequestID        string
+	Browser          string // ReqMeta.Browser
 
 	// MustChangePassword marks a full session of an account whose password
 	// was set by an administrator or the installer (users.
@@ -260,7 +261,7 @@ func (p *Principal) Meta() ReqMeta {
 	if p == nil {
 		return ReqMeta{}
 	}
-	return ReqMeta{IP: p.IP, UserAgent: p.UserAgent, RequestID: p.RequestID}
+	return ReqMeta{IP: p.IP, UserAgent: p.UserAgent, RequestID: p.RequestID, Browser: p.Browser}
 }
 
 // Clone returns a copy of p (Scopes copied).
@@ -312,4 +313,16 @@ type ReqMeta struct {
 	// Ingress is the Tailscale ingress the request came through: "" (a
 	// direct connection), IngressFunnel or IngressServe (httpx.Meta).
 	Ingress string
+	// Browser is the value of the BrowserCookieName cookie: a browser that
+	// signed in over the public address before. Never log or store it.
+	Browser string
 }
+
+// BrowserCookieName is the cookie of a browser that completed a sign-in over
+// Tailscale Funnel (DESIGN §10.6). It signs nobody in: it only gives the
+// browser an allowance of wrong passwords of its own.
+const BrowserCookieName = "__Host-fp_browser"
+
+// KnownBrowserTTL is how long such a browser is remembered after its last
+// sign-in.
+const KnownBrowserTTL = 180 * 24 * time.Hour

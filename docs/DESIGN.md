@@ -62,7 +62,7 @@ fileparcel/
 │   ├── config/      bootstrap TOML load/save/env overrides/validation
 │   ├── core/        domain types (json tags = API schema), service interfaces, errors, Principal, Page[T]
 │   ├── ids/         typed IDs, random tokens (base62), constant-time helpers
-│   ├── db/          open pools, pragmas, Tx/Read helpers, migration runner; migrations/0001–0004 (§6)
+│   ├── db/          open pools, pragmas, Tx/Read helpers, migration runner; migrations/0001–0006 (§6)
 │   ├── events/      in-process pub/sub bus
 │   ├── crypt/       AEAD helpers, HKDF, argon2id PHC hash/verify, secure random, common-password list
 │   ├── app/         Deps struct (imports core + ratelimit ONLY), Mode
@@ -921,8 +921,8 @@ cross-process lock cannot pin the single writer past the caller's deadline; `Wri
 Migration runner: embedded `migrations/NNNN_name.sql`, table `schema_migrations(version INTEGER PRIMARY KEY, name TEXT, applied_at INTEGER)`,
 each migration in one transaction, refuses to open a DB whose version is newer than the binary knows.
 
-**Migration numbering.** The migrations are `0001_init`, `0002_roles`, `0003_zip_password`, `0004_fts_name_key` and
-`0005_locks_public_quota`.
+**Migration numbering.** The migrations are `0001_init`, `0002_roles`, `0003_zip_password`, `0004_fts_name_key`,
+`0005_locks_public_quota` and `0006_known_browsers`.
 - **No gaps:** after sorting, the embedded versions must be exactly `1..N`; otherwise `db.Migrations()` fails with
   `db: missing migration NNNN (migrations must be numbered without gaps)` and the binary refuses to start, rather than
   leave a database without a migration. A file name that is not `NNNN_name.sql` (four digits) or a duplicate version fails the
@@ -1401,6 +1401,46 @@ ALTER TABLE shares ADD COLUMN upload_entries INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE shares ADD COLUMN via_admin INTEGER NOT NULL DEFAULT 0 CHECK (via_admin IN (0, 1));
 UPDATE shares SET via_admin = 1 WHERE created_by IN (SELECT id FROM users WHERE role IN ('owner', 'admin'))
   AND EXISTS (SELECT 1 FROM settings WHERE key = 'auth.admin_can_access_files' AND value = 'true');
+```
+
+**(0006)** `0006_known_browsers.sql`: browsers that signed in over Funnel (§10.6), names in locked folders that stay hidden in the
+audit log, and since when a blob is locked (§7.9).
+
+```sql
+-- 0006_known_browsers: three additions (DESIGN §7.9, §10.6).
+--   1. Browsers that signed in over the public address, so that strangers cannot keep them out.
+--   2. Names of deleted items that were in a locked folder stay hidden in the audit log.
+--   3. Since when a stored file is locked, to tell which backups still hold a readable copy.
+
+-- ---------- 1. known browsers ----------
+-- Whoever knows a username can use up the wrong passwords an account may make over Tailscale Funnel.
+-- A browser that completed a sign-in there has an allowance of its own. The table stores SHA-256 of
+-- the cookie; it opens nothing, it only says which allowance a guess counts against.
+CREATE TABLE known_browsers (id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash BLOB NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL,
+  UNIQUE (user_id, token_hash));
+CREATE INDEX known_browsers_token ON known_browsers(token_hash);
+
+-- ---------- 2. names in locked folders ----------
+-- The audit log hides the names of what is in a locked folder (nodes.lock_id). When such an item is
+-- deleted for good its row is gone, so its id and those of its links are kept here until the audit
+-- log has forgotten them too.
+CREATE TABLE hidden_names (id TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE INDEX hidden_names_at ON hidden_names(deleted_at);
+CREATE TRIGGER nodes_hide_locked_name BEFORE DELETE ON nodes
+WHEN OLD.lock_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM node_locks l WHERE l.node_id = OLD.id) BEGIN
+  INSERT OR IGNORE INTO hidden_names (id, deleted_at)
+    SELECT OLD.id, CAST(unixepoch('subsec') * 1000 AS INTEGER)
+    UNION ALL SELECT s.id, CAST(unixepoch('subsec') * 1000 AS INTEGER) FROM shares s WHERE s.node_id = OLD.id; END;
+
+-- ---------- 3. since when only a password opens a blob ----------
+-- Set when blobs.wrapped_dek is emptied, NULL while the server can open the blob by itself. A backup
+-- made before that time holds a key the server can use.
+ALTER TABLE blobs ADD COLUMN locked_at INTEGER;
+UPDATE blobs SET locked_at = (SELECT MAX(l.created_at) FROM blob_locks bl JOIN node_locks l ON l.id = bl.lock_id WHERE bl.blob_id = blobs.id)
+  WHERE length(wrapped_dek) = 0;
+CREATE INDEX blobs_locked ON blobs(locked_at) WHERE locked_at IS NOT NULL;
 ```
 
 **Permission model** (implemented in `files`):
@@ -1929,8 +1969,21 @@ removing it (`…/lock/remove`, `can_lock` and the password) wraps the data keys
 another one is being set counts for nothing: opening looks at the lock again after it entered the session's list, changing and
 removing compare `kdf` in their transaction (409 `conflict`).
 
+**Names in the records.** The audit log, the activity list, the dashboard and the lists of links show nothing that names an item
+inside a locked folder: `AuditRecord.name_hidden` / `Share.name_hidden` is set, `target_name` / `node_name` is empty, and the
+`details` keep only numbers, ids and fixed words (`audit.withoutNames`). A text search does not match such a row, and both exports
+leave the names out. It does not depend on who asks or whether the lock is open. The rows keep the names, so the chain stays
+valid, and they show again when the password is removed. The ids of items deleted for good from a locked folder, and of their
+links, are kept in `hidden_names` (trigger `nodes_hide_locked_name`) until the audit log has pruned the entries about them.
+Items deleted before 0006 are not in it.
+
+**Older backups.** `blobs.locked_at` says since when only the password opens a blob (NULL while the server can). A ready backup
+made before that, of a version that existed then, still holds a key the server can use; that is true for a metadata backup too,
+because locking does not rewrite the file data. `Backup.holds_unlocked` marks it, and `GET /nodes/{id}/lock` counts them for one
+lock (`older_backups`). Nothing deletes them by itself.
+
 **Not protected.** Names, sizes and dates stay readable in the database (§7.8), and the total of a folder counts its locked
-content. Backups made before the lock still hold the content with a key the server can use. Backups made after it hold the
+content. The name and size of the locked item itself stay visible to whoever may see it. Backups made before the lock still hold the content with a key the server can use. Backups made after it hold the
 locked form: `backup verify` checks that those blobs are complete (`blobs_locked`) without decrypting them (the storage check of
 the installation looks at their header and size), and a restore brings them back locked. While a lock is open, the running server has its key in memory. **A forgotten password cannot be reset or
 recovered**; the only thing left to do with such an item is to delete it.
@@ -2294,7 +2347,7 @@ service still applies its own rules (escalation, PermManage on nodes, the owner 
 **meapi (B)** (A; F unless noted) — `GET /me` (A: user, csrf, mfa, prefs, features, space ids, groups; at AuthLevel 1 the user
 object is reduced to id/username/display_name/must_change_password/mfa_enabled and prefs is empty; `staff`, the user's
 `role_id`/`role_name`/`permissions`, and the whole `pages.Features` map, §5.3) · `PATCH /me/profile` (E when the e-mail changes) ·
-`POST /me/password` · `GET /me/sessions` · `DELETE /me/sessions/{id}` · `POST /me/sessions/revoke-others` · `GET /me/mfa` (A) ·
+`POST /me/password` (`revoke_tokens`: also revoke the account's API tokens) · `GET /me/sessions` · `DELETE /me/sessions/{id}` · `POST /me/sessions/revoke-others` · `GET /me/mfa` (A) ·
 `POST /me/totp/begin` (E) · `POST /me/totp/confirm` (E) · `DELETE /me/totp` (E) · `POST /me/recovery-codes` (E) ·
 `GET /me/passkeys` · `POST /me/passkeys/begin` (E) · `POST /me/passkeys/finish` (E) · `PATCH /me/passkeys/{id}` · `DELETE /me/passkeys/{id}` (E) ·
 `GET /me/tokens` · `POST /me/tokens` · `DELETE /me/tokens/{id}` · `GET /me/usage`. The enrollment routes admit `EnrollRequired`
@@ -2423,7 +2476,7 @@ handlers in-process and gets state `stopped`.
 (F) `GET /network/urls` · `GET /qr.svg?data=<≤512 chars>`.
 
 **opsapi (H)** — Cap(backups.run): `GET/POST /admin/backups` · `GET /admin/backups/{id}` · `POST /admin/backups/{id}/verify` ·
-`GET /admin/backups/config`. (Adm, E) `DELETE /admin/backups/{id}` ·
+`GET /admin/backups/config` (+ `full_bytes`, `free_bytes`: about what the next full backup takes, and what is free). (Adm, E) `DELETE /admin/backups/{id}` ·
 `GET /admin/backups/{id}/download` · `POST /admin/backups/import` (streaming body up to 1 TiB) · `POST /admin/backups/{id}/restore` ·
 `PUT /admin/backups/config` · `POST /admin/backups/identity` (returns identity once) ·
 `POST /admin/backups/identity/export` (returns the stored identity again).
@@ -2505,7 +2558,7 @@ Actions of roles and Funnel/Serve, and their details:
 
 ### 9.7 Job kinds
 `upload.zip`, `thumbs.generate`, `backup.create`, `backup.verify`, `backup.prune`, `keys.rotate_kek`, `keys.reencrypt`,
-`maintenance.sessions` (hourly: purge expired sessions/tickets/flows), `maintenance.uploads` (hourly: expire batches, re-run
+`maintenance.sessions` (hourly: purge expired sessions/tickets/flows and known browsers, §10.6), `maintenance.uploads` (hourly: expire batches, re-run
 interrupted zip jobs), `maintenance.trash` (daily: purge trash older than `storage.trash_days`), `maintenance.blob_gc` (daily),
 `maintenance.audit_prune` (daily),
 `maintenance.db_optimize` (daily: `PRAGMA optimize`, `wal_checkpoint(TRUNCATE)`; the result carries `checkpoint_truncated`, and a
@@ -2780,8 +2833,16 @@ tsingress: desired state (settings + marker) ─► tslocal: GET/POST /localapi/
 | Reaches it | the internet and tailnet devices opening that port | same | tailnet devices |
 | Reachable | `/s/{token}[/…]` (any method); GET/HEAD of `/static/{hash}/…`, `/theme.css`, `/favicon.ico`, `/robots.txt`, `/manifest.webmanifest`; the rest the uniform 404 | the app minus setup, unlock, `/trust`, `/share-target` and (unless `funnel.allow_admin`) `/admin`, `/api/v1/admin` | the whole app |
 | Access policy | deny list on the real client IP | deny list | the full policy on the real tailnet IP |
-| Sign-in | impossible (credentials stripped; public share cookies kept) | only accounts with TOTP or a passkey while `funnel.require_2fa` (default on). Every failed password sign-in gets the same 401, which explains the rule and where to set up a second factor, so it reveals nothing about the password. The exception is the sign-in right after accepting a single-use invitation (`LoginInput.AfterInvite`, never from JSON, audited `after_invite`): the personal link proves the person, while a shared multi-use link does not. Wrong passwords and codes over Funnel take from one allowance per account (`auth_funnel_user`: 10, refilled by 2 an hour); when it is empty, passwords get the uniform 401 and a code gets 429 and ends the pending sign-in. Step-up and current-password checks of a signed-in session have the same allowance apart (`auth_funnel_stepup`), so that a stranger who empties the first does not stop a person who is signed in. Neither counts on the local network. Sessions and tokens of accounts without a second factor are `EnrollRequired`, and `MFAStatus.FunnelRequired` reports the requirement for the caller's own account | normal |
+| Sign-in | impossible (credentials stripped; public share cookies kept) | only accounts with TOTP or a passkey while `funnel.require_2fa` (default on). Every failed password sign-in gets the same 401, which explains the rule and where to set up a second factor, so it reveals nothing about the password. The exception is the sign-in right after accepting a single-use invitation (`LoginInput.AfterInvite`, never from JSON, audited `after_invite`): the personal link proves the person, while a shared multi-use link does not. Wrong passwords over Funnel take from an allowance per account (`auth_funnel_user`: 10, refilled by 2 an hour) and from one per account and client address (`auth_funnel_client`: 5, then 1 an hour), so one address cannot use up the first; a known browser (below) has its own instead (`auth_funnel_browser`: 10, then 2 an hour). When none is left, passwords get the uniform 401. Codes count apart (`auth_funnel_code`: 10, then 2 an hour per account; a known browser's count against its own); when that is empty, a code gets 429 and ends the pending sign-in. Step-up and current-password checks of a signed-in session have the same allowance apart (`auth_funnel_stepup`), so that a stranger who empties the first does not stop a person who is signed in. Neither counts on the local network. Sessions and tokens of accounts without a second factor are `EnrollRequired`, and `MFAStatus.FunnelRequired` reports the requirement for the caller's own account | normal |
 | Ports | {443, 8443, 10000} ∩ the node's `funnel-ports` capability − FileParcel's own ports − Serve's port | same | 1–65535 − own ports − Funnel's port |
+
+**Known browsers.** Whoever knows a username can use up the wrong passwords of its account from many addresses. A browser that
+completed a sign-in over Funnel therefore gets the cookie `__Host-fp_browser` (32 random bytes; `Secure; HttpOnly;
+SameSite=Strict; Path=/`, 180 days; `known_browsers` stores its SHA-256, at most 20 per account) and an allowance of its own for that
+account, for passwords and codes; when that is used up it counts like any other. The cookie proves nothing else: password and second factor are asked for as always. The browsers of an account are
+forgotten with a password change or *sign out everywhere else* (the caller's own stays), with a password or MFA reset by an
+administrator, and after 180 days without use (`maintenance.sessions`). A browser that never signed in over Funnel can still be
+kept out during such an attack; the local network and the tailnet are not affected.
 
 **`tslocal`** (leaf utility, the one tailscaled client of `netinfo`, `certs`, `tsingress`, the CLI and the installer): LocalAPI over
 the Unix socket (Linux `/var/run/tailscale/tailscaled.sock`, `/run/tailscale/…`; darwin `/var/run/tailscaled.socket` too) with Host
@@ -2944,7 +3005,7 @@ path other than `/` (the web app is served from the root of its host), no query 
 | storage | `storage.default_quota_gb`(0 = unlimited), `storage.max_file_gb`(0), `storage.upload_parallel`(4), `storage.upload_expiry_hours`(48), `storage.trash_days`(30), `storage.versions_keep`(10), `storage.cipher`(auto), `storage.zip_compression`(auto), `storage.thumbnails`(true), `storage.fsync`(true), `storage.zip_password_min`(12: 8–64), `storage.zip_legacy_encryption`(true: ZipCrypto may be chosen), `storage.lock_idle_min`(30: 1–720; §7.9) | A (cipher, fsync), D (trash, versions, zip_compression, thumbnails, quota, max_file, lock_idle_min), E (upload_*, zip_password_min, zip_legacy_encryption) |
 | sharing | `sharing.links_enabled`(true), `sharing.require_password`(false), `sharing.max_expiry_days`(0 = no max), `sharing.default_expiry_days`(7), `sharing.requests_enabled`(true), `sharing.allow_guests_share`(false), `sharing.access_log_days`(365; 0 = keep while the link exists) | E |
 | keys | `keys.web_unlock`(lan: lan/any/off) | A |
-| backup | `backup.enabled`(true), `backup.schedule_meta`("0 3 * * *"), `backup.schedule_full`("0 4 * * 0"), `backup.keep_last`(7), `backup.keep_daily`(7), `backup.keep_weekly`(4), `backup.keep_monthly`(6), `backup.encryption`(x25519: x25519/passphrase), `backup.recipients`([]), `backup.identity`(secret), `backup.passphrase`(secret), `backup.copy_to`("") | H |
+| backup | `backup.enabled`(true), `backup.schedule_meta`("0 3 * * *"), `backup.schedule_full`("0 4 * * 0"), `backup.keep_last`(7), `backup.keep_daily`(7), `backup.keep_weekly`(4), `backup.keep_monthly`(6), `backup.keep_full`(0 = no limit of its own), `backup.encryption`(x25519: x25519/passphrase), `backup.recipients`([]), `backup.identity`(secret), `backup.passphrase`(secret), `backup.copy_to`("") | H |
 | email | `smtp.host`, `smtp.port`(587), `smtp.tls`(starttls: starttls/tls/none), `smtp.username`, `smtp.password`(secret), `smtp.from`, `notify.events`(["share.upload","security"]) | C |
 | audit | `audit.retention_days`(365), `audit.mirror_jsonl`(false) | C |
 | server (bootstrap bridge) | `server.https_port` R, `server.http_port` R, `server.bind` R, `server.name` (live for mDNS and the leaf's new name; R otherwise — until the restart the leaf keeps the running name's `.local` too), `server.public_url` R, `server.trusted_proxies`, `log.level` (live), `runtime.gomemlimit_mb`(0 = auto) R | G |

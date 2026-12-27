@@ -176,7 +176,8 @@ func (e *lockEnv) checkInvariant() {
 		"a content hash of a locked-only blob":         `SELECT COUNT(*) FROM blobs b WHERE length(b.wrapped_dek) = 0 AND b.content_hash IS NOT NULL`,
 		"a node whose lock is not its folder's": `SELECT COUNT(*) FROM nodes n JOIN nodes p ON p.id = n.parent_id WHERE
 			p.lock_id IS NOT NULL AND n.lock_id IS NOT p.lock_id`,
-		"a node with a lock that is gone": `SELECT COUNT(*) FROM nodes n WHERE n.lock_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM node_locks l WHERE l.id = n.lock_id)`,
+		"a node with a lock that is gone":                             `SELECT COUNT(*) FROM nodes n WHERE n.lock_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM node_locks l WHERE l.id = n.lock_id)`,
+		"a locked-only blob without its date, or an open one with it": `SELECT COUNT(*) FROM blobs WHERE (length(wrapped_dek) = 0) <> (locked_at IS NOT NULL)`,
 	} {
 		if n := e.count(q); n != 0 {
 			e.t.Fatalf("invariant: %d × %s", n, what)
@@ -326,6 +327,71 @@ func TestLockFolder(t *testing.T) {
 	e.wantRead(admin, doc.ID, "the secret plan")
 	if err := e.store.Verify(e.ctx, blob); err != nil {
 		t.Fatalf("verify after removing the lock: %v", err)
+	}
+}
+
+// TestLockOlderBackups: a lock counts the backups that were made while the
+// server could still open its content, and forgets them when it is removed.
+func TestLockOlderBackups(t *testing.T) {
+	e := newLockEnv(t)
+	u := session(e.user("uma", core.RoleMember), "ses_1")
+	backup := func(id, state string) {
+		t.Helper()
+		if _, err := e.db.Exec(e.ctx, `INSERT INTO backups (id, scope, state, file_name, encryption, "trigger", created_at)
+			VALUES (?, 'metadata', ?, ?, 'x25519', 'schedule', ?)`, id, state, id, db.Ms(e.clock.Now())); err != nil {
+			t.Fatal(err)
+		}
+		e.clock.Advance(time.Hour)
+	}
+	want := func(what, node string, n int) {
+		t.Helper()
+		l, err := e.svc.NodeLock(e.ctx, u.Principal, node)
+		if err != nil || l.OlderBackups != n {
+			t.Fatalf("%s: %+v %v, want %d older backups", what, l, err, n)
+		}
+	}
+	lockedAt := func(node string) int64 {
+		t.Helper()
+		return e.count(`SELECT COALESCE(b.locked_at, 0) FROM blobs b WHERE b.id = '` + e.blobOf(node) + `'`)
+	}
+
+	backup("bak_0", "ready") // before the file existed
+	dir := e.mkdir(u, u.rootID, "Papers")
+	doc := e.upload(u, dir.ID, "plan.txt", "the plan")
+	e.clock.Advance(time.Hour)
+	backup("bak_1", "ready")
+	backup("bak_2", "failed")
+	backup("bak_3", "ready")
+	if at := lockedAt(doc.ID); at != 0 {
+		t.Fatalf("locked_at %d before the lock", at)
+	}
+	e.lock(u, dir.ID)
+	set := lockedAt(doc.ID)
+	if set != db.Ms(e.clock.Now()) {
+		t.Fatalf("locked_at %d", set)
+	}
+	e.clock.Advance(time.Hour)
+	backup("bak_4", "ready") // holds only the locked form
+	want("folder", dir.ID, 2)
+	want("file inside", doc.ID, 2)
+
+	// A new password changes no date; what is added later was never open.
+	if _, err := e.svc.UpdateNodeLock(e.ctx, u.Principal, dir.ID, core.LockUpdate{Password: lockPw, NewPassword: "violet-harbour-21"}); err != nil {
+		t.Fatal(err)
+	}
+	if at := lockedAt(doc.ID); at != set {
+		t.Fatalf("locked_at moved from %d to %d", set, at)
+	}
+	e.upload(u, dir.ID, "later.txt", "written later")
+	want("after an upload", dir.ID, 2)
+	if _, err := e.svc.RemoveNodeLock(e.ctx, u.Principal, dir.ID, "violet-harbour-21"); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(`SELECT COUNT(*) FROM blobs WHERE locked_at IS NOT NULL`); n != 0 {
+		t.Fatalf("%d blobs still have locked_at", n)
+	}
+	if n := e.count(`SELECT COUNT(*) FROM blobs WHERE length(wrapped_dek) = 0`); n != 0 {
+		t.Fatalf("%d blobs still locked", n)
 	}
 }
 

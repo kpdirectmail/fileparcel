@@ -186,7 +186,8 @@ export async function mount(root, ctx) {
         h('span', { class: 'audit-line' },
           h('strong', { text: a.actor_name || viaLabel(a.actor_via) }),
           ` ${actionText(a.action, a.outcome)}`,
-          a.target_name && !targetIsActor(a) ? h('span', { class: 'audit-target', text: ` ${a.target_name}` }) : null),
+          a.name_hidden ? h('span', { class: 'muted', text: ' (in a locked folder)' })
+            : a.target_name && !targetIsActor(a) ? h('span', { class: 'audit-target', text: ` ${a.target_name}` }) : null),
         h('span', { class: 'audit-meta' },
           h('code', { class: 'audit-action', text: a.action }),
           a.ip ? h('span', { class: 'mono', text: a.ip }) : null,
@@ -214,7 +215,7 @@ export async function mount(root, ctx) {
           ['Via', a.actor_via || null],
           ['Address', a.ip ? h('span', { class: 'mono', text: a.ip }) : null],
           ['Device', a.user_agent ? h('span', { title: a.user_agent, text: describeUA(a.user_agent) }) : null],
-          ['Target', a.target_type || a.target_id ? `${a.target_type || ''} ${a.target_name || ''}${a.target_id ? ` (${a.target_id})` : ''}`.trim() : null],
+          ['Target', a.target_type || a.target_id ? `${a.target_type || ''} ${a.name_hidden ? 'in a locked folder' : a.target_name || ''}${a.target_id ? ` (${a.target_id})` : ''}`.trim() : null],
           ['Request', a.request_id ? h('span', { class: 'mono text-xs', text: a.request_id }) : null],
           ['Sequence', a.seq ? `#${a.seq}` : null],
         ]),

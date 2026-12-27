@@ -3,6 +3,43 @@
 What changed in each version, newest first. To upgrade, see
 [Upgrade to a new version](docs/INSTALL.md#upgrade-to-a-new-version).
 
+## v3 (2026-12-27)
+
+### Read this before you upgrade
+
+- **The first sign-in from the internet counts.** If you use FileParcel over Tailscale Funnel, sign in there once with each
+  of your browsers after the upgrade. From then on, nobody can keep these browsers out by typing wrong passwords.
+- The database is updated when v3 starts for the first time. Going back to v2 afterwards needs the backup that the
+  upgrade makes first.
+- Nothing else changes by itself: no backup is deleted and no API token is cancelled unless you ask for it.
+
+### Fixed
+
+- **Strangers could block your sign-in over the internet.** Whoever knew a username could use up the wrong passwords
+  that the account may make over Tailscale Funnel. Now a browser that signed in there before has its own tries, one address
+  can use up only part of an account's tries, and codes of the second factor are counted apart from passwords. A browser that
+  never signed in there can still be refused during an attack from many addresses; your own network always works.
+- **API tokens kept working after a password change.** The form now offers to cancel them, and does unless you switch that
+  off. (API: `revoke_tokens` in `POST /me/password`; without it the tokens stay, as before.)
+- **The names of files in locked folders showed in some places**: the activity list, the audit log with its search and
+  exports, the dashboard and the lists of links. They now say "in a locked folder", also after the folder was deleted. Names
+  in locked folders that were deleted for good *before* this upgrade stay in the audit log.
+
+### New
+
+- **Backups that can open locked files are marked.** A backup made before you put a password on something can still open it
+  without the password. Admin → Backups and `fileparcel backup list` mark these backups, and you see how many there are when you
+  set a password. They are not deleted by themselves.
+- **A limit for full backups** (Admin → Backups, `backup.keep_full`): full backups hold every file and could fill the disk
+  under the other rules. It is off until you set it.
+- **A warning when the next full backup does not fit** on the disk, on the Backups page, on the dashboard and in
+  `fileparcel doctor`.
+
+### Good to know
+
+- Names, sizes and dates of locked files are still readable in the server's database file, for whoever runs the server. To
+  hide the names too, pack the folder into one `.zip` and lock that.
+
 ## v2 (2026-12-27)
 
 ### Read this before you upgrade

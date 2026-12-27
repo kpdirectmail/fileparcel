@@ -656,6 +656,34 @@ func TestDoctorBackupHealth(t *testing.T) {
 	}
 }
 
+// The next full backup does not fit on the disk: said before it fails.
+func TestDoctorBackupSpace(t *testing.T) {
+	te := newTestEnv(t, app.ModeNetwork)
+	base := te.backups.config
+	base.Enabled, base.ScheduleFull, base.FullBytes, base.FreeBytes = true, "0 4 * * 0", 16<<30, 15<<30
+	for _, tt := range []struct {
+		what string
+		mod  func(c *core.BackupConfig)
+		warn bool
+	}{
+		{"too little space", func(*core.BackupConfig) {}, true},
+		{"nothing free at all", func(c *core.BackupConfig) { c.FreeBytes = 0 }, true},
+		{"enough space", func(c *core.BackupConfig) { c.FreeBytes = 17 << 30 }, false},
+		{"unknown", func(c *core.BackupConfig) { c.FullBytes, c.FreeBytes = 0, 0 }, false},
+		{"no full backups scheduled", func(c *core.BackupConfig) { c.ScheduleFull = "" }, false},
+		{"schedules off", func(c *core.BackupConfig) { c.Enabled = false }, false},
+	} {
+		te.backups.config = base
+		tt.mod(&te.backups.config)
+		c := te.doctor("").find("backup.space")
+		if (c != nil) != tt.warn {
+			t.Errorf("%s: %+v", tt.what, c)
+		} else if c != nil && (c.Status != CheckWarn || !strings.Contains(c.Message, "16") || c.Hint == "" || c.Link == "") {
+			t.Errorf("%s: %+v", tt.what, c)
+		}
+	}
+}
+
 // A status that cannot be read never counts as "uses 2FA".
 func TestDoctorAdmin2FAUnreadable(t *testing.T) {
 	te := newTestEnv(t, app.ModeNetwork)

@@ -41,6 +41,8 @@ import {
 
 export const title = 'Backups';
 
+const OPENS_LOCKED = 'Made before a password was put on some files: whoever can restore it can open them without the password. Delete it once you no longer need it.';
+
 /** Cron presets for the schedule editor. */
 const CRON_PRESETS = [
   { value: '', label: 'Off' },
@@ -112,7 +114,8 @@ export async function mount(root, ctx) {
         render: (b) => h('span', { class: 'cluster' },
           stateBadge(b.state),
           b.verify_ok === true ? badge({ text: 'Verified', kind: 'success', icon: 'check', title: b.verified_at ? `Verified ${dateTime(b.verified_at)}` : '' }) : null,
-          b.verify_ok === false ? badge({ text: 'Verification failed', kind: 'danger', icon: 'alert-circle' }) : null),
+          b.verify_ok === false ? badge({ text: 'Verification failed', kind: 'danger', icon: 'alert-circle' }) : null,
+          b.holds_unlocked ? badge({ text: 'Opens locked files', kind: 'warning', icon: 'unlock', title: OPENS_LOCKED }) : null),
       },
       { key: 'enc', label: 'Encryption', hideBelow: 'md', render: (b) => (b.encryption === 'passphrase' ? 'Passphrase' : 'Key (age)') },
       {
@@ -143,6 +146,7 @@ export async function mount(root, ctx) {
       replace(listBody, 
         age > 8 ? alertEl('warning', newest ? `The last good backup is ${Math.floor(age)} days old`
           : backups.some((b) => b.state === 'ready') ? 'There is no good backup of this server yet' : 'There is no backup yet', 'Create one now and check that the schedule is on.') : null,
+        backups.some((b) => b.holds_unlocked) ? alertEl('info', 'Some backups can open files that are locked now', 'They were made before a password was put on some files: whoever can restore them can open these files without the password. They are marked in the list; delete them once you no longer need them.') : null,
         t.el);
     } catch (err) {
       if (err instanceof ApiError && err.aborted) return;
@@ -264,6 +268,7 @@ export async function mount(root, ctx) {
         ['Copied to', b.copied_to || null],
         ['Error', b.error ? h('span', { class: 'danger-text', text: b.error }) : null],
         ['Note', b.note || null],
+        ['Locked files', b.holds_unlocked ? OPENS_LOCKED : null],
       ]),
       actions: [{ label: 'Close', variant: 'primary' }],
     }).open();
@@ -383,6 +388,10 @@ export async function mount(root, ctx) {
   });
 
   // ------------------------------------------------------------------------------------------ config
+  /** The next full backup does not fit. @param {any} c */
+  const spaceAlert = (c) => (c.enabled && c.schedule_full && c.full_bytes > (c.free_bytes || 0)
+    ? alertEl('warning', 'The next full backup does not fit', `It needs about ${bytes(c.full_bytes)}, and ${bytes(c.free_bytes || 0)} are free. Delete old backups or keep fewer full ones.`) : null);
+
   /** The schedule and retention as text, for roles that may run backups but not configure them. */
   const drawConfigReadOnly = () => {
     const c = config;
@@ -390,8 +399,10 @@ export async function mount(root, ctx) {
     const when = (v) => (v ? CRON_PRESETS.find((p) => p.value === v)?.label || h('span', { class: 'mono', text: v }) : 'Off');
     /** @param {number} n @param {string} unit */
     const keep = (n, unit) => (Number(n) > 0 ? `${n} ${unit}` : null);
-    const rules = [keep(c.keep_last, 'newest'), keep(c.keep_daily, 'daily'), keep(c.keep_weekly, 'weekly'), keep(c.keep_monthly, 'monthly')].filter(Boolean);
+    const rules = [keep(c.keep_last, 'newest'), keep(c.keep_daily, 'daily'), keep(c.keep_weekly, 'weekly'), keep(c.keep_monthly, 'monthly'),
+      c.keep_full > 0 ? `at most ${c.keep_full} full` : null].filter(Boolean);
     replace(configBody,
+      spaceAlert(c),
       !c.enabled ? alertEl('warning', 'Scheduled backups are off', 'Only manual backups are made.') : null,
       kv([
         ['Scheduled backups', c.enabled ? 'On' : 'Off'],
@@ -418,17 +429,18 @@ export async function mount(root, ctx) {
     const kDaily = keep('Daily', 'keep_daily', c.keep_daily, 'one per day for this many days', 3650);
     const kWeekly = keep('Weekly', 'keep_weekly', c.keep_weekly, 'one per week for this many weeks', 520);
     const kMonthly = keep('Monthly', 'keep_monthly', c.keep_monthly, 'one per month for this many months', 1200);
+    const kFull = keep('Full backups at most', 'keep_full', c.keep_full, 'the newest of those the rules keep; 0 = no limit', 1000);
     const copyTo = field({ label: 'Also copy to', name: 'copy_to', value: c.copy_to || '', placeholder: '/mnt/usb/fileparcel-backups', help: 'Optional folder outside the FileParcel directory (e.g. a USB disk or network share mounted on the server).', attrs: { spellcheck: 'false' } });
     const f = form({
       fields: [
         enabled, meta, full,
         h('fieldset', { class: 'fieldset' }, h('legend', { class: 'fieldset-legend', text: 'Retention' }),
-          h('p', { class: 'muted text-sm', text: 'Only scheduled backups are pruned; 0 turns a rule off. With all four at 0 retention is off and nothing is pruned.' }),
-          h('div', { class: 'grid-keep' }, kLast.el, kDaily.el, kWeekly.el, kMonthly.el)),
+          h('p', { class: 'muted text-sm', text: 'Only scheduled backups are pruned; 0 turns a rule off. With all at 0 retention is off and nothing is pruned. A full backup holds every file: limit how many are kept so they do not fill the disk.' }),
+          h('div', { class: 'grid-keep' }, kLast.el, kDaily.el, kWeekly.el, kMonthly.el, kFull.el)),
         copyTo,
         // the retention inputs are laid out inside the fieldset above; these placeholder controls (hidden element,
         // real input) register them with form() so values, native validation and inline field errors still work
-      ].concat([kLast, kDaily, kWeekly, kMonthly].map((x) => /** @type {any} */ ({ ...x, el: h('span', { hidden: true }) }))),
+      ].concat([kLast, kDaily, kWeekly, kMonthly, kFull].map((x) => /** @type {any} */ ({ ...x, el: h('span', { hidden: true }) }))),
       submitLabel: 'Save schedule',
       submitIcon: 'check',
       onSubmit: async (v) => {
@@ -441,11 +453,14 @@ export async function mount(root, ctx) {
           keep_daily: Number(v.keep_daily) || 0,
           keep_weekly: Number(v.keep_weekly) || 0,
           keep_monthly: Number(v.keep_monthly) || 0,
+          keep_full: Number(v.keep_full) || 0,
           copy_to: String(v.copy_to).trim(),
         };
         delete body.has_identity;
         delete body.identity_recipient;
         delete body.has_passphrase;
+        delete body.full_bytes;
+        delete body.free_bytes;
         delete body.passphrase;
         await api.put('/admin/backups/config', body);
         toast.success('Backup schedule saved');
@@ -453,6 +468,7 @@ export async function mount(root, ctx) {
       },
     });
     replace(configBody, 
+      spaceAlert(c),
       !c.enabled ? alertEl('warning', 'Scheduled backups are off', 'Only manual backups are made.') : null,
       f.el);
   };
@@ -586,6 +602,8 @@ export async function mount(root, ctx) {
         delete body.has_identity;
         delete body.identity_recipient;
         delete body.has_passphrase;
+        delete body.full_bytes;
+        delete body.free_bytes;
         delete body.passphrase;
         if (v.encryption === 'x25519') {
           const list = String(v.recipients).split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);

@@ -166,7 +166,8 @@ const shareCols = `s.id, s.kind, s.node_id, s.created_by, s.token_hash, s.token_
 	s.password_hash, s.password_version, s.allow_download, s.allow_preview, s.allow_upload, s.require_uploader_name,
 	s.upload_max_file_bytes, s.upload_quota_bytes, s.upload_used_bytes, s.max_downloads, s.download_count,
 	s.expires_at, s.notify_owner, s.disabled_at, s.created_at, s.updated_at, s.last_access_at,
-	s.via_admin, n.name, n.kind, n.trashed_at, u.username, u.display_name, u.status`
+	s.via_admin, n.name, n.kind, n.trashed_at, u.username, u.display_name, u.status,
+	n.lock_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM node_locks nl WHERE nl.node_id = n.id)`
 
 const shareFrom = ` FROM shares s LEFT JOIN nodes n ON n.id = s.node_id LEFT JOIN users u ON u.id = s.created_by`
 
@@ -176,6 +177,7 @@ type row struct {
 	tokenEnc    string
 	nodeTrashed bool
 	ownerStatus string
+	nameHidden  bool // the item is in a folder locked with a password
 }
 
 func scanShare(sc scanner) (*row, error) {
@@ -192,7 +194,7 @@ func scanShare(sc scanner) (*row, error) {
 		&pw, &s.PasswordVersion, &s.AllowDownload, &s.AllowPreview, &s.AllowUpload, &s.RequireUploaderName,
 		&maxFile, &quota, &s.UploadUsedBytes, &maxDl, &s.DownloadCount,
 		&exp, &s.NotifyOwner, &dis, &created, &updated, &lastAcc,
-		&s.ViaAdmin, &nodeName, &nodeKind, &trashed, &uname, &dname, &ustatus); err != nil {
+		&s.ViaAdmin, &nodeName, &nodeKind, &trashed, &uname, &dname, &ustatus, &r.nameHidden); err != nil {
 		return nil, err
 	}
 	s.Title, s.Message, s.PasswordHash = title.String, message.String, pw.String
@@ -283,6 +285,11 @@ func (svc *Service) finish(r *row, withURL bool) *core.Share {
 	// unavailable rather than silently as active. The third, the creator's
 	// access to the item, needs a query: markUnavailable.
 	s.Unavailable = r.nodeTrashed || r.ownerStatus != core.UserActive
+	// Nobody sees what a locked folder contains without the password (DESIGN
+	// §7.9), and such a link does not open for anybody (markUnavailable).
+	if r.nameHidden {
+		s.NodeName, s.NameHidden = "", true
+	}
 	if withURL {
 		s.URL = svc.url(r)
 	}
@@ -835,7 +842,7 @@ func (svc *Service) Update(ctx context.Context, p *core.Principal, id string, in
 		}
 		// kind and disabled let the activity feeds say "Closed the file
 		// request" rather than "Changed the link" (web components/activity.js).
-		details := map[string]any{"fields": maskFields(fields), "owner": s.CreatedBy, "kind": s.Kind}
+		details := map[string]any{"fields": maskFields(fields), "owner": s.CreatedBy, "kind": s.Kind, "node": s.NodeID}
 		if slices.Contains(changed, "disabled_at") {
 			details["disabled"] = *in.Disabled
 		}

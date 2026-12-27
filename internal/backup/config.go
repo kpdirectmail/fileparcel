@@ -28,6 +28,7 @@ func (s *Service) Config(ctx context.Context) (*core.BackupConfig, error) {
 		KeepDaily:     int(st.Int(SettingKeepDaily)),
 		KeepWeekly:    int(st.Int(SettingKeepWeekly)),
 		KeepMonthly:   int(st.Int(SettingKeepMonthly)),
+		KeepFull:      int(st.Int(SettingKeepFull)),
 		Encryption:    st.String(SettingEncryption),
 		Recipients:    st.Strings(SettingRecipients),
 		CopyTo:        copyToDir(st.String(SettingCopyTo)),
@@ -45,6 +46,7 @@ func (s *Service) Config(ctx context.Context) (*core.BackupConfig, error) {
 			c.IdentityRecipient = own
 		}
 	}
+	c.FullBytes, c.FreeBytes = s.fullSpace(ctx)
 	return c, nil
 }
 
@@ -65,7 +67,8 @@ func (s *Service) SetConfig(ctx context.Context, by *core.Principal, c core.Back
 	for _, v := range []struct {
 		field string
 		n     int
-	}{{"keep_last", c.KeepLast}, {"keep_daily", c.KeepDaily}, {"keep_weekly", c.KeepWeekly}, {"keep_monthly", c.KeepMonthly}} {
+	}{{"keep_last", c.KeepLast}, {"keep_daily", c.KeepDaily}, {"keep_weekly", c.KeepWeekly}, {"keep_monthly", c.KeepMonthly},
+		{"keep_full", c.KeepFull}} {
 		if v.n < 0 {
 			return core.Invalid(v.field, "must not be negative")
 		}
@@ -127,6 +130,7 @@ func (s *Service) SetConfig(ctx context.Context, by *core.Principal, c core.Back
 	put(SettingKeepDaily, c.KeepDaily)
 	put(SettingKeepWeekly, c.KeepWeekly)
 	put(SettingKeepMonthly, c.KeepMonthly)
+	put(SettingKeepFull, c.KeepFull)
 	put(SettingEncryption, c.Encryption)
 	put(SettingRecipients, recips)
 	put(SettingCopyTo, copyToDir(c.CopyTo))

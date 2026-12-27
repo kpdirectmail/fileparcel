@@ -91,6 +91,9 @@ func Meta(r *http.Request) core.ReqMeta {
 	if in := core.IngressFrom(r.Context()); in != nil {
 		m.Ingress = in.Kind
 	}
+	if c, err := r.Cookie(core.BrowserCookieName); err == nil {
+		m.Browser = c.Value
+	}
 	return m
 }
 

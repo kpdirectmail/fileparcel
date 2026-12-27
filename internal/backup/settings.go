@@ -22,6 +22,7 @@ const (
 	SettingKeepDaily    = "backup.keep_daily"
 	SettingKeepWeekly   = "backup.keep_weekly"
 	SettingKeepMonthly  = "backup.keep_monthly"
+	SettingKeepFull     = "backup.keep_full"
 	SettingEncryption   = "backup.encryption"
 	SettingRecipients   = "backup.recipients"
 	SettingIdentity     = "backup.identity"
@@ -58,7 +59,7 @@ func init() {
 	settings.Register(settings.Def{
 		Key: SettingKeepLast, Section: "backup", Order: 40, Type: settings.TypeInt, Default: 7, Min: 0, Max: 1000,
 		Label:       "Keep last",
-		Description: "Retention: always keep this many most recent scheduled backups (per scope). 0 = ignore this rule; with all four keep_* values at 0 retention is off and no backup is pruned." + scopeNote,
+		Description: "Retention: always keep this many most recent scheduled backups (per scope). 0 = ignore this rule; with all four of these at 0 retention is off and no backup is pruned (a limit for full backups still applies)." + scopeNote,
 	})
 	settings.Register(settings.Def{
 		Key: SettingKeepDaily, Section: "backup", Order: 50, Type: settings.TypeInt, Default: 7, Min: 0, Max: 3650,
@@ -74,6 +75,12 @@ func init() {
 		Key: SettingKeepMonthly, Section: "backup", Order: 70, Type: settings.TypeInt, Default: 6, Min: 0, Max: 1200,
 		Label:       "Keep monthly",
 		Description: "Retention: keep the newest backup of each of this many most recent months. 0 = ignore this rule (see Keep last)." + scopeNote,
+	})
+	settings.Register(settings.Def{
+		Key: SettingKeepFull, Section: "backup", Order: 75, Type: settings.TypeInt, Default: 0, Min: 0, Max: 1000,
+		Label: "Keep at most this many full backups",
+		Description: "Retention: a full backup holds every file, so a few of them can fill the disk. When set, only this many of the full backups that " +
+			"the rules above keep stay, the newest first; one that failed verification does not count. 0 = no limit besides the rules above." + scopeNote,
 	})
 	settings.Register(settings.Def{
 		Key: SettingEncryption, Section: "backup", Order: 80, Type: settings.TypeEnum, Default: "x25519",

@@ -24,6 +24,10 @@ type NodeLock struct {
 	// itself at OpenUntil unless the content is used before.
 	Open      bool       `json:"open"`
 	OpenUntil *time.Time `json:"open_until,omitempty"`
+	// OlderBackups counts the backups of this server that were made before
+	// the password was set and can still open the content without it
+	// (NodeLock only).
+	OlderBackups int `json:"older_backups,omitempty"`
 }
 
 // LockInput sets a password (POST /nodes/{id}/lock).

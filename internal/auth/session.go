@@ -277,6 +277,9 @@ func (s *Service) Authenticate(r *http.Request) (*core.Principal, error) {
 	}
 	p.IP = s.clientIP(r)
 	p.UserAgent = r.UserAgent()
+	if c, err := r.Cookie(core.BrowserCookieName); err == nil {
+		p.Browser = c.Value
+	}
 	s.applyIngress(r, p)
 	return p, nil
 }
@@ -455,13 +458,17 @@ func (s *Service) RevokeSession(ctx context.Context, by *core.Principal, userID,
 }
 
 // RevokeAllSessions implements core.Auth: revokes every session of userID
-// except exceptID ("" = all).
+// except exceptID ("" = all) and forgets the browsers it signed in with over
+// Funnel, except by's own.
 func (s *Service) RevokeAllSessions(ctx context.Context, by *core.Principal, userID, exceptID string) error {
 	if err := s.authorizeFor(ctx, by, userID, core.ActSessionRevoke); err != nil {
 		return err
 	}
 	now := s.now()
 	err := s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := forgetBrowsers(ctx, tx, userID, ownBrowser(by, userID)); err != nil {
+			return err
+		}
 		n, err := revokeUserSessions(ctx, tx, userID, exceptID, now)
 		if err != nil || n == 0 {
 			return err

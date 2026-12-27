@@ -285,6 +285,12 @@ func (s *Service) pruneBatch(ctx context.Context, beforeMs int64) (int, error) {
 		if err != nil {
 			return err
 		}
+		// Entries about an item end with its deletion: once all from before
+		// that are gone, nothing names it any more (hiddenRow).
+		if _, err := tx.ExecContext(ctx, `DELETE FROM hidden_names WHERE deleted_at < COALESCE((SELECT min(at) FROM audit_log), ?)`,
+			beforeMs); err != nil {
+			return err
+		}
 		n, _ := res.RowsAffected()
 		deleted = int(n)
 		if err := setMeta(ctx, tx, metaAnchorSeq, strconv.FormatInt(end, 10)); err != nil {

@@ -154,6 +154,10 @@ an adversary with far more bandwidth than the server.
 - Session cookie `__Host-fp_session`: 256-bit random, `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`; only
   its SHA-256 is stored. Rotated on sign-in completion, elevation and password change (fixation-safe).
   Idle timeout and absolute lifetime; password changes revoke other sessions; users can revoke sessions.
+  API tokens are independent of the password: the password form offers to cancel them with it.
+- Browser cookie `__Host-fp_browser`: 256-bit random, `Secure`, `HttpOnly`, `SameSite=Strict`, 180 days, only
+  its SHA-256 is stored. Set after a completed sign-in over Tailscale Funnel. It signs nobody in; it only gives
+  that browser its own allowance of wrong passwords, so that strangers cannot keep its owner out.
 - CSRF: `http.CrossOriginProtection` (Fetch metadata / Origin) **and** a per-session token
   (`X-FP-CSRF`, an HMAC of the session) on every unsafe cookie-authenticated request. Bearer tokens and
   the admin socket are not cookie-based and therefore exempt.
@@ -241,7 +245,8 @@ overwritten before deletion on purge.
 - HMAC-chained audit log of all security-relevant actions (sign-ins, failures and lockouts, 2FA changes,
   users, groups, invitations, sessions, tokens, file operations incl. downloads, shares and share password
   failures, settings, network policy, certificates, keys, backups, system start/stop/restart), verifiable
-  with `fileparcel audit verify`, with authenticated checkpoints across pruning.
+  with `fileparcel audit verify`, with authenticated checkpoints across pruning. What is inside a folder with a
+  password is listed, searched and exported without its name.
 - Logs never contain passwords, tokens, keys, share passwords or TOTP secrets; request ids tie log lines to
   audit entries.
 
@@ -280,7 +285,14 @@ overwritten before deletion on purge.
 
 ## Residual risks and limitations
 
-- **Metadata is not encrypted at rest** (names, sizes, dates, users, audit log). Use full-disk encryption.
+- **Metadata is not encrypted at rest** (names, sizes, dates, users, audit log). Use full-disk encryption. That
+  includes the names inside folders with a password: the app hides them, but whoever can read the database file (or
+  `logs/audit.jsonl`, when `audit.mirror_jsonl` is on) can read them. To hide the names too, pack the folder into one `.zip` and lock that.
+- **Backups made before a password lock** open the content without the password for whoever can restore them.
+  They are marked on the Backups page and in `fileparcel backup list`; delete them when you no longer need them.
+- **Sign-in over Tailscale Funnel can be blocked for new browsers.** Whoever knows a username can use up the wrong
+  passwords that its account may make from the internet, from many addresses at once. Browsers that signed in there
+  before, the local network and the tailnet are not affected.
 - **Plain key mode** stores the master key on the same disk as the data: it protects backups and copies of
   the data directory that do not include `keys/`, not a stolen disk. Use sealed mode (or full-disk
   encryption) against disk theft; note that a sealed server needs a manual unlock after every restart.

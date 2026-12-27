@@ -10,10 +10,10 @@
  * @module pages/settings/common
  */
 import { h, icon, append } from '../../core/dom.js';
-import { api, setCsrf, ApiError } from '../../core/api.js';
+import { api, setCsrf, ApiError, itemsOf } from '../../core/api.js';
 import { session, refreshMe } from '../../core/store.js';
 import { pageHeader } from '../../components/page-header.js';
-import { field } from '../../components/field.js';
+import { field, toggle } from '../../components/field.js';
 import { form } from '../../components/form.js';
 import { toast } from '../../components/toast.js';
 import { SETTINGS_NAV } from '../../nav.js';
@@ -85,8 +85,9 @@ export function savePrefs(patch) {
 }
 
 /**
- * Password change form (POST /me/password {current_password, new_password}). Changing the password signs out every
- * other session and rotates this one (the CSRF token is refreshed afterwards).
+ * Password change form (POST /me/password {current_password, new_password, revoke_tokens?}). Changing the password
+ * signs out every other session and rotates this one (the CSRF token is refreshed afterwards). When the account has
+ * API tokens it also offers to cancel them.
  * @param {{onDone?: () => void, autofocus?: boolean}} [o]
  * @returns {ReturnType<typeof form>}
  */
@@ -114,8 +115,23 @@ export function passwordForm(o = {}) {
   // a hidden username field lets password managers attach the new password to the right account
   const hiddenUser = h('input', { class: 'sr-only', attrs: { type: 'text', autocomplete: 'username', tabindex: '-1', 'aria-hidden': 'true', readonly: true }, value: user.username || '' });
 
+  // API tokens keep working after a password change unless they are cancelled with it: offered, and on, once the
+  // account is known to have some (the switch stays out of the form while there are none)
+  const tokens = toggle({ label: 'Also cancel my API tokens', name: 'revoke_tokens', checked: false, help: 'Programs that use them lose access.' });
+  tokens.el.hidden = true;
+  api.get('/me/tokens', { handle: false }).then((res) => {
+    const now = Date.now();
+    const live = itemsOf(res).filter((/** @type {any} */ t) => !t.revoked_at && (!t.expires_at || new Date(t.expires_at).getTime() > now)).length;
+    if (!live) return;
+    const text = tokens.el.querySelector('.field-help');
+    if (text) text.textContent = `You have ${live} API ${live === 1 ? 'token' : 'tokens'}. Programs that use ${live === 1 ? 'it' : 'them'} lose access. Switch this off only if you are sure nobody else knows ${live === 1 ? 'it' : 'them'}.`;
+    tokens.input.checked = true;
+    tokens.input.defaultChecked = true;
+    tokens.el.hidden = false;
+  }, () => { /* tokens stay as they are; Settings → API tokens lists them */ });
+
   const f = form({
-    fields: [hiddenUser, current, next, again],
+    fields: [hiddenUser, current, next, again, tokens],
     submitLabel: 'Change password',
     submitIcon: 'key',
     onSubmit: async (v) => {
@@ -123,11 +139,12 @@ export function passwordForm(o = {}) {
       if (v.new_password === v.current_password) throw new ApiError(422, 'invalid', 'Choose a password that is different from the current one.', 'new_password');
       const est = estimate(v.new_password, { userInputs: [user.username, user.display_name, user.email] });
       if (est.score < 2) throw new ApiError(422, 'invalid', est.warning || 'Please choose a stronger password.', 'new_password');
+      const cancel = !tokens.el.hidden && !!v.revoke_tokens;
       /** @type {any} */
       let res;
       try {
         // handle: false — a wrong current password may be answered with 401, which must not bounce to /login
-        res = await api.post('/me/password', { current_password: v.current_password, new_password: v.new_password }, { handle: false });
+        res = await api.post('/me/password', { current_password: v.current_password, new_password: v.new_password, revoke_tokens: cancel || undefined }, { handle: false });
       } catch (err) {
         if (err instanceof ApiError && (err.status === 401 || err.status === 403) && !err.field) {
           throw new ApiError(err.status, err.code, 'Your current password is not correct.', 'current_password');
@@ -141,7 +158,8 @@ export function passwordForm(o = {}) {
       await refreshMe();
       const me = /** @type {any} */ (session.peek());
       if (me?.user) session.value = { ...me, user: { ...me.user, must_change_password: false } };
-      toast.success('Password changed. Your other sessions were signed out.');
+      if (cancel) tokens.el.hidden = true;
+      toast.success(`Password changed. Your other sessions were signed out${cancel ? ' and your API tokens cancelled' : ''}.`);
       o.onDone?.();
     },
   });

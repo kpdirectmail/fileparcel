@@ -106,8 +106,10 @@ func filter(q core.AuditQuery) (string, []any, error) {
 			return "", nil, core.Invalid("q", "search text is too long")
 		}
 		p := "%" + likeEscape(t) + "%"
-		conds = append(conds, `(actor_name LIKE ? ESCAPE '\' OR target_name LIKE ? ESCAPE '\' OR target_id = ? OR ip = ?)`)
-		args = append(args, p, p, t, t)
+		// A hidden name is not found either, or searching would guess it.
+		conds = append(conds, `(actor_name LIKE ? ESCAPE '\' OR target_id = ? OR ip = ?
+			OR (target_name LIKE ? ESCAPE '\' AND NOT `+hiddenRow+`))`)
+		args = append(args, p, t, t, p)
 	}
 	if len(conds) == 0 {
 		return "1=1", nil, nil
@@ -140,7 +142,7 @@ func (s *Service) page(ctx context.Context, where string, args []any, desc bool,
 		a = append(a, after)
 	}
 	a = append(a, limit)
-	rows, err := s.env.DB.Query(ctx, `SELECT `+rowCols+` FROM audit_log WHERE `+where+
+	rows, err := s.env.DB.Query(ctx, `SELECT `+rowCols+`, `+hiddenRow+` FROM audit_log WHERE `+where+
 		` ORDER BY seq `+order+` LIMIT ?`, a...)
 	if err != nil {
 		return nil, err
@@ -148,10 +150,12 @@ func (s *Service) page(ctx context.Context, where string, args []any, desc bool,
 	defer rows.Close()
 	var out []*row
 	for rows.Next() {
-		r, err := scanRow(rows)
+		hidden := false
+		r, err := scanRow(rows, &hidden)
 		if err != nil {
 			return nil, err
 		}
+		r.hidden = hidden
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -160,7 +164,8 @@ func (s *Service) page(ctx context.Context, where string, args []any, desc bool,
 // Query lists audit rows matching q, newest first by default (Sort "oldest"
 // reverses), keyset-paginated by seq. Action matches exactly, or as a prefix
 // when it ends with "." or ".*"; Q searches actor/target names and matches
-// target ids and IPs exactly.
+// target ids and IPs exactly. Names of what is in a locked folder are hidden
+// (hiddenRow).
 func (s *Service) Query(ctx context.Context, q core.AuditQuery) (core.Page[core.AuditRecord], error) {
 	where, args, err := filter(q)
 	if err != nil {
@@ -188,7 +193,7 @@ func (s *Service) Query(ctx context.Context, q core.AuditQuery) (core.Page[core.
 	}
 	items := make([]core.AuditRecord, len(rows))
 	for i, r := range rows {
-		items[i] = r.record()
+		items[i] = r.shown()
 	}
 	return core.NewPage(items, next), nil
 }
@@ -219,7 +224,8 @@ func csvSafe(s string) string {
 // Export streams every row matching q (filters only; Cursor/Limit are
 // ignored) in chronological order as "csv" (with a header row, formula
 // injection neutralized) or "jsonl" (one JSON object per line). Both include
-// the chain hashes in hex.
+// the chain hashes in hex, which cover the entry as it is stored: they cannot
+// be recomputed for one whose names are hidden (Verify checks the log itself).
 func (s *Service) Export(ctx context.Context, q core.AuditQuery, format string, w io.Writer) error {
 	switch format {
 	case FormatCSV, FormatJSONL:
@@ -250,15 +256,19 @@ func (s *Service) Export(ctx context.Context, q core.AuditQuery, format string, 
 			return err
 		}
 		for _, r := range rows {
+			shown := r.shown()
 			if cw != nil {
+				if shown.NameHidden {
+					shown.TargetName = hiddenText
+				}
 				rec := []string{strconv.FormatInt(r.seq, 10), r.id, db.FromMs(r.at).Format(time.RFC3339Nano),
 					csvSafe(r.actorID), csvSafe(r.actorName), csvSafe(r.actorVia), csvSafe(r.ip), csvSafe(r.userAgent),
 					csvSafe(r.requestID), csvSafe(r.action), r.outcome, csvSafe(r.targetType), csvSafe(r.targetID),
-					csvSafe(r.targetName), csvSafe(r.details), hex.EncodeToString(r.prevHash), hex.EncodeToString(r.hash)}
+					csvSafe(shown.TargetName), csvSafe(string(shown.Details)), hex.EncodeToString(r.prevHash), hex.EncodeToString(r.hash)}
 				if err := cw.Write(rec); err != nil {
 					return err
 				}
-			} else if err := enc.Encode(exportRecord{AuditRecord: r.record(),
+			} else if err := enc.Encode(exportRecord{AuditRecord: shown,
 				PrevHash: hex.EncodeToString(r.prevHash), Hash: hex.EncodeToString(r.hash)}); err != nil {
 				return err
 			}

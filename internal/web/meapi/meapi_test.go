@@ -571,6 +571,28 @@ func TestPasswordChange(t *testing.T) {
 	}
 }
 
+// TestPasswordChangeCancelsTokens: API tokens end with the password only when
+// asked for.
+func TestPasswordChangeCancelsTokens(t *testing.T) {
+	e, h := server(t)
+	e.AddUser(t, "tess", pw, core.RoleMember)
+	c := newClient(t, h)
+	c.login("tess", pw)
+	created := decode[core.TokenCreated](t, c.do(http.MethodPost, "/me/tokens", core.TokenInput{Name: "cli", Scopes: []string{core.ScopeFilesRead}}), http.StatusCreated)
+	script := newClient(t, h)
+	script.bearer = created.Secret
+	change := func(from, to string, body map[string]any) {
+		t.Helper()
+		body["current_password"], body["new_password"] = from, to
+		c.csrf = decode[core.LoginResult](t, c.do(http.MethodPost, "/me/password", body), http.StatusOK).CSRF
+	}
+	change(pw, newPW, map[string]any{})
+	decode[core.Me](t, script.do(http.MethodGet, "/me", nil), http.StatusOK)
+	change(newPW, pw, map[string]any{"revoke_tokens": true})
+	errCode(t, script.do(http.MethodGet, "/me", nil), http.StatusUnauthorized, "unauthorized")
+	decode[core.Me](t, c.do(http.MethodGet, "/me", nil), http.StatusOK)
+}
+
 func TestPasswordChangeRateLimit(t *testing.T) {
 	e, h := server(t)
 	e.AddUser(t, "rhea", pw, core.RoleMember)

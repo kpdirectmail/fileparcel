@@ -67,7 +67,7 @@ func renderBackups(w io.Writer, list []core.Backup) error {
 				ver += " " + HumanTime(*b.VerifiedAt)
 			}
 		}
-		row := []any{b.ID, b.CreatedAt, b.Scope, b.State, HumanBytes(b.Size), b.Trigger, ver, Truncate(b.Note, 30)}
+		row := []any{b.ID, b.CreatedAt, b.Scope, b.State, HumanBytes(b.Size), b.Trigger, ver, backupNote(&b)}
 		if errs {
 			row = append(row, Truncate(b.Error, 40))
 		}
@@ -99,7 +99,18 @@ func renderBackup(w io.Writer, b *core.Backup) error {
 	}
 	kv.Add("Copied to", b.CopiedTo)
 	kv.Add("Error", b.Error)
+	if b.HoldsUnlocked {
+		kv.Add("Locked files", "made before files in it were locked with a password: restoring it opens them without the password")
+	}
 	return kv.Render(w)
+}
+
+// backupNote is the NOTE column of "backup list".
+func backupNote(b *core.Backup) string {
+	if !b.HoldsUnlocked {
+		return Truncate(b.Note, 30)
+	}
+	return strings.TrimSuffix("opens files locked since; "+Truncate(b.Note, 30), "; ")
 }
 
 // getBackup fetches one backup.
@@ -509,9 +520,10 @@ func newBackupPruneCmd() *cobra.Command {
 		Use:   "prune",
 		Short: "Delete old automatic backups by the retention rules",
 		Long: `Apply the retention rules now (backup.keep_last, keep_daily, keep_weekly,
-keep_monthly; see "fileparcel backup config") and delete the automatic backups
-they do not keep. Manual, imported, pre-upgrade and final backups stay until
-you delete them. This also runs after every automatic backup.`,
+keep_monthly and keep_full; see "fileparcel backup config") and delete the
+automatic backups they do not keep. Manual, imported, pre-upgrade and
+final backups stay until you delete them. This also runs after every
+automatic backup.`,
 		Example: `  fileparcel backup prune
   fileparcel backup prune --json`,
 		Args: cobra.NoArgs,
@@ -749,6 +761,12 @@ func renderBackupConfig(w io.Writer, cfg *core.BackupConfig) error {
 	kv.Add("Metadata schedule", cronText(cfg.ScheduleMeta))
 	kv.Add("Full schedule", cronText(cfg.ScheduleFull))
 	kv.Add("Keep", fmt.Sprintf("last %d, daily %d, weekly %d, monthly %d", cfg.KeepLast, cfg.KeepDaily, cfg.KeepWeekly, cfg.KeepMonthly))
+	if cfg.KeepFull > 0 {
+		kv.Add("Full backups", fmt.Sprintf("at most %d", cfg.KeepFull))
+	}
+	if cfg.FullBytes > 0 {
+		kv.Add("Next full backup", fmt.Sprintf("about %s, %s free", HumanBytes(cfg.FullBytes), HumanBytes(cfg.FreeBytes)))
+	}
 	kv.Add("Encryption", cfg.Encryption)
 	kv.Add("Recipients", strings.Join(cfg.Recipients, ", "))
 	kv.Add("Identity stored", cfg.HasIdentity)
@@ -792,7 +810,7 @@ copies go.`,
 			})
 		},
 	}
-	var keepLast, keepDaily, keepWeekly, keepMonthly int
+	var keepLast, keepDaily, keepWeekly, keepMonthly, keepFull int
 	var encryption, copyTo string
 	var recipients []string
 	var pwStdin bool
@@ -805,18 +823,19 @@ passphrase needs a passphrase (--passphrase-stdin / --passphrase-file or a
 prompt); x25519 uses the recipients (see "fileparcel backup identity").
 
 ` + elevationNote,
-		Example: `  fileparcel backup config set --keep-last 10 --keep-daily 14
+		Example: `  fileparcel backup config set --keep-last 10 --keep-daily 14 --keep-full 3
   fileparcel backup config set --encryption passphrase --passphrase-file /root/fp-backup.pass
   fileparcel backup config set --recipient age1… --recipient age1…
   fileparcel backup config set --copy-to ""`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			f := cmd.Flags()
-			if !anyChanged(f, "keep-last", "keep-daily", "keep-weekly", "keep-monthly", "encryption", "recipient", "copy-to",
+			if !anyChanged(f, "keep-last", "keep-daily", "keep-weekly", "keep-monthly", "keep-full", "encryption", "recipient", "copy-to",
 				"passphrase-stdin", "passphrase-file") {
 				return UsageError("nothing to change; see \"fileparcel backup config set --help\"")
 			}
-			for name, v := range map[string]int{"keep-last": keepLast, "keep-daily": keepDaily, "keep-weekly": keepWeekly, "keep-monthly": keepMonthly} {
+			for name, v := range map[string]int{"keep-last": keepLast, "keep-daily": keepDaily, "keep-weekly": keepWeekly,
+				"keep-monthly": keepMonthly, "keep-full": keepFull} {
 				if f.Changed(name) && v < 0 {
 					return UsageError("--%s must not be negative", name)
 				}
@@ -840,6 +859,9 @@ prompt); x25519 uses the recipients (see "fileparcel backup identity").
 				}
 				if f.Changed("keep-monthly") {
 					cfg.KeepMonthly = keepMonthly
+				}
+				if f.Changed("keep-full") {
+					cfg.KeepFull = keepFull
 				}
 				if f.Changed("encryption") {
 					cfg.Encryption = encryption
@@ -880,6 +902,7 @@ prompt); x25519 uses the recipients (see "fileparcel backup identity").
 	sf.IntVar(&keepDaily, "keep-daily", 0, "keep one backup per day for this many days (scheduled backups only)")
 	sf.IntVar(&keepWeekly, "keep-weekly", 0, "keep one backup per week for this many weeks (scheduled backups only)")
 	sf.IntVar(&keepMonthly, "keep-monthly", 0, "keep one backup per month for this many months (scheduled backups only)")
+	sf.IntVar(&keepFull, "keep-full", 0, "of the full backups these rules keep, keep only this many newest (0 = all; scheduled backups only)")
 	sf.StringVar(&encryption, "encryption", "", "x25519 (age recipients) or passphrase")
 	sf.StringArrayVar(&recipients, "recipient", nil, "age recipient (age1…); repeat for several; replaces the list")
 	sf.StringVar(&copyTo, "copy-to", "", `also copy every backup to this absolute directory ("" = off)`)

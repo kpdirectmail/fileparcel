@@ -441,7 +441,7 @@ func (s *Service) writeArchive(ctx context.Context, hdr Header, name string, pla
 		}
 	}
 	hdr.MKID, hdr.DBSize, hdr.BlobBytes = snapKeys.mkID, dbSize, blobBytes
-	need := dbSize + blobBytes + 64<<20
+	need := dbSize + blobBytes + archiveSlack
 	if free, ok := diskFree(hm.BackupsDir()); ok && free < need {
 		return nil, core.Errorf(core.ErrQuota, "not enough free disk space for the backup (needs about %s, %s free)",
 			humanBytes(need), humanBytes(free))
@@ -597,6 +597,9 @@ func (s *Service) snapshot(ctx context.Context, path string) error {
 // snapshot keeps on top of its estimated size (a variable so tests can raise it).
 var snapshotSlack int64 = 64 << 20
 
+// archiveSlack is the same for the archive.
+const archiveSlack = 64 << 20
+
 // snapshotSize estimates what a snapshot of the live database writes: the
 // pages in use (VACUUM INTO drops the free ones), as the committed state
 // including the WAL shows them. When that cannot be read, the size of the
@@ -615,6 +618,19 @@ func (s *Service) snapshotSize(ctx context.Context) int64 {
 		}
 	}
 	return n
+}
+
+// fullSpace is about how much space a full backup made now would take and how
+// much is free in the backups directory (0, 0 when unknown).
+func (s *Service) fullSpace(ctx context.Context) (need, free int64) {
+	free, ok := diskFree(s.env.Home.BackupsDir())
+	if !ok {
+		return 0, 0
+	}
+	if err := s.env.DB.QueryRow(ctx, `SELECT COALESCE(SUM(stored_size), 0) FROM blobs WHERE state = 'ready'`).Scan(&need); err != nil {
+		return 0, 0
+	}
+	return need + s.snapshotSize(ctx) + archiveSlack, free
 }
 
 // keyState identifies the key material a database belongs to: the master

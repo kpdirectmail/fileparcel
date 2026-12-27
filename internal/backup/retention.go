@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"fileparcel/internal/core"
@@ -14,8 +16,13 @@ import (
 // Policy is a GFS (grandfather-father-son) retention policy. A backup is
 // kept when it is among the Last newest, or the newest of one of the Daily
 // newest days, Weekly newest ISO weeks or Monthly newest months (local time).
+//
+// Full caps the full backups that these rules keep (0 = no cap): a full
+// backup holds every file, so what is right for the small metadata backups
+// can fill the disk. It is applied by Prune, not by Keep.
 type Policy struct {
 	Last, Daily, Weekly, Monthly int
+	Full                         int
 }
 
 // Disabled reports whether the policy keeps everything (all counts zero).
@@ -91,6 +98,34 @@ func (s *Service) policy() Policy {
 		Daily:   int(st.Int(SettingKeepDaily)),
 		Weekly:  int(st.Int(SettingKeepWeekly)),
 		Monthly: int(st.Int(SettingKeepMonthly)),
+		Full:    int(st.Int(SettingKeepFull)),
+	}
+}
+
+// capFull takes all but the newest n of the kept backups out of keep. One
+// that failed verification does not count: it must not push out a good one.
+// n <= 0 changes nothing.
+func capFull(list []*core.Backup, keep map[string]bool, n int) {
+	if n <= 0 {
+		return
+	}
+	sorted := slices.Clone(list)
+	slices.SortStableFunc(sorted, func(a, b *core.Backup) int {
+		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(b.ID, a.ID)
+	})
+	good := 0
+	for _, b := range sorted {
+		if !keep[b.ID] {
+			continue
+		}
+		if good >= n {
+			delete(keep, b.ID)
+		} else if b.VerifyOK == nil || *b.VerifyOK {
+			good++
+		}
 	}
 }
 
@@ -146,13 +181,16 @@ func (s *Service) Prune(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("backup: prune: %w", err)
 	}
 	var victims []*core.Backup
-	if !pol.Disabled() {
-		for _, list := range byScope {
+	if !pol.Disabled() || pol.Full > 0 {
+		for scope, list := range byScope {
 			items := make([]Item, len(list))
 			for i, b := range list {
 				items[i] = Item{ID: b.ID, CreatedAt: b.CreatedAt}
 			}
 			keep := pol.Keep(items, time.Local)
+			if scope == core.BackupFull {
+				capFull(list, keep, pol.Full)
+			}
 			for _, b := range list {
 				if !keep[b.ID] {
 					victims = append(victims, b)

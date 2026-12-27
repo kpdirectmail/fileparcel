@@ -357,7 +357,7 @@ func (h *handlers) password(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if err := h.d.Auth.ChangePassword(ctx, p, in.CurrentPassword, in.NewPassword); err != nil {
+	if err := h.d.Auth.ChangePassword(ctx, p, in); err != nil {
 		if errors.Is(err, core.ErrRateLimited) && w.Header().Get("Retry-After") == "" {
 			w.Header().Set("Retry-After", "60")
 		}

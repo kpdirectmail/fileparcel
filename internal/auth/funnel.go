@@ -32,16 +32,23 @@ import (
 //     multi-use link does not), and the enrollment itself needs step-up.
 //   - Wrong passwords and second-factor codes over Funnel never count
 //     towards the account lockout (Users.RecordLoginFailure), so nobody on
-//     the internet can lock an account out of the LAN. They take a token of
-//     the per-account bucket ratelimit.BucketAuthFunnelUser instead (burst
-//     10, 2 an hour), set aside before the check so that guesses made at the
-//     same time cannot share one; while it is empty, password sign-ins of
-//     that account over Funnel get the uniform 401 whatever the password
-//     (audited funnel_user_limited), and no code is checked: the pending
-//     second-factor session ends with 429. A signed-in account confirming
-//     its identity (Elevate, ChangePassword) has the same allowance in a
-//     bucket of its own, BucketAuthFunnelStepUp. The per-address failure
-//     limit (auth_fail) still applies.
+//     the internet can lock an account out of the LAN. They take tokens of
+//     the buckets below instead, set aside before the check so that guesses
+//     made at the same time cannot share one. While one is empty, password
+//     sign-ins over Funnel get the uniform 401 whatever the password
+//     (audited funnel_user_limited or funnel_client_limited), and no code is
+//     checked: the pending second-factor session ends with 429. The
+//     per-address failure limit (auth_fail) still applies.
+//   - Anybody who knows a username can empty the bucket of its passwords, so
+//     it must not be all there is, or they could keep its owner out:
+//     BucketAuthFunnelBrowser is the allowance of a browser that signed in
+//     over Funnel before (browsers.go) and comes first; and
+//     BucketAuthFunnelClient lets one client address take only half of an
+//     account's allowance, less than what comes back in the meantime.
+//   - Codes are counted apart (BucketAuthFunnelCode): only somebody who knows
+//     the password gets that far. So are the passwords and codes of a
+//     signed-in account confirming its identity (Elevate, ChangePassword:
+//     BucketAuthFunnelStepUp). A passkey cannot be guessed and is not counted.
 
 // keyFunnelRequire2FA is the setting of package tsingress (a service
 // package this one does not import); unregistered, 2FA is required.
@@ -105,23 +112,21 @@ func (s *Service) funnelRequired(ctx context.Context, userID string) bool {
 
 // funnelLogin runs right after the password check of a password sign-in
 // (ok: whether the password matched). Over Funnel it refuses, with the
-// uniform 401, every sign-in of an account whose failure bucket is empty
-// (free: whether funnelAttempt got a token),
-// and a correct password of an account without a second factor while
+// uniform 401, every sign-in that has no guess left (limited: the reason
+// funnelAttempt gave, "" = there was one), and a correct password of an account without a second factor while
 // funnel.require_2fa is on — except the sign-in right after accepting an
 // invitation (afterInvite): the invitation proved the person, and the new
 // session can only set up a second factor there (applyIngress). Both count as a failed attempt of the client
 // address (auth_fail), exactly as a wrong password would, so the answer
 // tells nothing about the password; neither counts towards the account
 // lockout. nil lets the sign-in go on.
-func (s *Service) funnelLogin(ctx context.Context, u *core.User, free, ok, afterInvite bool, meta core.ReqMeta) error {
+func (s *Service) funnelLogin(ctx context.Context, u *core.User, limited string, ok, afterInvite bool, meta core.ReqMeta) error {
 	if u == nil || !overFunnel(ctx, meta) {
 		return nil
 	}
-	reason := ""
+	reason := limited
 	switch {
-	case !free:
-		reason = "funnel_user_limited"
+	case limited != "":
 	case ok && !afterInvite && u.Status == core.UserActive && !u.Locked(s.now()) && s.funnelRequires2FA():
 		has, err := s.hasMFA(ctx, u.ID)
 		if err != nil {
@@ -141,17 +146,71 @@ func (s *Service) funnelLogin(ctx context.Context, u *core.User, free, ok, after
 	return s.badCredentials(ctx, meta)
 }
 
-// funnelAttempt sets one of u's guesses over Funnel aside (bucket:
-// BucketAuthFunnelUser or BucketAuthFunnelStepUp) before a password or code
-// is checked. ok is false when none is left; elsewhere than over Funnel it is
-// always true and the attempt nil. The caller releases the attempt;
-// countFailure spends it.
-func (s *Service) funnelAttempt(ctx context.Context, bucket string, u *core.User, meta core.ReqMeta) (a *ratelimit.Attempt, ok bool) {
-	if s.limiter == nil || !overFunnel(ctx, meta) {
-		return nil, true
+// guessKind is what a check over Funnel asks for.
+type guessKind int
+
+const (
+	guessPassword guessKind = iota // the password of a sign-in
+	guessCode                      // its second factor
+	guessStepUp                    // a password or code of a signed-in account
+)
+
+// guesses are the tokens set aside for one check: each counts against every
+// bucket it came from. nil is valid (nothing is limited).
+type guesses []*ratelimit.Attempt
+
+// Spend takes the tokens: the guess was wrong.
+func (g guesses) Spend() {
+	for _, a := range g {
+		a.Spend()
 	}
-	a, ok, _ = s.limiter.Begin(bucket, u.ID)
-	return a, ok
+}
+
+// Release gives back those that were not spent.
+func (g guesses) Release() {
+	for _, a := range g {
+		a.Release()
+	}
+}
+
+// funnelAttempt sets one of u's guesses over Funnel aside before a password
+// or code is checked. limited is "" when there was one (elsewhere than over
+// Funnel always, with nil guesses), else why there is none, for the audit
+// log. The caller releases the guesses; countFailure spends them.
+//
+// A known browser uses its own allowance first. When that is empty it is
+// treated like any other: leaving its cookie out would do the same.
+func (s *Service) funnelAttempt(ctx context.Context, kind guessKind, u *core.User, meta core.ReqMeta) (g guesses, limited string) {
+	if s.limiter == nil || !overFunnel(ctx, meta) {
+		return nil, ""
+	}
+	begin := func(bucket, key string) bool {
+		a, ok, _ := s.limiter.Begin(bucket, key)
+		if ok {
+			g = append(g, a)
+		}
+		return ok
+	}
+	if kind != guessStepUp {
+		if id := s.knownBrowser(ctx, u.ID, meta.Browser); id != "" && begin(ratelimit.BucketAuthFunnelBrowser, id) {
+			return g, ""
+		}
+	}
+	bucket := ratelimit.BucketAuthFunnelStepUp
+	switch kind {
+	case guessPassword:
+		bucket = ratelimit.BucketAuthFunnelUser
+		if !begin(ratelimit.BucketAuthFunnelClient, u.ID+"|"+core.IPLimitKey(meta.IP, true)) {
+			return nil, "funnel_client_limited"
+		}
+	case guessCode:
+		bucket = ratelimit.BucketAuthFunnelCode
+	}
+	if !begin(bucket, u.ID) {
+		g.Release()
+		return nil, "funnel_user_limited"
+	}
+	return g, ""
 }
 
 // errFunnelGuesses answers a second factor or step-up over Funnel when the
@@ -161,30 +220,30 @@ var errFunnelGuesses = core.Errorf(core.ErrRateLimited,
 	"too many wrong passwords or codes over the public address; try again in half an hour, or from your own network")
 
 // mfaAttempt is funnelAttempt for the second factor of a sign-in. When no
-// guess is left the pending session of p ends: the password step has to be
-// repeated, which the empty bucket then refuses.
-func (s *Service) mfaAttempt(ctx context.Context, p *core.Principal, u *core.User, method string, meta core.ReqMeta) (*ratelimit.Attempt, error) {
-	a, ok := s.funnelAttempt(ctx, ratelimit.BucketAuthFunnelUser, u, meta)
-	if ok {
-		return a, nil
+// guess is left the pending session of p ends and the sign-in has to start
+// over.
+func (s *Service) mfaAttempt(ctx context.Context, p *core.Principal, u *core.User, method string, meta core.ReqMeta) (guesses, error) {
+	g, limited := s.funnelAttempt(ctx, guessCode, u, meta)
+	if limited == "" {
+		return g, nil
 	}
 	s.failed(meta.IP)
 	s.record(ctx, withMeta(asUser(core.AuditEntry{Action: core.ActAuthMFA, Outcome: core.OutcomeDenied,
-		Details: map[string]any{"method": method, "reason": "funnel_user_limited", "ingress": core.IngressFunnel}}, u, core.ViaSession), meta))
+		Details: map[string]any{"method": method, "reason": limited, "ingress": core.IngressFunnel}}, u, core.ViaSession), meta))
 	s.endPending(ctx, p)
 	return nil, errFunnelGuesses
 }
 
 // stepUpAttempt is funnelAttempt for a signed-in account that gives its
 // password or a code again; action is what gets audited when none is left.
-func (s *Service) stepUpAttempt(ctx context.Context, p *core.Principal, u *core.User, action string, meta core.ReqMeta) (*ratelimit.Attempt, error) {
-	a, ok := s.funnelAttempt(ctx, ratelimit.BucketAuthFunnelStepUp, u, meta)
-	if ok {
-		return a, nil
+func (s *Service) stepUpAttempt(ctx context.Context, p *core.Principal, u *core.User, action string, meta core.ReqMeta) (guesses, error) {
+	g, limited := s.funnelAttempt(ctx, guessStepUp, u, meta)
+	if limited == "" {
+		return g, nil
 	}
 	s.failed(meta.IP)
 	e := core.AuditEntry{Action: action, Outcome: core.OutcomeDenied, TargetType: "session", TargetID: p.SessionID,
-		Details: map[string]any{"reason": "funnel_user_limited", "ingress": core.IngressFunnel}}
+		Details: map[string]any{"reason": limited, "ingress": core.IngressFunnel}}
 	if action == core.ActUserPasswordChange {
 		e.TargetType, e.TargetID, e.TargetName = "user", u.ID, u.Username
 	}

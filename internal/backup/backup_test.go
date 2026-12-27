@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1379,11 +1381,140 @@ func TestCopyToAcceptsTrailingSlash(t *testing.T) {
 // TestRetentionOffIsDocumented: all four keep_* values at 0 keep every
 // backup (Policy.Disabled), the opposite of what "keep this many" reads
 // like, so the setting descriptions have to say so.
+// TestKeepFull: the limit for full backups applies on top of the rules, only
+// to scheduled full backups, and never costs the last good one.
+func TestKeepFull(t *testing.T) {
+	no := false
+	at := func(id string, h int, bad bool) *core.Backup {
+		b := &core.Backup{ID: id, CreatedAt: time.Unix(int64(h)*3600, 0)}
+		if bad {
+			b.VerifyOK = &no
+		}
+		return b
+	}
+	list := []*core.Backup{at("a", 1, false), at("d", 4, true), at("c", 3, false), at("b", 2, false)}
+	for _, tt := range []struct {
+		n    int
+		want string
+	}{{0, "abcd"}, {1, "cd"}, {2, "bcd"}, {3, "abcd"}, {9, "abcd"}} {
+		keep := map[string]bool{"a": true, "b": true, "c": true, "d": true}
+		capFull(list, keep, tt.n)
+		got := ""
+		for _, id := range []string{"a", "b", "c", "d"} {
+			if keep[id] {
+				got += id
+			}
+		}
+		if got != tt.want {
+			t.Errorf("at most %d: kept %q, want %q", tt.n, got, tt.want)
+		}
+	}
+
+	// All four rules off: nothing but the limit deletes, and only full ones.
+	te := newTestEnv(t)
+	ctx := context.Background()
+	te.set(map[string]any{SettingKeepLast: 0, SettingKeepDaily: 0, SettingKeepWeekly: 0, SettingKeepMonthly: 0, SettingKeepFull: 2})
+	id := func(n int) string { return "bak_" + strings.Repeat("0", 25) + strconv.Itoa(n) }
+	for i, b := range [][2]string{{core.BackupFull, core.TriggerSchedule}, {core.BackupFull, core.TriggerSchedule}, {core.BackupFull, core.TriggerSchedule},
+		{core.BackupMetadata, core.TriggerSchedule}, {core.BackupMetadata, core.TriggerSchedule}, {core.BackupMetadata, core.TriggerSchedule},
+		{core.BackupFull, core.TriggerManual}, {core.BackupFull, core.TriggerPreUpgrade}} {
+		if _, err := te.env.DB.Exec(ctx, `INSERT INTO backups (id, scope, state, file_name, encryption, "trigger", created_at)
+			VALUES (?, ?, 'ready', ?, 'x25519', ?, ?)`, id(i), b[0], id(i)+".fpbak", b[1], db.Ms(time.Now().Add(-time.Duration(i)*time.Hour))); err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, filepath.Join(te.h.BackupsDir(), id(i)+".fpbak"), []byte("x"))
+	}
+	if n, err := te.svc.Prune(ctx); err != nil || n != 1 {
+		t.Fatalf("pruned %d %v", n, err)
+	}
+	if _, err := te.svc.Get(ctx, id(2)); !isCode(err, core.ErrNotFound) {
+		t.Fatalf("the oldest scheduled full backup is still there: %v", err)
+	}
+	if n, err := te.svc.Prune(ctx); err != nil || n != 0 {
+		t.Fatalf("pruned again: %d %v", n, err)
+	}
+	cfg, err := te.svc.Config(ctx)
+	if err != nil || cfg.KeepFull != 2 || cfg.FullBytes < archiveSlack || cfg.FreeBytes <= 0 {
+		t.Fatalf("config %+v %v", cfg, err)
+	}
+	cfg.KeepFull = -1
+	if err := te.svc.SetConfig(ctx, te.admin(), *cfg); !isCode(err, core.ErrInvalid) {
+		t.Fatalf("negative limit: %v", err)
+	}
+	cfg.KeepFull = 5
+	if err := te.svc.SetConfig(ctx, te.admin(), *cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = te.svc.Config(ctx); err != nil || cfg.KeepFull != 5 {
+		t.Fatalf("stored %+v %v", cfg, err)
+	}
+}
+
+// TestHoldsUnlocked marks the backups that hold a key of content which only a
+// password opens now.
+func TestHoldsUnlocked(t *testing.T) {
+	te := newTestEnv(t)
+	ctx := context.Background()
+	exec := func(q string) {
+		t.Helper()
+		if _, err := te.env.DB.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	id := func(n int) string { return "bak_" + strings.Repeat("0", 25) + strconv.Itoa(n) }
+	for i, b := range []struct {
+		at    int
+		state string
+	}{{100, "ready"}, {300, "ready"}, {350, "failed"}, {400, "ready"}, {600, "ready"}} {
+		exec(fmt.Sprintf(`INSERT INTO backups (id, scope, state, file_name, encryption, "trigger", created_at)
+			VALUES ('%s', 'metadata', '%s', 'f%d', 'x25519', 'schedule', %d)`, id(i), b.state, i, b.at))
+	}
+	marked := func() string {
+		t.Helper()
+		page, err := te.svc.List(ctx, core.PageReq{Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := ""
+		for i := range 5 {
+			b, err := te.svc.Get(ctx, id(i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			j := slices.IndexFunc(page.Items, func(x core.Backup) bool { return x.ID == b.ID })
+			if page.Items[j].HoldsUnlocked != b.HoldsUnlocked {
+				t.Fatalf("list and get differ on %s", b.ID)
+			}
+			if b.HoldsUnlocked {
+				out += strconv.Itoa(i)
+			}
+		}
+		return out
+	}
+	exec(`INSERT INTO users(id, username, role, webauthn_handle, created_at, updated_at) VALUES ('usr_1', 'u', 'member', X'01', 1, 1)`)
+	exec(`INSERT INTO spaces(id, kind, owner_user_id, name, created_at) VALUES ('spc_1', 'user', 'usr_1', 'My files', 1)`)
+	exec(`INSERT INTO nodes(id, space_id, kind, name, name_key, created_at, updated_at) VALUES ('nod_1', 'spc_1', 'folder', '', '', 1, 1)`)
+	exec(`INSERT OR IGNORE INTO keyring(id, purpose, mk_id, wrapped, state, created_at) VALUES ('kek_t', 'blob', 'mk_test', X'00', 'retired', 1)`)
+	exec(`INSERT INTO blobs(id, state, size, cipher, kek_id, wrapped_dek, created_at) VALUES ('b1', 'ready', 1, 1, 'kek_t', X'00', 200)`)
+	exec(`INSERT INTO file_versions(id, node_id, blob_id, size, created_at) VALUES ('ver_1', 'nod_1', 'b1', 1, 200)`)
+	if got := marked(); got != "" {
+		t.Fatalf("marked without a lock: %q", got)
+	}
+	exec(`UPDATE blobs SET wrapped_dek = X'', locked_at = 500`)
+	if got := marked(); got != "13" { // not the one before the file, the failed one and the one after the lock
+		t.Fatalf("marked %q", got)
+	}
+	exec(`UPDATE blobs SET wrapped_dek = X'00', locked_at = NULL`)
+	if got := marked(); got != "" {
+		t.Fatalf("marked after the lock was removed: %q", got)
+	}
+}
+
 func TestRetentionOffIsDocumented(t *testing.T) {
 	if !(Policy{}).Disabled() {
 		t.Fatal("a zero policy must keep everything")
 	}
-	for _, k := range []string{SettingKeepLast, SettingKeepDaily, SettingKeepWeekly, SettingKeepMonthly} {
+	for _, k := range []string{SettingKeepLast, SettingKeepDaily, SettingKeepWeekly, SettingKeepMonthly, SettingKeepFull} {
 		d, ok := settings.Lookup(k)
 		if !ok {
 			t.Fatalf("%s not registered", k)

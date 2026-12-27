@@ -28,7 +28,7 @@ import { toast } from './toast.js';
 
 /**
  * @typedef {import('../core/nodes.js').Node} Node
- * @typedef {{id: string, node_id: string, node_name: string, node_kind: 'file' | 'folder', hint?: string,
+ * @typedef {{id: string, older_backups?: number, node_id: string, node_name: string, node_kind: 'file' | 'folder', hint?: string,
  *   open: boolean, open_until?: string}} NodeLock
  */
 
@@ -136,6 +136,10 @@ export async function setLock(node) {
   if (!ok) return false;
   toast.success(`“${node.name}” is locked. It stays open for you until you lock it again or stop using it.`);
   changed(node.id);
+  lockInfo(node.id).then((l) => {
+    const text = olderBackups(l);
+    if (text) toast.warning(text);
+  });
   return true;
 }
 
@@ -333,6 +337,10 @@ export function lockPanel(id, o) {
     hintLine(l.hint),
     f.el);
 }
+
+/** The backups that get past a password. @param {NodeLock | null} l */
+export const olderBackups = (l) => (l?.older_backups
+  ? `${l.older_backups === 1 ? '1 older backup' : `${l.older_backups} older backups`} of this server can still open it without the password, until an administrator deletes ${l.older_backups === 1 ? 'it' : 'them'}.` : '');
 
 /** When an open lock closes by itself. @param {NodeLock} l */
 export const openUntil = (l) => (l.open && l.open_until ? `Open for you until ${dateTime(l.open_until)}, or longer while you use it` : '');

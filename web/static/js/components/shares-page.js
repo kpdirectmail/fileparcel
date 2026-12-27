@@ -103,7 +103,7 @@ export function sharesPage(root, ctx, o) {
           h('span', { class: 'share-cell-icon', dataset: { kind: isReq ? 'request' : s.node_kind || 'file' } }, icon(isReq ? 'inbox' : s.node_kind === 'folder' ? 'folder' : 'file', { size: 18 })),
           h('span', { class: 'share-cell-text' },
             h('span', { class: 'share-cell-title truncate', text: isReq ? s.title || s.node_name || 'File request' : s.title || s.node_name || 'Link' }),
-            h('small', { class: 'muted truncate', text: isReq ? `into ${s.node_name || 'a folder'}` : s.title && s.node_name ? s.node_name : s.node_kind === 'folder' ? 'Folder' : 'File' }),
+            h('small', { class: 'muted truncate', text: s.name_hidden ? 'In a locked folder' : isReq ? `into ${s.node_name || 'a folder'}` : s.title && s.node_name ? s.node_name : s.node_kind === 'folder' ? 'Folder' : 'File' }),
             h('small', { class: 'muted share-cell-mobile', attrs: { title: shareSummary(s) } }, shareSummaryNodes(s)))),
       },
       { key: 'status', label: 'Status', render: (s) => h('span', { class: 'cluster' }, shareStatus(s), s.has_password ? icon('lock', { size: 14, label: 'Password protected' }) : null) },

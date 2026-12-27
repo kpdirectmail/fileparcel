@@ -820,6 +820,10 @@ func TestElevate(t *testing.T) {
 	}
 }
 
+func changePassword(e *authtest.Env, ctx context.Context, p *core.Principal, current, next string) error {
+	return e.Auth.ChangePassword(ctx, p, core.PasswordChangeInput{CurrentPassword: current, NewPassword: next})
+}
+
 func TestChangePassword(t *testing.T) {
 	e := authtest.New(t)
 	u := e.AddUser(t, "nina", pw, core.RoleMember)
@@ -827,14 +831,14 @@ func TestChangePassword(t *testing.T) {
 	pa := authenticate(t, e, a.Token)
 	ctx := context.Background()
 	const next = "a much better passphrase 2026"
-	err := e.Auth.ChangePassword(ctx, pa, "wrong", next)
+	err := changePassword(e, ctx, pa, "wrong", next)
 	if ae := core.AsError(err); ae == nil || ae.Field != "current_password" || ae.Status != 422 {
 		t.Fatalf("wrong current: %#v", ae)
 	}
 	if got, _ := e.Users.Get(ctx, u.ID); got.FailedLogins != 1 {
 		t.Fatalf("a wrong current password must count: %d", got.FailedLogins)
 	}
-	if err := e.Auth.ChangePassword(ctx, pa, pw, pw); !isCode(err, core.ErrInvalid) {
+	if err := changePassword(e, ctx, pa, pw, pw); !isCode(err, core.ErrInvalid) {
 		t.Fatalf("same password: %v", err)
 	}
 	// the right current password proves the credential, even when the new
@@ -842,10 +846,10 @@ func TestChangePassword(t *testing.T) {
 	if got, _ := e.Users.Get(ctx, u.ID); got.FailedLogins != 0 {
 		t.Fatalf("a correct current password must reset the failure counter: %d", got.FailedLogins)
 	}
-	if err := e.Auth.ChangePassword(ctx, pa, pw, "password123456"); core.AsError(err) == nil || core.AsError(err).Field != "new_password" {
+	if err := changePassword(e, ctx, pa, pw, "password123456"); core.AsError(err) == nil || core.AsError(err).Field != "new_password" {
 		t.Fatalf("policy: %v", err)
 	}
-	if err := e.Auth.ChangePassword(ctx, pa, pw, next); err != nil {
+	if err := changePassword(e, ctx, pa, pw, next); err != nil {
 		t.Fatal(err)
 	}
 	if authenticate(t, e, a.Token) == nil || authenticate(t, e, b.Token) != nil {
@@ -898,7 +902,7 @@ func TestPasswordChangeIsAtomic(t *testing.T) {
 		BEGIN SELECT RAISE(ABORT, 'revocation failed'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Auth.ChangePassword(ctx, p, pw, next); err == nil {
+	if err := changePassword(e, ctx, p, pw, next); err == nil {
 		t.Fatal("ChangePassword succeeded although the revocations failed")
 	}
 	if _, err := e.DB.Exec(ctx, `DROP TRIGGER no_revoke`); err != nil {
@@ -922,7 +926,7 @@ func TestPasswordChangeIsAtomic(t *testing.T) {
 	}
 
 	// The same change now succeeds as a whole.
-	if err := e.Auth.ChangePassword(ctx, p, pw, next); err != nil {
+	if err := changePassword(e, ctx, p, pw, next); err != nil {
 		t.Fatal(err)
 	}
 	if authenticate(t, e, other.Token) != nil {
@@ -1019,7 +1023,7 @@ func TestChangePasswordAndElevateWhileLocked(t *testing.T) {
 	}
 	const next = "a much better passphrase 2026"
 	for _, cur := range []string{pw, "wrong wrong wrong"} {
-		err := e.Auth.ChangePassword(ctx, p, cur, next)
+		err := changePassword(e, ctx, p, cur, next)
 		if ae := core.AsError(err); !isCode(err, core.ErrConflict) || ae.Field != "" || !strings.Contains(ae.Message, "locked") {
 			t.Fatalf("password change with %q while locked: %#v", cur, ae)
 		}
@@ -1044,7 +1048,7 @@ func TestChangePasswordAndElevateWhileLocked(t *testing.T) {
 	}
 	// nothing changed: once the lock is over the old password still works
 	e.Clock.Advance(15*time.Minute + time.Second)
-	if err := e.Auth.ChangePassword(ctx, authenticate(t, e, res.Token), pw, next); err != nil {
+	if err := changePassword(e, ctx, authenticate(t, e, res.Token), pw, next); err != nil {
 		t.Fatalf("after the lock: %v", err)
 	}
 }

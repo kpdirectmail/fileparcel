@@ -11,7 +11,6 @@ import (
 	"fileparcel/internal/core"
 	"fileparcel/internal/db"
 	"fileparcel/internal/ids"
-	"fileparcel/internal/ratelimit"
 )
 
 // mfaInfo summarises the second factors of a user.
@@ -91,13 +90,13 @@ func (s *Service) Login(ctx context.Context, in core.LoginInput, meta core.ReqMe
 		s.record(ctx, withMeta(fail, meta))
 		return nil, s.badCredentials(ctx, meta)
 	}
-	guess, free := s.funnelAttempt(ctx, ratelimit.BucketAuthFunnelUser, u, meta)
+	guess, limited := s.funnelAttempt(ctx, guessPassword, u, meta)
 	defer guess.Release()
 	ok, rehash, err := s.verifyPasswordCtx(ctx, u.PasswordHash, in.Password)
 	if err != nil {
 		return nil, err // not checked (busy, or the client left): no failure counted
 	}
-	if err := s.funnelLogin(ctx, u, free, ok, in.AfterInvite, meta); err != nil {
+	if err := s.funnelLogin(ctx, u, limited, ok, in.AfterInvite, meta); err != nil {
 		return nil, err
 	}
 	now := s.now()
@@ -172,7 +171,7 @@ func (s *Service) Login(ctx context.Context, in core.LoginInput, meta core.ReqMe
 // actor and carries the same address.
 //
 // Over Funnel it spends guess (funnelAttempt) and leaves the lockout alone.
-func (s *Service) countFailure(ctx context.Context, u *core.User, meta core.ReqMeta, guess *ratelimit.Attempt) *time.Time {
+func (s *Service) countFailure(ctx context.Context, u *core.User, meta core.ReqMeta, guess guesses) *time.Time {
 	if overFunnel(ctx, meta) {
 		guess.Spend()
 		return nil
@@ -214,7 +213,7 @@ func (s *Service) startSession(ctx context.Context, u *core.User, spec sessionSp
 	now := s.now()
 	prev := core.PrincipalFrom(ctx)
 	var ss *core.Session
-	var token, revoked string
+	var token, revoked, browser string
 	err := s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
 		if extra != nil {
 			if err := extra(tx); err != nil {
@@ -227,6 +226,11 @@ func (s *Service) startSession(ctx context.Context, u *core.User, spec sessionSp
 		}
 		if ss, token, err = s.insertSession(ctx, tx, spec, now); err != nil {
 			return err
+		}
+		if ss.AuthLevel >= core.AuthLevelFull {
+			if browser, err = s.rememberBrowser(ctx, tx, u.ID, spec.meta, now); err != nil {
+				return err
+			}
 		}
 		e := asUser(core.AuditEntry{Action: core.ActAuthLogin, Details: details}, u, core.ViaSession)
 		e.TargetType, e.TargetID, e.TargetName = "session", ss.ID, u.Username
@@ -244,7 +248,9 @@ func (s *Service) startSession(ctx context.Context, u *core.User, spec sessionSp
 			s.log.Warn("record login success", "user", u.ID, "err", err)
 		}
 	}
-	return loginResult(u, ss, token), nil
+	res := loginResult(u, ss, token)
+	res.Browser = browser
+	return res, nil
 }
 
 // pendingUser checks that p is a password-only (AuthLevel 1) session and
@@ -279,7 +285,7 @@ var errFactorConsumed = errors.New("auth: factor already used")
 func (s *Service) completeMFA(ctx context.Context, p *core.Principal, u *core.User, method string, meta core.ReqMeta,
 	consume func(tx *sql.Tx) error) (*core.LoginResult, error) {
 	now := s.now()
-	token := ids.Token(sessionTokenBytes)
+	token, browser := ids.Token(sessionTokenBytes), ""
 	var ss *core.Session
 	err := s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
@@ -307,6 +313,9 @@ func (s *Service) completeMFA(ctx context.Context, p *core.Principal, u *core.Us
 			db.Ms(ss.ExpiresAt), ss.ID); err != nil {
 			return err
 		}
+		if browser, err = s.rememberBrowser(ctx, tx, u.ID, meta, now); err != nil {
+			return err
+		}
 		e := asUser(core.AuditEntry{Action: core.ActAuthMFA, Details: map[string]any{"method": method}}, u, core.ViaSession)
 		return s.recordTx(ctx, tx, withMeta(e, meta))
 	})
@@ -317,12 +326,14 @@ func (s *Service) completeMFA(ctx context.Context, p *core.Principal, u *core.Us
 	if err := s.users.RecordLoginSuccess(ctx, u.ID, meta); err != nil {
 		s.log.Warn("record login success", "user", u.ID, "err", err)
 	}
-	return loginResult(u, ss, token), nil
+	res := loginResult(u, ss, token)
+	res.Browser = browser
+	return res, nil
 }
 
 // mfaFailed handles a wrong second factor: failure limit, lockout counter,
 // audit; a lockout also ends the pending session.
-func (s *Service) mfaFailed(ctx context.Context, p *core.Principal, u *core.User, method string, meta core.ReqMeta, guess *ratelimit.Attempt) error {
+func (s *Service) mfaFailed(ctx context.Context, p *core.Principal, u *core.User, method string, meta core.ReqMeta, guess guesses) error {
 	s.failed(meta.IP)
 	s.record(ctx, withMeta(asUser(core.AuditEntry{Action: core.ActAuthMFA, Outcome: core.OutcomeFailure,
 		Details: map[string]any{"method": method}}, u, core.ViaSession), meta))

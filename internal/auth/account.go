@@ -7,7 +7,6 @@ import (
 
 	"fileparcel/internal/core"
 	"fileparcel/internal/db"
-	"fileparcel/internal/ratelimit"
 )
 
 // txPasswordWriter is the transactional variant of Users.SetPasswordHash
@@ -135,7 +134,7 @@ func (s *Service) Elevate(ctx context.Context, p *core.Principal, in core.Elevat
 			TargetID: p.SessionID, Details: map[string]any{"method": method, "reason": "locked"}})
 		return errAccountLocked(u)
 	}
-	var guess *ratelimit.Attempt
+	var guess guesses
 	if method != core.MFAPasskey { // a passkey cannot be guessed
 		if guess, err = s.stepUpAttempt(ctx, p, u, core.ActAuthElevate, meta); err != nil {
 			return err
@@ -208,10 +207,13 @@ func (s *Service) Elevate(ctx context.Context, p *core.Principal, in core.Elevat
 // ChangePassword implements core.Auth: verifies the current password,
 // applies the policy to the new one, stores it and revokes every other
 // session of the user (the current session stays; the web layer rotates its
-// token). A wrong current password is a 422 on current_password and counts
+// token) and, with RevokeTokens, their API tokens (except p's own). The
+// browsers the account signed in with over Funnel are forgotten, except this
+// one. A wrong current password is a 422 on current_password and counts
 // as a failed login; a correct one resets the failure counter. A locked
 // account is refused up front (errAccountLocked).
-func (s *Service) ChangePassword(ctx context.Context, p *core.Principal, current, next string) error {
+func (s *Service) ChangePassword(ctx context.Context, p *core.Principal, in core.PasswordChangeInput) error {
+	current, next := in.CurrentPassword, in.NewPassword
 	u, err := s.requireUser(ctx, p)
 	if err != nil {
 		return err
@@ -254,10 +256,7 @@ func (s *Service) ChangePassword(ctx context.Context, p *core.Principal, current
 	if err != nil {
 		return err
 	}
-	keep := ""
-	if p.Via == core.ViaSession {
-		keep = p.SessionID
-	}
+	keep, keepTok := revokeExceptions(p, u.ID)
 	now := s.now()
 	err = s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
 		if err := writeHash(tx); err != nil {
@@ -267,8 +266,17 @@ func (s *Service) ChangePassword(ctx context.Context, p *core.Principal, current
 		if err != nil {
 			return err
 		}
+		details := map[string]any{"sessions_revoked": n}
+		if in.RevokeTokens {
+			if details["tokens_revoked"], err = revokeUserTokens(ctx, tx, u.ID, keepTok, now); err != nil {
+				return err
+			}
+		}
+		if err := forgetBrowsers(ctx, tx, u.ID, ownBrowser(p, u.ID)); err != nil {
+			return err
+		}
 		return s.recordTx(ctx, tx, core.AuditEntry{Action: core.ActUserPasswordChange, TargetType: "user", TargetID: u.ID,
-			TargetName: u.Username, Details: map[string]any{"sessions_revoked": n}})
+			TargetName: u.Username, Details: details})
 	})
 	if err != nil {
 		return err
@@ -317,6 +325,9 @@ func (s *Service) AdminSetPassword(ctx context.Context, by *core.Principal, user
 		}
 		nt, err := revokeUserTokens(ctx, tx, u.ID, keepTok, now)
 		if err != nil {
+			return err
+		}
+		if err := forgetBrowsers(ctx, tx, u.ID, ownBrowser(by, u.ID)); err != nil {
 			return err
 		}
 		return s.recordTx(ctx, tx, core.AuditEntry{Action: core.ActUserPasswordReset, TargetType: "user", TargetID: u.ID,
@@ -389,6 +400,9 @@ func (s *Service) ResetMFA(ctx context.Context, by *core.Principal, userID strin
 		}
 		nt, err := revokeUserTokens(ctx, tx, u.ID, keepTok, now)
 		if err != nil {
+			return err
+		}
+		if err := forgetBrowsers(ctx, tx, u.ID, ownBrowser(by, u.ID)); err != nil {
 			return err
 		}
 		return s.recordTx(ctx, tx, core.AuditEntry{Action: core.ActUserMFAReset, TargetType: "user", TargetID: u.ID,

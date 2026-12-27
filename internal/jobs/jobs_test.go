@@ -630,6 +630,11 @@ func TestMaintenanceJobs(t *testing.T) {
 				return err
 			}
 		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO known_browsers (id, user_id, token_hash, created_at, last_used_at) VALUES
+			('brw_old', 'usr_1', x'01', 1, ?), ('brw_used', 'usr_1', x'02', 1, ?)`,
+			ms(-core.KnownBrowserTTL-time.Hour), ms(-core.KnownBrowserTTL+time.Hour)); err != nil {
+			return err
+		}
 		tick := `INSERT INTO archive_tickets (id_hash, user_id, node_ids, format, name, created_at, expires_at, used_at)
 			VALUES (?, 'usr_1', '[]', 'zip', 'a', 1, ?, ?)`
 		if _, err := tx.ExecContext(ctx, tick, []byte{1}, ms(-2*time.Hour), nil); err != nil {
@@ -655,7 +660,7 @@ func TestMaintenanceJobs(t *testing.T) {
 	}
 	var sr SessionsResult
 	_ = json.Unmarshal(j.Result, &sr)
-	if sr.Sessions != 3 || sr.Tickets != 2 {
+	if sr.Sessions != 3 || sr.Tickets != 2 || sr.Browsers != 1 {
 		t.Fatalf("sessions result %+v", sr)
 	}
 	var left []string

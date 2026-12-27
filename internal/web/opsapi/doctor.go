@@ -282,6 +282,12 @@ func checkBackups(ctx context.Context, d *app.Deps, now time.Time) []DoctorCheck
 		out = append(out, DoctorCheck{ID: "backup.schedule", Name: "Backup schedule", Status: CheckWarn,
 			Message: "Scheduled backups are off", Hint: "Enable the backup schedules on the Backups page.", Link: link})
 	}
+	// The server refuses a backup that does not fit; say so before the night it is due.
+	if cfg.Enabled && strings.TrimSpace(cfg.ScheduleFull) != "" && cfg.FullBytes > 0 && cfg.FreeBytes < cfg.FullBytes {
+		out = append(out, DoctorCheck{ID: "backup.space", Name: "Space for backups", Status: CheckWarn,
+			Message: fmt.Sprintf("The next full backup needs about %s, but only %s are free: it will not be made", human(cfg.FullBytes), human(cfg.FreeBytes)),
+			Hint:    "Delete old backups, set how many full ones to keep (Backups page) or free up space.", Link: link})
+	}
 	id := DoctorCheck{ID: "backup.identity", Name: "Backup decryption key", Link: link}
 	switch {
 	case cfg.Encryption == core.BackupPassphrase:

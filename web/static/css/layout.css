@@ -469,6 +469,7 @@ body:has(> .public-shell) {
 .grid-2 { display: grid; gap: var(--fp-space-4); grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); }
 .page-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--fp-space-4); }
 .page-section + .page-section { margin-block-start: var(--fp-space-7); }
+.page-section + .settings-grid { margin-block-start: var(--fp-space-5); }
 .readable { max-width: var(--fp-readable-max); }
 
 @keyframes fp-slide-in-start {
