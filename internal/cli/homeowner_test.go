@@ -182,14 +182,19 @@ func TestKeepOwner(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	f, err := os.Open(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
 	// Same owner: nothing to do.
-	if err := keepOwner(tmp, orig); err != nil {
+	if err := keepOwner(f, orig); err != nil {
 		t.Fatal(err)
 	}
 	if os.Geteuid() != 0 {
 		// A file of root's cannot be matched by an ordinary user: the edit
 		// is refused rather than saved with the wrong owner.
-		if err := keepOwner(tmp, "/etc/passwd"); err == nil || !strings.Contains(err.Error(), "not saved") {
+		if err := keepOwner(f, "/etc/passwd"); err == nil || !strings.Contains(err.Error(), "not saved") {
 			t.Fatalf("foreign owner: %v", err)
 		}
 		return
@@ -198,7 +203,7 @@ func TestKeepOwner(t *testing.T) {
 	if err := os.Lchown(orig, 65534, 65534); err != nil {
 		t.Skip(err)
 	}
-	if err := keepOwner(tmp, orig); err != nil {
+	if err := keepOwner(f, orig); err != nil {
 		t.Fatal(err)
 	}
 	if u, g := lcStatOwner(t, tmp); u != 65534 || g != 65534 {
@@ -343,5 +348,42 @@ func TestOfflineAsRootGivesFilesBack(t *testing.T) {
 		if u, g := lcStatOwner(t, p); u != 65534 || g != 65534 {
 			t.Errorf("%s is %d:%d", p, u, g)
 		}
+	}
+}
+
+// The edited copy may be a link by the time it is saved: as root, `config
+// edit` gives the copy to the service account, which can then replace it.
+// Nothing but the saved file may get the mode and owner.
+func TestConfigEditFollowsNoPlantedLink(t *testing.T) {
+	lcIsolateHost(t)
+	h := lcBareHome(t)
+	if err := os.Chmod(h.Config(), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	orig, err := os.ReadFile(h.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, append(orig, "\n# edited\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ed := filepath.Join(t.TempDir(), "ed.sh")
+	if err := os.WriteFile(ed, []byte("#!/bin/sh\nln -sf '"+victim+"' \"$1\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VISUAL", ed)
+	r := lcRun(t, "", "config", "edit", "--home", h.Dir())
+	if r.code != 0 {
+		t.Fatalf("config edit: %d %s %s", r.code, r.out, r.err)
+	}
+	if fi, err := os.Stat(victim); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode of a file outside HOME: %v %v", fi.Mode(), err)
+	}
+	if fi, err := os.Lstat(h.Config()); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o666 {
+		t.Errorf("saved file: %v %v", fi.Mode(), err)
+	}
+	if b, err := os.ReadFile(h.Config()); err != nil || !strings.HasSuffix(string(b), "# edited\n") {
+		t.Errorf("not edited: %v\n%s", err, b)
 	}
 }

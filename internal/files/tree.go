@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"time"
 
 	"fileparcel/internal/core"
@@ -61,48 +62,67 @@ func (o *op) insertFolder(spaceID, parentID, name, key string) (string, error) {
 	return id, err
 }
 
-// freeName returns the first "name (n)" variant not used by a live child.
+// freeName returns a "name (n)" variant not used by a live child: the first
+// one, or past names.FindNumbered's linear part one after a used variant.
+// When every variant it looks at is taken (which somebody can arrange), n is
+// a large random number.
 func (o *op) freeName(parentID, name string, isDir bool) (string, string, error) {
-	for n := 1; n <= maxNumbered; n++ {
-		cand := names.Numbered(name, n, isDir)
-		key := names.Key(cand)
-		c, err := o.child(parentID, key)
-		if err != nil {
-			return "", "", err
+	free := func(n int) (bool, error) {
+		c, err := o.child(parentID, names.Key(names.Numbered(name, n, isDir)))
+		return c == nil, err
+	}
+	n, err := names.FindNumbered(1, maxNumbered, free)
+	for range 10 {
+		if err != nil || n >= 0 {
+			break
 		}
-		if c == nil {
-			return cand, key, nil
+		r := maxNumbered + 1 + rand.IntN(1<<30)
+		var ok bool
+		if ok, err = free(r); ok {
+			n = r
 		}
 	}
-	return "", "", conflictField("name", "no free name for “"+name+"”")
+	if err != nil {
+		return "", "", err
+	}
+	if n < 0 {
+		return "", "", conflictField("name", "no free name for “"+name+"”")
+	}
+	cand := names.Numbered(name, n, isDir)
+	return cand, names.Key(cand), nil
 }
 
 // ensureDir returns the live folder name under parentID, creating it when
-// missing. A file with that name is never touched: the first free
-// "name (n)" folder is used instead (the same one for later calls). So is a
-// locked folder for a visitor of a file request, for whom it does not exist.
+// missing. A file with that name is never touched: a free "name (n)" folder
+// (names.FindNumbered) is used instead (the same one for later calls). So is
+// a locked folder for a visitor of a file request, for whom it does not
+// exist.
 func (o *op) ensureDir(spaceID, parentID, name string) (string, error) {
-	for n := 0; n <= maxNumbered; n++ {
-		cand := names.Numbered(name, n, true)
-		key := names.Key(cand)
-		c, err := o.child(parentID, key)
-		if err != nil {
-			return "", err
+	var dir *childRef
+	n, err := names.FindNumbered(0, maxNumbered, func(n int) (bool, error) {
+		c, err := o.child(parentID, names.Key(names.Numbered(name, n, true)))
+		if err != nil || c != nil && (c.kind != core.KindFolder || c.locked && o.a.p.Via == core.ViaShare) {
+			return false, err
 		}
-		if c == nil {
-			id, err := o.insertFolder(spaceID, parentID, cand, key)
-			if err != nil {
-				return "", err
-			}
-			o.audit(core.AuditEntry{Action: core.ActFolderCreate, TargetType: "node", TargetID: id, TargetName: cand,
-				Details: map[string]any{"parent_id": parentID}})
-			return id, nil
-		}
-		if c.kind == core.KindFolder && !(c.locked && o.a.p.Via == core.ViaShare) {
-			return c.id, nil
-		}
+		dir = c
+		return true, nil
+	})
+	switch {
+	case err != nil:
+		return "", err
+	case n < 0:
+		return "", conflictField("rel_path", "no free folder name for “"+name+"”")
+	case dir != nil:
+		return dir.id, nil
 	}
-	return "", conflictField("rel_path", "no free folder name for “"+name+"”")
+	cand := names.Numbered(name, n, true)
+	id, err := o.insertFolder(spaceID, parentID, cand, names.Key(cand))
+	if err != nil {
+		return "", err
+	}
+	o.audit(core.AuditEntry{Action: core.ActFolderCreate, TargetType: "node", TargetID: id, TargetName: cand,
+		Details: map[string]any{"parent_id": parentID}})
+	return id, nil
 }
 
 // Mkdir implements core.Files: creates the folder name in parentID

@@ -404,3 +404,28 @@ func TestGetSetKeys(t *testing.T) {
 		t.Fatal("ValidDNSLabel")
 	}
 }
+
+// TestSaveDoesNotFollowAPlantedTemp: on a system installation the service
+// account can write in HOME, and `sudo fileparcel config set` saves the file
+// as root. A symlink left at fileparcel.toml.tmp made root write the
+// configuration into the file it points to.
+func TestSaveDoesNotFollowAPlantedTemp(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, []byte("root's file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "fileparcel.toml")
+	if err := os.Symlink(victim, path+".tmp"); err != nil {
+		t.Skip(err)
+	}
+	if err := Default(NewInstallID()).SaveTo(path); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(victim); err != nil || string(b) != "root's file\n" {
+		t.Fatalf("the save wrote through the symlink: %q %v", b, err)
+	}
+	if st, err := os.Lstat(path); err != nil || !st.Mode().IsRegular() {
+		t.Fatalf("fileparcel.toml is not a regular file: %v %v", st, err)
+	}
+}

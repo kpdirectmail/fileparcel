@@ -243,24 +243,26 @@ var layout = []layoutDir{
 
 // EnsureLayout creates the home directory and every sub-directory of DESIGN §3
 // and (re)applies their modes explicitly, so the result does not depend on the
-// process umask. It never touches files. Safe to call repeatedly.
+// process umask. It never touches files. Safe to call repeatedly. As root it
+// leaves the mode of a directory alone that a symlink puts outside HOME (see
+// Chmod).
 func (h *Home) EnsureLayout() error {
 	// A system install's HOME (ModeSystemHome, owned by root) is kept as it
 	// is: the service account cannot chmod it, and its sticky bit must stay.
 	if st, err := os.Stat(h.dir); err != nil || !IsSystemHomeMode(st.Mode()) {
-		if err := ensureDir(h.dir, ModeHome); err != nil {
+		if err := h.ensureDir(h.dir, ModeHome); err != nil {
 			return err
 		}
 	}
 	for _, d := range layout {
-		if err := ensureDir(filepath.Join(h.dir, filepath.FromSlash(d.rel)), d.mode); err != nil {
+		if err := h.ensureDir(filepath.Join(h.dir, filepath.FromSlash(d.rel)), d.mode); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func ensureDir(p string, mode fs.FileMode) error {
+func (h *Home) ensureDir(p string, mode fs.FileMode) error {
 	if err := os.MkdirAll(p, mode); err != nil {
 		return fmt.Errorf("home: create %s: %w", p, err)
 	}
@@ -272,9 +274,40 @@ func ensureDir(p string, mode fs.FileMode) error {
 		return fmt.Errorf("home: %s exists and is not a directory", p)
 	}
 	if st.Mode().Perm() != mode {
-		if err := os.Chmod(p, mode); err != nil {
+		if err := h.Chmod(p, mode); err != nil && !errors.Is(err, ErrOutside) {
 			return fmt.Errorf("home: chmod %s: %w", p, err)
 		}
+	}
+	return nil
+}
+
+// ErrOutside is Chmod's error for a path that a symlink puts outside HOME.
+var ErrOutside = errors.New("a symbolic link leads outside the home directory")
+
+// Chmod changes the mode of p, HOME or a path below it. Root does not follow
+// a symlink out of HOME (ErrOutside): the directories of a system install
+// belong to the service account, which could name any file of the system
+// that way.
+func (h *Home) Chmod(p string, mode fs.FileMode) error {
+	if os.Geteuid() != 0 || p == h.dir {
+		return os.Chmod(p, mode)
+	}
+	rel, err := filepath.Rel(h.dir, p)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(h.dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.Chmod(rel, mode); err != nil {
+		if _, serr := os.Stat(p); serr == nil {
+			if _, serr := root.Stat(rel); serr != nil {
+				return ErrOutside
+			}
+		}
+		return err
 	}
 	return nil
 }

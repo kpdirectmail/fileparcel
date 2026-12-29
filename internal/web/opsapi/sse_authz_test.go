@@ -100,6 +100,35 @@ func TestSSEDeliverable(t *testing.T) {
 	}
 }
 
+// An API token receives what the routes about the same things show it: who
+// opened a link (address, browser, title) needs the shares scope, as
+// GET /shares/{id}/log does, and uploads need one of the files scopes.
+func TestSSETokenScopes(t *testing.T) {
+	access := events.Event{Topic: events.TopicShareAccessed, UserID: "usr_nora", Data: core.ShareAccessedEvent{User: "usr_nora"}}
+	batch := events.Event{Topic: events.TopicUploadBatchDone, UserID: "usr_nora", Data: core.UploadBatchEvent{User: "usr_nora"}}
+	for _, tt := range []struct {
+		scopes        []string // nil: a session
+		access, batch bool
+	}{
+		{nil, true, true},
+		{[]string{core.ScopeFilesRead}, false, true},
+		{[]string{core.ScopeFilesWrite}, false, true},
+		{[]string{core.ScopeShares}, true, false},
+		{[]string{core.ScopeAdmin}, false, false},
+	} {
+		p := &core.Principal{UserID: "usr_nora", Role: core.RoleMember, Via: core.ViaSession, AuthLevel: core.AuthLevelFull}
+		if tt.scopes != nil {
+			p.Via, p.Scopes = core.ViaToken, tt.scopes
+		}
+		if got := deliverable(p, access); got != tt.access {
+			t.Errorf("scopes %v: share.accessed delivered: %v", tt.scopes, got)
+		}
+		if got := deliverable(p, batch); got != tt.batch {
+			t.Errorf("scopes %v: upload.batch_done delivered: %v", tt.scopes, got)
+		}
+	}
+}
+
 // authz.changed reaches the accounts it concerns and holders of users.view;
 // an affected stream ends right after the event (EventSource reconnects
 // with the new permissions) unless only the role's groups changed.

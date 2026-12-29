@@ -11,7 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -291,6 +293,27 @@ func lcCtx(cmd *cobra.Command) context.Context {
 		return ctx
 	}
 	return context.Background()
+}
+
+// lcServiceCtx is lcCtx for the commands that stop the service for a moment
+// (install, upgrade, uninstall). They must not die halfway, or the server
+// stays off: a closed terminal or a lost SSH connection (SIGHUP) cancels the
+// context like Ctrl-C, so the service is put back, and a message nobody can
+// read any more ("… 2>&1 | tee log" and Ctrl-C) is lost instead of ending
+// the process (SIGPIPE). The returned function undoes both.
+func lcServiceCtx(cmd *cobra.Command) (context.Context, func()) {
+	ctx, undo := lcCtx(cmd), func() {}
+	if !signal.Ignored(syscall.SIGHUP) { // nohup
+		ctx, undo = signal.NotifyContext(ctx, syscall.SIGHUP)
+	}
+	if signal.Ignored(syscall.SIGPIPE) {
+		return ctx, undo
+	}
+	signal.Ignore(syscall.SIGPIPE)
+	return ctx, func() {
+		signal.Reset(syscall.SIGPIPE)
+		undo()
+	}
 }
 
 // lcUserHomeDir is os.UserHomeDir without the error.

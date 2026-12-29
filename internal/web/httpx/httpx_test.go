@@ -311,6 +311,12 @@ func TestLogPathRedaction(t *testing.T) {
 		"/api/v1/qr.svg?data=https://x/s/SECRET": "/api/v1/qr.svg?data=%E2%80%A6",
 		"/api/v1/x?Token=abc&limit=2":            "/api/v1/x?Token=%E2%80%A6&limit=2",
 		"/s/":                                    "/s/",
+		// mistyped: answered with 404, but the token in it is a real one
+		"https://h.example//s/SECRETTOKEN":        "/s/…",
+		"https://h.example/s//SECRETTOKEN/":       "/s/…/",
+		"https://h.example/x/../s/SECRETTOKEN":    "/s/…",
+		"https://h.example/s/SECRET//zip//TICKET": "/s/…/zip/…",
+		"https://h.example//files//x":             "//files//x",
 	}
 	for in, want := range cases {
 		u, err := url.Parse(in)

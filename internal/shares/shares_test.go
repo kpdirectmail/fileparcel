@@ -1075,6 +1075,36 @@ func TestCountDownloadOnRevokedShare(t *testing.T) {
 
 // ---------- access log & notifications ----------
 
+// Whoever has a link decides how many entries its access log gets: only the
+// newest are kept, and those of other shares stay.
+func TestAccessLogIsLimited(t *testing.T) {
+	defer func(n int64) { maxAccessLog = n }(maxAccessLog)
+	maxAccessLog = 10
+	f := setup(t)
+	alice := f.P(f.alice)
+	flooded, _ := f.create(alice, core.ShareInput{NodeID: f.Mkdir(f.aliceRoot, "A")})
+	quiet, _ := f.create(alice, core.ShareInput{NodeID: f.Mkdir(f.aliceRoot, "B")})
+	at := f.Clock.Now()
+	for i := range 5 {
+		f.svc.RecordAccess(f.ctx, quiet, core.ShareAccess{Action: core.AccessView, At: at.Add(time.Duration(i) * time.Second)})
+	}
+	for i := range 2 * accessLogTrimEvery { // several entries per time stamp
+		f.svc.RecordAccess(f.ctx, flooded, core.ShareAccess{Action: core.AccessDownload, Bytes: int64(i + 1), At: at.Add(time.Duration(i/7) * time.Second)})
+	}
+	count := func(id string) (n, newest int64) {
+		if err := f.DB.QueryRow(f.ctx, `SELECT count(*), COALESCE(max(bytes), 0) FROM share_access_log WHERE share_id = ?`, id).Scan(&n, &newest); err != nil {
+			t.Fatal(err)
+		}
+		return n, newest
+	}
+	if n, newest := count(flooded.ID); n < maxAccessLog || n > maxAccessLog+accessLogTrimEvery || newest != 2*accessLogTrimEvery {
+		t.Errorf("flooded share: %d entries, newest %d", n, newest)
+	}
+	if n, _ := count(quiet.ID); n != 5 {
+		t.Errorf("the other share has %d entries, want 5", n)
+	}
+}
+
 func TestRecordAccessAndNotify(t *testing.T) {
 	f := setup(t)
 	alice := f.P(f.alice)

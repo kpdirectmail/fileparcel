@@ -5,14 +5,20 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+
+	"fileparcel/internal/cli/clikit"
+	"fileparcel/internal/core"
 )
 
 func TestHumanDurationSubMillisecond(t *testing.T) {
@@ -226,4 +232,66 @@ func TestPromptsStopOnCancel(t *testing.T) {
 	if errOut.Len() != 0 {
 		t.Fatalf("a prompt was shown after the cancel: %q", errOut.String())
 	}
+}
+
+// Text of the server (a compromised one, or what a mail server answered it)
+// must not control the terminal, wherever it is printed.
+func TestServerTextCannotControlTerminal(t *testing.T) {
+	const evil = "a\x1b]0;owned\x07\x1b[2K\x1b[1A\rb\u009b2Jc\x9b2J\x7f\x08d"
+	clean := func(what, s string) {
+		t.Helper()
+		if i := strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\t' }); i >= 0 || !utf8.ValidString(s) {
+			t.Errorf("%s: control characters in %q", what, s)
+		}
+		if !strings.Contains(s, "d") {
+			t.Errorf("%s: %q lost its text", what, s)
+		}
+	}
+	f := newFakeAPI(t)
+	addUserRoutes(f)
+	f.handle("GET", "/api/v1/network/urls", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, []core.AccessURL{{URL: "https://x/" + evil, Label: evil}})
+	})
+	f.handle("GET", "/api/v1/admin/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 409, map[string]any{"error": map[string]string{"code": "conflict", "message": evil}})
+	})
+	res := f.run(t, "", "network", "urls", "--qr")
+	clean("network urls --qr", res.stdout)
+	res = f.run(t, "", "jobs", "show", "job_01j9zq3x4k6m8p0r2t4v6x8z0b")
+	if res.code == 0 {
+		t.Fatalf("jobs show: %+v", res)
+	}
+	clean("error", res.stderr)
+
+	old := colorOn
+	defer func() { colorOn = old }()
+	for _, color := range []bool{false, true} {
+		colorOn = func() bool { return color }
+		var out, errb bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		cmd.SetErr(&errb)
+		cmd.SetIn(strings.NewReader("y\nx\n"))
+		Successf(cmd, "%s", evil)
+		Infof(cmd, "%s", evil)
+		Warnf(cmd, "%s", evil)
+		if _, err := Confirm(cmd, evil, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Prompt(cmd, evil, evil); err != nil {
+			t.Fatal(err)
+		}
+		_ = Print(cmd, nil, func(w io.Writer) error { _, err := io.WriteString(w, Bold(evil)+"\n"); return err })
+		s := out.String() + errb.String()
+		for _, c := range []string{"0", "1", "32", "33"} { // the CLI's own colours
+			if strings.Contains(s, "\x1b["+c+"m") != color {
+				t.Errorf("colour %v: %q", color, s)
+			}
+			s = strings.ReplaceAll(s, "\x1b["+c+"m", "")
+		}
+		clean("messages", s)
+	}
+	p := clikit.NewProgress(io.Discard, true, evil, 0)
+	p.SetNote(evil)
+	clean("progress", p.Line())
 }

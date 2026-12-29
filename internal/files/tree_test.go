@@ -1,11 +1,14 @@
 package files
 
 import (
+	"context"
+	"database/sql"
 	"slices"
 	"strings"
 	"testing"
 
 	"fileparcel/internal/core"
+	"fileparcel/internal/ids"
 	"fileparcel/internal/names"
 )
 
@@ -465,5 +468,71 @@ func TestReplaceIdenticalAddsNoVersion(t *testing.T) {
 		core.FileMeta{ZipEncryption: core.ZipEncAES256}, core.ConflictReplace)
 	if err != nil || pz.VersionID == z.VersionID || pz.ZipEncryption != core.ZipEncAES256 {
 		t.Fatalf("protected replace: %+v %v", pz, err)
+	}
+}
+
+// countingQuerier counts the single-row lookups of an op.
+type countingQuerier struct {
+	querier
+	rows int
+}
+
+func (c *countingQuerier) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	c.rows++
+	return c.querier.QueryRowContext(ctx, query, args...)
+}
+
+// TestNumberedNamesStayCheap: the visitor of a file request decides how many
+// files of one name (or files holding the numbered names of a folder) there
+// are. Finding the next free name runs inside the write transaction every
+// other write of the server waits for, so it must not try them all.
+func TestNumberedNamesStayCheap(t *testing.T) {
+	e := newEnv(t)
+	u := e.user("alice", core.RoleMember)
+	const taken = 3000
+	err := e.svc.write(e.ctx, u.Principal, func(o *op) error {
+		for n := 0; n < taken; n++ {
+			for _, dir := range []bool{false, true} {
+				name := names.Numbered(map[bool]string{false: "a.txt", true: "docs"}[dir], n, dir)
+				if _, err := o.q.ExecContext(o.ctx, `INSERT INTO nodes (id, space_id, parent_id, kind, name, name_key, size,
+					created_at, updated_at) VALUES (?, ?, ?, 'file', ?, ?, 0, 0, 0)`,
+					ids.New(ids.PrefixNode), u.spaceID, u.rootID, name, names.Key(name)); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = e.svc.write(e.ctx, u.Principal, func(o *op) error {
+		q := &countingQuerier{querier: o.q}
+		o.q = q
+		name, _, err := o.freeName(u.rootID, "a.txt", false)
+		if err != nil || name != "a (3000).txt" {
+			t.Errorf("free name %q, %v", name, err)
+		}
+		if q.rows > 100 {
+			t.Errorf("freeName ran %d lookups", q.rows)
+		}
+		q.rows = 0
+		id, err := o.ensureDir(u.spaceID, u.rootID, "docs")
+		if err != nil {
+			return err
+		}
+		if n, err := o.mustNode(id); err != nil || n.Name != "docs (3000)" {
+			t.Errorf("folder %+v, %v", n, err)
+		}
+		if again, err := o.ensureDir(u.spaceID, u.rootID, "docs"); err != nil || again != id {
+			t.Errorf("a later call uses folder %q, %v; want %q", again, err, id)
+		}
+		if q.rows > 200 {
+			t.Errorf("ensureDir ran %d lookups", q.rows)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

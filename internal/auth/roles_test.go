@@ -340,6 +340,10 @@ func TestAuthorizeForDelegation(t *testing.T) {
 
 	// Credentials addressed by id (tokens, passkeys) are the caller's own over
 	// the network, for delegates as for administrators.
+	if _, _, err := e.Auth.CreateToken(ctx, pm, core.TokenInput{Name: "m", Scopes: []string{core.ScopeFilesRead}}); !isCode(err, core.ErrUnauthorized) {
+		t.Errorf("token from the session the reset ended: %v", err)
+	}
+	pm = authenticate(t, e, login(t, e, "mel", "a new helpdesk-chosen password").Token)
 	tok, _, err := e.Auth.CreateToken(ctx, pm, core.TokenInput{Name: "m", Scopes: []string{core.ScopeFilesRead}})
 	if err != nil {
 		t.Fatal(err)

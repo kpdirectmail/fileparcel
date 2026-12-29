@@ -154,6 +154,9 @@ an adversary with far more bandwidth than the server.
 - Session cookie `__Host-fp_session`: 256-bit random, `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`; only
   its SHA-256 is stored. Rotated on sign-in completion, elevation and password change (fixation-safe).
   Idle timeout and absolute lifetime; password changes revoke other sessions; users can revoke sessions.
+  A client may take minutes to send a request, so the session or token, the account's status and its role are
+  checked again once the JSON body is complete, and inside the transaction that adds a token, a passkey or an
+  authenticator app. Restoring a backup ends every session.
   API tokens are independent of the password: the password form offers to cancel them with it.
 - Browser cookie `__Host-fp_browser`: 256-bit random, `Secure`, `HttpOnly`, `SameSite=Strict`, 180 days, only
   its SHA-256 is stored. Set after a completed sign-in over Tailscale Funnel. It signs nobody in; it only gives
@@ -267,7 +270,8 @@ overwritten before deletion on purge.
   account can write in HOME but not rename or replace them. Root never takes the service account or the
   account to delete from `installed.json`, which that account can write. An admin command run as root
   with the server stopped gives what it wrote back to that account the same way the installer does:
-  a walk that never follows a symlink and leaves `bin/` and `uninstall.sh` to root.
+  a walk that never follows a symlink and leaves `bin/` and `uninstall.sh` to root. It writes no
+  configuration, log or lock file through a symlink, and changes no mode outside HOME.
 - The Docker image is distroless (no shell), runs as uid 65532, and the compose file uses a read-only root
   file system, drops all capabilities and sets `no-new-privileges`.
 - The installer never modifies the firewall or anything outside the installation directory except what it
@@ -636,7 +640,9 @@ VPNs see. This section refines the controls above for them (design: DESIGN §10.
     allowlist, opened in firewall hints or counted as local for `keys.web_unlock = lan`: their address ranges
     belong to the provider, not to the operator's devices. Only strong signals (product names, product address ranges, the interface type, the default
     route) exclude an interface; `network.iface_roles` (step-up) corrects mistakes. Existing allow lists are
-    never rewritten; the doctor reports allowed networks of outgoing VPNs and allowed public overlays.
+    never rewritten; the doctor reports allowed networks of outgoing VPNs, allowed public overlays, and an
+    allowed global IPv6 network this machine is no longer in (the provider assigned another prefix, and the
+    old one may be somebody else's).
 
 **Residual risks.**
 

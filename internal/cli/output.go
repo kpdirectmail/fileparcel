@@ -29,14 +29,65 @@ import (
 // ---------- structured output ----------
 
 // Print writes v as indented JSON when --json is set, otherwise calls human
-// with the command's stdout. human may be nil (then v is printed as JSON in
-// both modes).
+// with the command's stdout, which then lets no terminal control characters
+// through (cleanText). human may be nil (then v is printed as JSON in both
+// modes).
 func Print(cmd *cobra.Command, v any, human func(w io.Writer) error) error {
 	w := cmd.OutOrStdout()
 	if G.JSON || human == nil {
 		return PrintJSON(w, v)
 	}
-	return human(w)
+	return human(textWriter{w})
+}
+
+// textWriter writes text without terminal control characters (cleanText).
+type textWriter struct{ w io.Writer }
+
+func (t textWriter) Write(p []byte) (int, error) {
+	if _, err := io.WriteString(t.w, cleanText(string(p))); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// cleanText drops control characters from text for people, except line
+// breaks, tabs and the colours of ansi: names, messages and errors come from
+// the server, which must not control the terminal (move the cursor over
+// other lines, set the title or the clipboard).
+func cleanText(s string) string {
+	if utf8.ValidString(s) && !strings.ContainsFunc(s, isTermControl) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if n := ansiLen(s[i:]); n > 0 && colorOn() {
+			b.WriteString(s[i : i+n])
+			i += n
+			continue
+		}
+		r, n := utf8.DecodeRuneInString(s[i:])
+		if !isTermControl(r) {
+			b.WriteRune(r) // U+FFFD for a byte that is not UTF-8: 0x9b is CSI in some terminals
+		}
+		i += n
+	}
+	return b.String()
+}
+
+// isTermControl reports whether r is a control character other than a line
+// break or a tab.
+func isTermControl(r rune) bool {
+	return r < 0x20 && r != '\n' && r != '\t' || r >= 0x7f && r < 0xa0
+}
+
+// ansiLen returns the length of the colour code of ansi s starts with, or 0.
+func ansiLen(s string) int {
+	for _, code := range []string{"0", "1", "2", "31", "32", "33", "36"} {
+		if c := "\x1b[" + code + "m"; strings.HasPrefix(s, c) {
+			return len(c)
+		}
+	}
+	return 0
 }
 
 // Table is a simple column-aligned text table. Cells are formatted with
@@ -526,12 +577,12 @@ func Cyan(s string) string   { return ansi("36", s) }
 // Infof prints an informational line to the command's stderr (never to
 // stdout, which may carry JSON).
 func Infof(cmd *cobra.Command, format string, a ...any) {
-	fmt.Fprintf(cmd.ErrOrStderr(), format+"\n", a...)
+	fmt.Fprintln(cmd.ErrOrStderr(), cleanText(fmt.Sprintf(format, a...)))
 }
 
 // Warnf prints "warning: …" to the command's stderr.
 func Warnf(cmd *cobra.Command, format string, a ...any) {
-	fmt.Fprintln(cmd.ErrOrStderr(), Yellow("warning:")+" "+fmt.Sprintf(format, a...))
+	fmt.Fprintln(cmd.ErrOrStderr(), Yellow("warning:")+" "+cleanText(fmt.Sprintf(format, a...)))
 }
 
 // Successf prints a success line to the command's stdout, unless --json is
@@ -540,7 +591,7 @@ func Successf(cmd *cobra.Command, format string, a ...any) {
 	if G.JSON {
 		return
 	}
-	fmt.Fprintln(cmd.OutOrStdout(), Green("✓")+" "+fmt.Sprintf(format, a...))
+	fmt.Fprintln(cmd.OutOrStdout(), Green("✓")+" "+cleanText(fmt.Sprintf(format, a...)))
 }
 
 // UsageError returns an error that makes the process exit with ExitUsage (2).
@@ -626,7 +677,7 @@ func Confirm(cmd *cobra.Command, question string, def bool) (bool, error) {
 		if err := ctxErr(cmd.Context()); err != nil {
 			return false, err
 		}
-		fmt.Fprintf(cmd.ErrOrStderr(), "%s %s ", question, hint)
+		fmt.Fprintf(cmd.ErrOrStderr(), "%s %s ", cleanText(question), hint)
 		ans, err := promptRead(cmd, fd, tty, func() (string, error) { return readLine(in) })
 		if err != nil {
 			return false, err
@@ -658,9 +709,9 @@ func Prompt(cmd *cobra.Command, question, def string) (string, error) {
 		return "", err
 	}
 	if def != "" {
-		fmt.Fprintf(cmd.ErrOrStderr(), "%s [%s]: ", question, def)
+		fmt.Fprintf(cmd.ErrOrStderr(), "%s [%s]: ", cleanText(question), cleanText(def))
 	} else {
-		fmt.Fprintf(cmd.ErrOrStderr(), "%s: ", question)
+		fmt.Fprintf(cmd.ErrOrStderr(), "%s: ", cleanText(question))
 	}
 	ans, err := promptRead(cmd, fd, tty, func() (string, error) { return readLine(in) })
 	if err != nil {

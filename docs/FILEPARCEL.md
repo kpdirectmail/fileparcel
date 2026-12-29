@@ -563,8 +563,8 @@ Invalid, expired and deleted links show the same "not found" page, so nobody can
 
 **My links** lists your links with their state (active, expired, exhausted, disabled), download counts and
 an **access log** (views, downloads, wrong passwords, with IP address and time; entries older than
-`sharing.access_log_days`, 365 by default, are deleted daily). You can edit, disable (reversible) or delete a
-link at any time. Editing or re-enabling it needs the same right as creating it (*manage* on the item, and
+`sharing.access_log_days`, 365 by default, are deleted daily, and a link keeps its newest 50,000 entries). You can
+edit, disable (reversible) or delete a link at any time. Editing or re-enabling it needs the same right as creating it (*manage* on the item, and
 `sharing.allow_guests_share` for guests); disabling and deleting it do not.
 
 Administrators can disable share links entirely (`sharing.links_enabled`), require passwords
@@ -1189,6 +1189,23 @@ What the installer puts into the allowlist:
 - the ranges of the VPNs other devices come in through: the Tailscale ranges (`100.64.0.0/10`,
   `fd7a:115c:a1e0::/48`) when Tailscale or Headscale is present, and the subnets of WireGuard, ZeroTier and
   other VPN interfaces — never an outgoing-only VPN's ([Access over a VPN](#access-over-a-vpn)).
+
+The installer fills the list once; later it changes only when you change it.
+
+**When your provider changes the IPv6 prefix.** Many internet providers give a home network another IPv6
+prefix from time to time. The allowlist then still admits the old one, which may belong to another customer
+now, and refuses your own devices when they connect over IPv6. `fileparcel doctor`
+(`network.exposure.allow.stale_ipv6`), `fileparcel network` and Admin → Network & VPN report an allowed IPv6
+network in which this machine has no address any more, with the commands that remove it and add the current
+one:
+
+```sh
+fileparcel network allow remove 2001:db8:1:1::/64
+fileparcel network allow add 2001:db8:2:1::/64
+```
+
+If you allowed a network elsewhere on purpose, ignore the message. If the prefix changes often, leave the
+IPv6 network out: devices then use the IPv4 address or a VPN.
 
 `network.deny_cidrs` always wins; loopback (`127.0.0.1`, `::1`) is always allowed so that the local CLI and
 recovery always work.
@@ -1830,7 +1847,9 @@ leaves hard links to that data in `pre-restore-<date>/data/blobs`, at no extra s
 database does not know (uploaded after the backup was made) are removed by the restored server's nightly
 clean-up, but their data stays there, for an undo, until the directory is deleted. After a restore the
 backup list shows the archives that are in `<HOME>/backups`; entries of the restored database whose file
-is not there (a new machine, or pruned since) are dropped.
+is not there (a new machine, or pruned since) are dropped. Everyone has to sign in again. Passwords, second factors,
+accounts, API tokens, client certificates, links and invitations are those of the backup: what was changed, disabled or revoked since then has
+to be changed, disabled or revoked again.
 
 A restore therefore needs room for two copies: the archive is unpacked under `<HOME>/tmp/restore` before
 anything is swapped in (what an interrupted restore leaves there is removed at the next start), and the
@@ -2382,22 +2401,22 @@ module with its license (including indirect dependencies) is in [`THIRD_PARTY.md
 | [golang.org/x/time](https://pkg.go.dev/golang.org/x/time) | v0.16.0 | BSD-3-Clause | Rate limiting (token buckets) |
 | [golang.org/x/net](https://pkg.go.dev/golang.org/x/net) | v0.65.0 | BSD-3-Clause | IPv4/IPv6 multicast sockets for mDNS |
 | [golang.org/x/text](https://pkg.go.dev/golang.org/x/text) | v0.45.0 | BSD-3-Clause | Unicode normalisation and case folding of file names |
-| [golang.org/x/image](https://pkg.go.dev/golang.org/x/image) | v0.46.0 | BSD-3-Clause | WebP/BMP decoding and high-quality scaling for thumbnails |
+| [golang.org/x/image](https://pkg.go.dev/golang.org/x/image) | v0.49.0 | BSD-3-Clause | WebP/BMP decoding and high-quality scaling for thumbnails |
 | [github.com/spf13/cobra](https://github.com/spf13/cobra) | v1.10.2 | Apache-2.0 | Command-line interface |
 | [github.com/spf13/pflag](https://github.com/spf13/pflag) | v1.0.9 | BSD-3-Clause | Command-line flags (used with cobra) |
 | [github.com/pelletier/go-toml/v2](https://github.com/pelletier/go-toml) | v2.4.3 | MIT | `fileparcel.toml` |
 | [github.com/pquerna/otp](https://github.com/pquerna/otp) | v1.5.0 | Apache-2.0 | TOTP (authenticator apps) |
 | [github.com/boombuler/barcode](https://github.com/boombuler/barcode) | v1.1.0 | MIT | QR code matrices (rendered to SVG and the terminal by FileParcel) |
-| [github.com/go-webauthn/webauthn](https://github.com/go-webauthn/webauthn) | v0.18.1 | BSD-3-Clause | Passkeys (WebAuthn) |
+| [github.com/go-webauthn/webauthn](https://github.com/go-webauthn/webauthn) | v0.18.2 | BSD-3-Clause | Passkeys (WebAuthn) |
 | [filippo.io/age](https://github.com/FiloSottile/age) | v1.3.2 | BSD-3-Clause | Backup encryption |
 | [github.com/klauspost/compress](https://github.com/klauspost/compress) | v1.20.2 | BSD-3-Clause (parts Apache-2.0, MIT) | zstd for backups and static assets, fast Deflate for zips |
 | [software.sslmate.com/src/go-pkcs12](https://github.com/SSLMate/go-pkcs12) | v0.7.3 | BSD-3-Clause | Client certificates as `.p12` files |
-| [github.com/caddyserver/certmagic](https://github.com/caddyserver/certmagic) | v0.25.4 | Apache-2.0 | ACME certificates (Let's Encrypt) and renewal |
+| [github.com/caddyserver/certmagic](https://github.com/caddyserver/certmagic) | v0.25.6 | Apache-2.0 | ACME certificates (Let's Encrypt) and renewal |
 | [github.com/libdns/cloudflare](https://github.com/libdns/cloudflare) | v0.2.2 | MIT | ACME DNS challenge via Cloudflare |
 | [github.com/libdns/rfc2136](https://github.com/libdns/rfc2136) | v1.0.1 | MIT | ACME DNS challenge via RFC 2136 (BIND, Knot, PowerDNS, …) |
-| [go.uber.org/zap](https://github.com/uber-go/zap) | v1.27.1 | MIT | Logging interface certmagic writes to (its records go into the FileParcel log) |
-| [github.com/pion/mdns/v2](https://github.com/pion/mdns) | v2.2.1 | MIT | Built-in mDNS responder |
-| [github.com/godbus/dbus/v5](https://github.com/godbus/dbus) | v5.2.2 | BSD-2-Clause | Publishing `.local` names through Avahi on Linux |
+| [go.uber.org/zap](https://github.com/uber-go/zap) | v1.28.0 | MIT | Logging interface certmagic writes to (its records go into the FileParcel log) |
+| [github.com/pion/mdns/v2](https://github.com/pion/mdns) | v2.2.2 | MIT | Built-in mDNS responder |
+| [github.com/godbus/dbus/v5](https://github.com/godbus/dbus) | v5.2.4 | BSD-2-Clause | Publishing `.local` names through Avahi on Linux |
 
 Development tools (never part of the binary): `staticcheck`, `govulncheck`, `shellcheck`; the UI tests use
 Playwright for Python and pytest.

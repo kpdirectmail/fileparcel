@@ -517,6 +517,14 @@ func (o *op) relock(id, lockID string) error {
 			 OR uf.blob_id IN (SELECT v.blob_id FROM file_versions v JOIN sub ON sub.id = v.node_id)))`, id); err != nil {
 			return err
 		}
+		// The list of jobs names the .zip files that uploads were packed into;
+		// what is inside a locked folder has no name there (the locked item
+		// itself keeps it).
+		if _, err := o.q.ExecContext(o.ctx, subtreeSQL+` UPDATE jobs SET result = json_remove(result, '$.name')
+			WHERE kind = ?2 AND json_valid(result) AND json_extract(result, '$.node_id') IN
+			(SELECT id FROM sub WHERE id NOT IN (SELECT node_id FROM node_locks WHERE id = ?3))`, id, core.JobUploadZip, lockID); err != nil {
+			return err
+		}
 		_, err = o.q.ExecContext(o.ctx, subtreeSQL+` UPDATE nodes SET lock_id = ?2, thumb_blob_id = NULL WHERE id IN (SELECT id FROM sub)`, id, lockID)
 		return err
 	}

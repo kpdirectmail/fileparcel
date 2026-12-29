@@ -376,7 +376,7 @@ func printError(w io.Writer, err error, exitCode int) {
 	if isUsageHint {
 		text = uh.text()
 	}
-	fmt.Fprintln(w, Red("fileparcel:"), text)
+	fmt.Fprintln(w, Red("fileparcel:"), cleanText(text))
 }
 
 // splitHints splits an error text into the message and its "hint:" lines

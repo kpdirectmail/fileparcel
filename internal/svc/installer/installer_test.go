@@ -1967,3 +1967,48 @@ func TestBinaryInfoRunsBinary(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+// The service account of a system installation may create entries in the
+// home: a symlink at a name copyDocs is about to use must not send root's
+// files elsewhere.
+func TestCopyDocsFollowsNoPlantedLink(t *testing.T) {
+	dir := t.TempDir()
+	src, home, victim := filepath.Join(dir, "src"), filepath.Join(dir, "home"), filepath.Join(dir, "victim")
+	for _, d := range []string{src, home, victim} {
+		must(t, os.Mkdir(d, 0o700))
+	}
+	must(t, os.WriteFile(filepath.Join(src, "INSTALL.md"), []byte("x"), 0o600))
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = os.Symlink(victim, filepath.Join(home, "docs.new"))
+			}
+		}
+	}()
+	touched := func() bool {
+		fi, err := os.Stat(victim)
+		must(t, err)
+		l, err := os.ReadDir(victim)
+		must(t, err)
+		return fi.Mode().Perm() != 0o700 || len(l) > 0
+	}
+	for i := 0; i < 500 && !touched(); i++ {
+		_ = copyDocs(src, filepath.Join(home, "docs"))
+	}
+	close(stop)
+	<-done
+	if touched() {
+		t.Fatal("the documentation was written through a planted symlink")
+	}
+	if b, err := os.ReadFile(filepath.Join(home, "docs", "INSTALL.md")); err != nil || string(b) != "x" {
+		t.Fatalf("docs: %q %v", b, err)
+	}
+	if l, _ := filepath.Glob(filepath.Join(home, ".docs*")); len(l) > 0 {
+		t.Fatalf("left behind: %v", l)
+	}
+}

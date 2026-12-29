@@ -169,6 +169,17 @@ export async function mount(root, ctx) {
     drawIdentity();
   };
 
+  /**
+   * PUT replaces the whole configuration, so the fields a form does not have are read again first: the page may have
+   * been open for long, and another administrator may have changed the recipients or the schedule since.
+   * @param {Record<string, any>} changes
+   */
+  const saveConfig = async (changes) => {
+    const body = { ...(await api.get('/admin/backups/config')), ...changes };
+    for (const k of ['has_identity', 'identity_recipient', 'has_passphrase', 'full_bytes', 'free_bytes']) delete body[k];
+    await api.put('/admin/backups/config', body);
+  };
+
   // ------------------------------------------------------------------------------------------ actions
   /** @param {'full' | 'metadata'} scope */
   const create = async (scope) => {
@@ -446,8 +457,7 @@ export async function mount(root, ctx) {
       submitLabel: 'Save schedule',
       submitIcon: 'check',
       onSubmit: async (v) => {
-        const body = {
-          ...config,
+        await saveConfig({
           enabled: !!v.enabled,
           schedule_meta: meta.value(),
           schedule_full: full.value(),
@@ -457,14 +467,7 @@ export async function mount(root, ctx) {
           keep_monthly: Number(v.keep_monthly) || 0,
           keep_full: Number(v.keep_full) || 0,
           copy_to: String(v.copy_to).trim(),
-        };
-        delete body.has_identity;
-        delete body.identity_recipient;
-        delete body.has_passphrase;
-        delete body.full_bytes;
-        delete body.free_bytes;
-        delete body.passphrase;
-        await api.put('/admin/backups/config', body);
+        });
         toast.success('Backup schedule saved');
         await loadConfig();
       },
@@ -600,13 +603,7 @@ export async function mount(root, ctx) {
       submitIcon: 'check',
       onSubmit: async (v) => {
         /** @type {Record<string, any>} */
-        const body = { ...c, encryption: v.encryption };
-        delete body.has_identity;
-        delete body.identity_recipient;
-        delete body.has_passphrase;
-        delete body.full_bytes;
-        delete body.free_bytes;
-        delete body.passphrase;
+        const body = { encryption: v.encryption };
         if (v.encryption === 'x25519') {
           const list = String(v.recipients).split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
           // shape only (X25519 age1… or post-quantum age1pq1…); the server parses every key
@@ -620,7 +617,7 @@ export async function mount(root, ctx) {
           if (!p && !c.has_passphrase) throw new ApiError(422, 'invalid', 'Enter a passphrase.', 'passphrase');
           if (p) body.passphrase = p;
         }
-        await api.put('/admin/backups/config', body);
+        await saveConfig(body);
         return true;
       },
     });

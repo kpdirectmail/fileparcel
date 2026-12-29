@@ -1105,6 +1105,65 @@ func TestFileRequestUpload(t *testing.T) {
 	}
 }
 
+// TestAddFilesHidesNodeIDs: declaring a stored entry again answers its state,
+// without the id of the owner's file, like every other visitor route.
+func TestAddFilesHidesNodeIDs(t *testing.T) {
+	f := setup(t)
+	_, tok := f.share(f.alice, core.ShareInput{Kind: core.ShareRequest, NodeID: f.Mkdir(f.root, "Inbox")})
+	files := []core.UploadFileInput{{ClientRef: "a", RelPath: "notes.txt", Size: 5}}
+	var b core.UploadBatch
+	f.do(req{method: "POST", path: "/s/" + tok + "/api/upload-batches", json: core.BatchInput{Files: files}}).json(t, &b)
+	base := "/s/" + tok + "/api/upload-batches/" + b.ID
+	if r := f.do(req{method: "PUT", path: base + "/small?ref=a", body: []byte("hello"),
+		hdr: map[string]string{"X-FP-SHA256": sum([]byte("hello"))}}); r.StatusCode != 200 {
+		t.Fatalf("small %d %s", r.StatusCode, r.body)
+	}
+	var states []core.UploadFileState
+	r := f.do(req{method: "POST", path: base + "/files", json: files})
+	r.json(t, &states)
+	if len(states) != 1 || states[0].State != core.UploadCommitted || states[0].NodeID != "" {
+		t.Fatalf("declared again: %d %s", r.StatusCode, r.body)
+	}
+}
+
+// TestBatchReadOneAtATime: the answer of GET …/upload-batches/{id} lists every
+// entry (up to 10,000 with paths of 4 KiB) and stays in memory until the
+// visitor has read it, so a visitor who reads slowly must not collect many.
+func TestBatchReadOneAtATime(t *testing.T) {
+	f := setup(t)
+	_, tok := f.share(f.alice, core.ShareInput{Kind: core.ShareRequest, NodeID: f.Mkdir(f.root, "Inbox")})
+	path := strings.Repeat(strings.Repeat("d", 200)+"/", 16)
+	base := "/s/" + tok + "/api/upload-batches"
+	var b core.UploadBatch
+	f.do(req{method: "POST", path: base, json: core.BatchInput{}}).json(t, &b)
+	for k := range 4 { // about 13 MB, more than the socket buffers hold
+		files := make([]core.UploadFileInput, 1000)
+		for i := range files {
+			files[i] = core.UploadFileInput{ClientRef: fmt.Sprintf("%d-%d", k, i), RelPath: path + fmt.Sprintf("%d-%d", k, i), Size: 1}
+		}
+		if r := f.do(req{method: "POST", path: base + "/" + b.ID + "/files", json: files}); r.StatusCode != 200 {
+			t.Fatalf("declare %d %s", r.StatusCode, r.body)
+		}
+	}
+	slow, err := http.Get(f.srv.URL + base + "/" + b.ID) // the body is not read
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slow.Body.Close()
+	f.do(req{method: "GET", path: base + "/" + b.ID}).wantErr(t, 429, "rate_limited")
+	// Once it was read the next one is served.
+	if n, err := io.Copy(io.Discard, slow.Body); err != nil || n < 12<<20 {
+		t.Fatalf("slow read: %d bytes, %v", n, err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if r := f.do(req{method: "GET", path: base + "/" + b.ID}); r.StatusCode == 200 {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("after the slow read: %d %s", r.StatusCode, r.body)
+		}
+	}
+}
+
 func TestShareRateLimits(t *testing.T) {
 	f := setup(t)
 	tr := f.tree()

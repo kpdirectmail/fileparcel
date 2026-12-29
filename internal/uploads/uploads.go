@@ -36,6 +36,7 @@ import (
 	"log/slog"
 	"math"
 	"mime"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -735,7 +736,9 @@ var errBadDeclaredSize = core.Errorf(core.ErrQuota, "the declared size of this u
 // shareID is the file request the upload arrives through, if any: the
 // refusal then names what the upload needs but not how much of the owner's
 // quota is left, exactly as checkDisk reasons, because httpx.Error returns
-// the message verbatim to the visitor.
+// the message verbatim to the visitor. Without one, what visitors announced
+// does not count: they may never send it, and storing a file checks the quota
+// again (files.CommitFile).
 func (svc *Service) checkRoom(ctx context.Context, tx *sql.Tx, r *room, shareID string, add int64) error {
 	if add < 0 {
 		return errBadDeclaredSize
@@ -750,7 +753,8 @@ func (svc *Service) checkRoom(ctx context.Context, tx *sql.Tx, r *room, shareID 
 			COALESCE(SUM(CASE WHEN (s.kind = 'user' AND s.owner_user_id = ?2) OR (s.kind = 'group' AND b.user_id = ?2)
 				THEN MAX(b.reserved_bytes, 0) END), 0)
 		FROM upload_batches b JOIN nodes n ON n.id = b.folder_id JOIN spaces s ON s.id = n.space_id
-		WHERE b.state IN ('open','finalizing')`, r.spaceID, r.payer).Scan(&inSpace, &ofPayer); err != nil {
+		WHERE b.state IN ('open','finalizing') AND (?3 OR b.share_id IS NULL)`, r.spaceID, r.payer, shareID != "").
+		Scan(&inSpace, &ofPayer); err != nil {
 		return err
 	}
 	avail, limited, byPayer := r.left(inSpace, ofPayer)
@@ -970,20 +974,44 @@ func checkOpenCap(ctx context.Context, tx *sql.Tx, userID, shareID, actor string
 	}
 	// The per-client cap counts by the IP part of the actor session, not by
 	// the whole value: a visitor must not be able to reset it by dropping the
-	// visitor cookie. The visitor mark is part of the compared prefix, so
-	// "ip:198.51.100.9" does not match "ip:198.51.100.99".
-	client, _, _ := strings.Cut(actor, visitorMark)
-	prefix := client + visitorMark
-	var mine int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(actor_session = ? OR substr(actor_session, 1, ?) = ?), 0)
-		FROM upload_batches WHERE share_id = ? AND state IN ('open','finalizing')`,
-		client, len(prefix), prefix, shareID).Scan(&n, &mine); err != nil {
+	// visitor cookie. An IPv6 client over Funnel counts per /64, like in the
+	// rate limits (core.IPLimitKey).
+	in := core.IngressFrom(ctx)
+	funnel := in != nil && in.Kind == core.IngressFunnel
+	client, mine := clientKey(actor, funnel), 0
+	rows, err := tx.QueryContext(ctx, `SELECT COALESCE(actor_session, '') FROM upload_batches
+		WHERE share_id = ? AND state IN ('open','finalizing')`, shareID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var other string
+		if err := rows.Scan(&other); err != nil {
+			return err
+		}
+		if n++; clientKey(other, funnel) == client {
+			mine++
+		}
+	}
+	if err := rows.Err(); err != nil {
 		return err
 	}
 	if mine >= MaxOpenBatchesPerShareClient || n >= MaxOpenBatchesPerShare {
 		return core.Errorf(core.ErrRateLimited, "too many unfinished uploads to this request; please try again later")
 	}
 	return nil
+}
+
+// clientKey is the client of a file-request batch for the per-client cap: the
+// part of actor ahead of the visitor mark, its address as core.IPLimitKey
+// (internet: the client asking came over Funnel).
+func clientKey(actor string, internet bool) string {
+	client, _, _ := strings.Cut(actor, visitorMark)
+	if ip, err := netip.ParseAddr(strings.TrimPrefix(client, "ip:")); err == nil {
+		return core.IPLimitKey(ip, internet)
+	}
+	return client
 }
 
 // actorSession identifies the client of a batch (session, token or, for file
@@ -1144,7 +1172,7 @@ func (svc *Service) CreateBatch(ctx context.Context, a core.UploadActor, in core
 			return err
 		}
 		if share != nil {
-			if err := checkShareQuota(ctx, tx, share.ID, need); err != nil {
+			if err := checkShareQuota(ctx, tx, share.ID, reserve); err != nil {
 				return err
 			}
 			if err := takeShareEntries(ctx, tx, share.ID, 1+createdBy(entries)); err != nil {
@@ -1342,7 +1370,7 @@ func (svc *Service) AddFiles(ctx context.Context, a core.UploadActor, batchID st
 			return err
 		}
 		if b.ShareID != "" {
-			if err := checkShareQuota(ctx, tx, b.ShareID, add); err != nil {
+			if err := checkShareQuota(ctx, tx, b.ShareID, reserve); err != nil {
 				return err
 			}
 			if err := takeShareEntries(ctx, tx, b.ShareID, createdBy(fresh)); err != nil {

@@ -18,29 +18,29 @@ The module list is exactly the set of modules linked into the binary (`go versio
 | [filippo.io/age](https://pkg.go.dev/filippo.io/age) | v1.3.2 | BSD-3-Clause | backup encryption |
 | [filippo.io/hpke](https://pkg.go.dev/filippo.io/hpke) | v0.4.0 | BSD-3-Clause | HPKE for age (via age) |
 | [github.com/boombuler/barcode](https://pkg.go.dev/github.com/boombuler/barcode) | v1.1.0 | MIT | QR code matrices |
-| [github.com/caddyserver/certmagic](https://pkg.go.dev/github.com/caddyserver/certmagic) | v0.25.4 | Apache-2.0 | ACME certificates and renewal |
-| [github.com/caddyserver/zerossl](https://pkg.go.dev/github.com/caddyserver/zerossl) | v0.1.5 | MIT | via certmagic |
+| [github.com/caddyserver/certmagic](https://pkg.go.dev/github.com/caddyserver/certmagic) | v0.25.6 | Apache-2.0 | ACME certificates and renewal |
+| [github.com/caddyserver/zerossl](https://pkg.go.dev/github.com/caddyserver/zerossl) | v0.1.6 | MIT | via certmagic |
 | [github.com/dustin/go-humanize](https://pkg.go.dev/github.com/dustin/go-humanize) | v1.0.1 | MIT | via modernc.org/libc |
-| [github.com/fxamacker/cbor/v2](https://pkg.go.dev/github.com/fxamacker/cbor/v2) | v2.9.3 | MIT | CBOR for WebAuthn (via go-webauthn) |
+| [github.com/fxamacker/cbor/v2](https://pkg.go.dev/github.com/fxamacker/cbor/v2) | v2.9.4 | MIT | CBOR for WebAuthn (via go-webauthn) |
 | [github.com/go-chi/chi/v5](https://pkg.go.dev/github.com/go-chi/chi/v5) | v5.5.0 | MIT | HTTP router |
 | [github.com/go-viper/mapstructure/v2](https://pkg.go.dev/github.com/go-viper/mapstructure/v2) | v2.5.0 | MIT | via go-webauthn |
-| [github.com/go-webauthn/webauthn](https://pkg.go.dev/github.com/go-webauthn/webauthn) | v0.18.1 | BSD-3-Clause | passkeys (WebAuthn) |
+| [github.com/go-webauthn/webauthn](https://pkg.go.dev/github.com/go-webauthn/webauthn) | v0.18.2 | BSD-3-Clause | passkeys (WebAuthn) |
 | [github.com/go-webauthn/x](https://pkg.go.dev/github.com/go-webauthn/x) | v0.3.1 | BSD-3-Clause | via go-webauthn |
-| [github.com/godbus/dbus/v5](https://pkg.go.dev/github.com/godbus/dbus/v5) | v5.2.2 | BSD-2-Clause | Avahi (mDNS) over D-Bus on Linux |
+| [github.com/godbus/dbus/v5](https://pkg.go.dev/github.com/godbus/dbus/v5) | v5.2.4 | BSD-2-Clause | Avahi (mDNS) over D-Bus on Linux |
 | [github.com/golang-jwt/jwt/v5](https://pkg.go.dev/github.com/golang-jwt/jwt/v5) | v5.3.1 | MIT | WebAuthn metadata (via go-webauthn) |
 | [github.com/google/go-tpm](https://pkg.go.dev/github.com/google/go-tpm) | v0.9.8 | Apache-2.0 | TPM attestation parsing (via go-webauthn) |
 | [github.com/google/uuid](https://pkg.go.dev/github.com/google/uuid) | v1.6.0 | BSD-3-Clause | via go-webauthn |
 | [github.com/klauspost/compress](https://pkg.go.dev/github.com/klauspost/compress) | v1.20.2 | BSD-3-Clause AND Apache-2.0 AND MIT | zstd (backups, static assets), Deflate for zips |
-| [github.com/klauspost/cpuid/v2](https://pkg.go.dev/github.com/klauspost/cpuid/v2) | v2.3.0 | MIT | via certmagic |
+| [github.com/klauspost/cpuid/v2](https://pkg.go.dev/github.com/klauspost/cpuid/v2) | v2.4.0 | MIT | via certmagic |
 | [github.com/libdns/cloudflare](https://pkg.go.dev/github.com/libdns/cloudflare) | v0.2.2 | MIT | ACME DNS-01 via Cloudflare |
 | [github.com/libdns/libdns](https://pkg.go.dev/github.com/libdns/libdns) | v1.1.1 | MIT | via certmagic / libdns providers |
 | [github.com/libdns/rfc2136](https://pkg.go.dev/github.com/libdns/rfc2136) | v1.0.1 | MIT | ACME DNS-01 via RFC 2136 |
-| [github.com/mholt/acmez/v3](https://pkg.go.dev/github.com/mholt/acmez/v3) | v3.1.6 | Apache-2.0 | ACME client (via certmagic) |
-| [github.com/miekg/dns](https://pkg.go.dev/github.com/miekg/dns) | v1.1.72 | BSD-3-Clause | DNS (via certmagic, rfc2136) |
+| [github.com/mholt/acmez/v3](https://pkg.go.dev/github.com/mholt/acmez/v3) | v3.1.7 | Apache-2.0 | ACME client (via certmagic) |
+| [github.com/miekg/dns](https://pkg.go.dev/github.com/miekg/dns) | v1.1.73 | BSD-3-Clause | DNS (via certmagic, rfc2136) |
 | [github.com/pelletier/go-toml/v2](https://pkg.go.dev/github.com/pelletier/go-toml/v2) | v2.4.3 | MIT | fileparcel.toml |
 | [github.com/philhofer/fwd](https://pkg.go.dev/github.com/philhofer/fwd) | v1.2.0 | MIT | via tinylib/msgp |
 | [github.com/pion/logging](https://pkg.go.dev/github.com/pion/logging) | v0.2.4 | MIT | via pion/mdns |
-| [github.com/pion/mdns/v2](https://pkg.go.dev/github.com/pion/mdns/v2) | v2.2.1 | MIT | built-in mDNS responder |
+| [github.com/pion/mdns/v2](https://pkg.go.dev/github.com/pion/mdns/v2) | v2.2.2 | MIT | built-in mDNS responder |
 | [github.com/pquerna/otp](https://pkg.go.dev/github.com/pquerna/otp) | v1.5.0 | Apache-2.0 | TOTP |
 | [github.com/remyoudompheng/bigfft](https://pkg.go.dev/github.com/remyoudompheng/bigfft) | v0.0.0-20230129092748-24d4a6f8daec | BSD-3-Clause | via modernc.org/libc |
 | [github.com/spf13/cobra](https://pkg.go.dev/github.com/spf13/cobra) | v1.10.2 | Apache-2.0 | command-line interface |
@@ -49,10 +49,10 @@ The module list is exactly the set of modules linked into the binary (`go versio
 | [github.com/x448/float16](https://pkg.go.dev/github.com/x448/float16) | v0.8.4 | MIT | via fxamacker/cbor |
 | [github.com/zeebo/blake3](https://pkg.go.dev/github.com/zeebo/blake3) | v0.2.4 | CC0-1.0 | via certmagic |
 | [go.uber.org/multierr](https://pkg.go.dev/go.uber.org/multierr) | v1.11.0 | MIT | via zap |
-| [go.uber.org/zap](https://pkg.go.dev/go.uber.org/zap) | v1.27.1 | MIT | logging inside certmagic |
+| [go.uber.org/zap](https://pkg.go.dev/go.uber.org/zap) | v1.28.0 | MIT | logging inside certmagic |
 | [go.uber.org/zap/exp](https://pkg.go.dev/go.uber.org/zap/exp) | v0.3.0 | MIT | zap → slog bridge (via certmagic) |
 | [golang.org/x/crypto](https://pkg.go.dev/golang.org/x/crypto) | v0.62.0 | BSD-3-Clause | argon2id, ChaCha20-Poly1305 |
-| [golang.org/x/image](https://pkg.go.dev/golang.org/x/image) | v0.46.0 | BSD-3-Clause | WebP/BMP decoding, image scaling (thumbnails) |
+| [golang.org/x/image](https://pkg.go.dev/golang.org/x/image) | v0.49.0 | BSD-3-Clause | WebP/BMP decoding, image scaling (thumbnails) |
 | [golang.org/x/net](https://pkg.go.dev/golang.org/x/net) | v0.65.0 | BSD-3-Clause | multicast sockets (mDNS) |
 | [golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys) | v0.51.0 | BSD-3-Clause | flock, peer credentials, mlock, statfs, CPU features |
 | [golang.org/x/term](https://pkg.go.dev/golang.org/x/term) | v0.49.0 | BSD-3-Clause | password prompts |
@@ -257,11 +257,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### github.com/caddyserver/certmagic v0.25.4
+### github.com/caddyserver/certmagic v0.25.6
 
 `LICENSE.txt`: Apache License, Version 2.0 — the full text is in `LICENSE` at the root of this distribution.
 
-### github.com/caddyserver/zerossl v0.1.5
+### github.com/caddyserver/zerossl v0.1.6
 
 `LICENSE`:
 
@@ -317,7 +317,7 @@ SOFTWARE.
 <http://www.opensource.org/licenses/mit-license.php>
 ```
 
-### github.com/fxamacker/cbor/v2 v2.9.3
+### github.com/fxamacker/cbor/v2 v2.9.4
 
 `LICENSE`:
 
@@ -400,7 +400,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### github.com/go-webauthn/webauthn v0.18.1
+### github.com/go-webauthn/webauthn v0.18.2
 
 `LICENSE`:
 
@@ -461,7 +461,7 @@ WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWIS
 THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### github.com/godbus/dbus/v5 v5.2.2
+### github.com/godbus/dbus/v5 v5.2.4
 
 `LICENSE`:
 
@@ -857,7 +857,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### github.com/klauspost/cpuid/v2 v2.3.0
+### github.com/klauspost/cpuid/v2 v2.4.0
 
 `LICENSE`:
 
@@ -969,11 +969,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### github.com/mholt/acmez/v3 v3.1.6
+### github.com/mholt/acmez/v3 v3.1.7
 
 `LICENSE`: Apache License, Version 2.0 — the full text is in `LICENSE` at the root of this distribution.
 
-### github.com/miekg/dns v1.1.72
+### github.com/miekg/dns v1.1.73
 
 `LICENSE`:
 
@@ -1068,7 +1068,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### github.com/pion/mdns/v2 v2.2.1
+### github.com/pion/mdns/v2 v2.2.2
 
 `LICENSE`:
 
@@ -1384,7 +1384,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### go.uber.org/zap v1.27.1
+### go.uber.org/zap v1.28.0
 
 `LICENSE`:
 
@@ -1470,7 +1470,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### golang.org/x/image v0.46.0
+### golang.org/x/image v0.49.0
 
 `LICENSE`:
 

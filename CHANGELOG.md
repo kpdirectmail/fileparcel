@@ -3,6 +3,76 @@
 What changed in each version, newest first. To upgrade, see
 [Upgrade to a new version](docs/INSTALL.md#upgrade-to-a-new-version).
 
+## v6 (2026-12-29)
+
+A security release. The whole program was reviewed again, this time with the eyes of an attacker: strangers on the internet,
+people with a link, users with few rights, and a stolen session. Nobody could get in without signing in, but the review found
+more than 30 smaller holes and faults. **Please upgrade, above all when your server can be reached from the internet or when you give
+people links to upload files.** Your files, accounts and settings stay as they are, and the database is not changed.
+
+### Read this before you upgrade
+
+- **Did you set up Tab completion in Bash?** Save the completion script again after the upgrade
+  ([how](docs/COMMANDS.md#shell-completion)). The new version protects old scripts too, but completion
+  works better with the new one.
+- **Look at the allow list** when your internet provider changed your IPv6 network since the installation:
+  `fileparcel doctor` now tells you (see "New").
+
+### New
+
+- **A warning about old IPv6 networks in the allow list.** The installer allows the IPv6 network of your home. Many providers
+  assign another one from time to time; the old one may then belong to a stranger, who could connect. `fileparcel doctor`,
+  `fileparcel network` and Admin → Network & VPN now report this with the commands that correct it.
+
+### Fixed: the command line
+
+- **The name of a file could run a command on your computer.** Somebody could upload files with specially made names, also with
+  only an upload link. When you then completed a path with the Tab key in Bash, a command in the name was run.
+- **An upgrade could leave the server switched off** when the terminal was closed or the SSH connection was lost at the wrong
+  moment. It now puts the server back, as it does with Ctrl-C.
+- Text from a server can no longer control the terminal, and a server can no longer choose a name like `.bash_profile` for a
+  downloaded certificate or backup.
+- `uninstall --purge` deleted only the link when the home folder was given as a symbolic link, and said that all was deleted.
+- On system installations, `sudo fileparcel …` could be led by the service account to write to files outside the home folder.
+
+### Fixed: sign-in and accounts
+
+- **Taking away access did not stop what had already begun.** Someone could begin a request, hold it open for minutes, and finish
+  it after the account was disabled, demoted or signed out: for example create another administrator, or an API token that
+  outlived a password reset. The rights are now checked again at the end.
+- A sign-in or a password change that ran at the moment of a password reset could survive the reset. The same goes for a passkey
+  that was removed at that moment.
+- **Restoring a backup signed browsers in again** that had been signed out since the backup was made. Now everyone signs in again
+  after a restore, as the dialog always said.
+- An API token could read the addresses its owner signs in from, and without the right for links it was told who opened them.
+- When two people use one browser, an old tab of the first could go on working as the second.
+
+### Fixed: links for uploads
+
+- Someone with an upload link could slow down or block the server for everyone: with thousands of files of one name, by reading an
+  answer very slowly, or by announcing files that never came, which used up your storage limit.
+- The limit of unfinished uploads per visitor could be passed from the internet with IPv6, and the size limit of a link with a .zip.
+- The access log of a link keeps its newest 50,000 entries, so that nobody can fill the disk with it.
+
+### Fixed: files, backups and keys
+
+- **A damaged backup counted as a good one** after a deep check had found the damage, and could push out good backups.
+- When changing the master key failed at the last step, trying again could delete the only copy of the current key. A backup made
+  in that state was refused although it was fine.
+- Uploading `a.txt`, `A.txt` and `a (1).txt` together with *replace* or *skip* could replace or leave out one of them.
+- The list of jobs named a .zip in a folder that was locked later.
+
+### Fixed: web pages
+
+- Holding Ctrl+Backspace moved one file after another to the trash (v4 fixed this for the Delete key only).
+- Saving the backup schedule in a page that was open for long put back old encryption keys for backups.
+- When the server could not be reached, a locked file seemed to have no password any more.
+- Names with `$` were shown wrongly in the activity list.
+
+### Changed
+
+- Newer versions of the libraries for passkeys, images, certificates, mDNS and D-Bus.
+
 ## v5 (2026-12-27)
 
 A small release: it finds and explains a common problem with Tailscale names, and the `fileparcel` command is easier to

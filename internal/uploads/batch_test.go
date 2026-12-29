@@ -966,6 +966,102 @@ func TestFileRequestOpenCaps(t *testing.T) {
 	f.batch(near, core.BatchInput{})
 }
 
+// TestFileRequestOpenCapFunnelPrefix: over Funnel an IPv6 client owns a whole
+// /64, so another address of it must not get a new allowance — else one client
+// takes every slot of the request and nobody else can send anything until its
+// uploads expire. Devices of a LAN share a /64 and stay apart.
+func TestFileRequestOpenCapFunnelPrefix(t *testing.T) {
+	f := setup(t)
+	shareID := f.share(f.alice, f.aliceRoot, nil)
+	open := func(ctx context.Context, ip string) error {
+		a := f.requestActor(f.alice, shareID, "")
+		a.P.IP, a.P.SessionID = mustAddr(t, ip), "visitor-"+ip
+		_, err := f.svc.CreateBatch(ctx, a, core.BatchInput{})
+		return err
+	}
+	funnel := core.WithIngress(f.ctx, &core.IngressInfo{Kind: core.IngressFunnel, Public: true})
+	for i := range MaxOpenBatchesPerShareClient {
+		if err := open(funnel, fmt.Sprintf("2001:db8:1:2::%x", i+1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantCode(t, open(funnel, "2001:db8:1:2:ffff::1"), core.ErrRateLimited)
+	for _, ip := range []string{"2001:db8:1:3::1", "198.51.100.7"} {
+		if err := open(funnel, ip); err != nil {
+			t.Errorf("another client (%s): %v", ip, err)
+		}
+	}
+	if err := open(f.ctx, "2001:db8:1:2:ffff::1"); err != nil {
+		t.Errorf("a direct client: %v", err)
+	}
+}
+
+// TestVisitorCannotReserveOwnersQuota: a visitor who announces files and never
+// sends them must not keep the owner from uploading until the batch expires.
+// What is stored still counts, for both of them.
+func TestVisitorCannotReserveOwnersQuota(t *testing.T) {
+	f := setup(t)
+	q := int64(100)
+	f.SetQuota(f.alice, &q)
+	shareID := f.share(f.alice, f.Mkdir(f.aliceRoot, "Inbox"), nil)
+	visitor, owner := f.requestActor(f.alice, shareID, ""), f.actor(f.alice)
+	b := f.batch(visitor, core.BatchInput{Files: []core.UploadFileInput{{ClientRef: "x", RelPath: "x", Size: 100}}})
+
+	own := f.batch(owner, core.BatchInput{FolderID: f.aliceRoot})
+	if _, err := f.svc.AddFiles(f.ctx, owner, own.ID, []core.UploadFileInput{{ClientRef: "y", RelPath: "y", Size: 60}}); err != nil {
+		t.Fatalf("the owner's upload next to an announced one: %v", err)
+	}
+	// Visitors keep to what everyone announced.
+	_, err := f.svc.CreateBatch(f.ctx, visitor, core.BatchInput{Files: []core.UploadFileInput{{ClientRef: "z", RelPath: "z", Size: 1}}})
+	wantCode(t, err, core.ErrQuota)
+	// So does the owner with their own.
+	_, err = f.svc.CreateBatch(f.ctx, owner, core.BatchInput{FolderID: f.aliceRoot,
+		Files: []core.UploadFileInput{{ClientRef: "z", RelPath: "z", Size: 41}}})
+	wantCode(t, err, core.ErrQuota)
+	if err := f.svc.AbortBatch(f.ctx, visitor, b.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestShareQuotaCountsZipOverhead: what a zip upload stores is the .zip, so
+// the names in it count for the upload quota of the request, as they do for
+// its largest file. Empty files with long paths would pass any quota else.
+func TestShareQuotaCountsZipOverhead(t *testing.T) {
+	f := setup(t)
+	f.Jobs.Manual = true
+	shareID := f.share(f.alice, f.Mkdir(f.aliceRoot, "Inbox"), map[string]any{"upload_quota_bytes": 10_000})
+	a := f.requestActor(f.alice, shareID, "")
+	var files []core.UploadFileInput
+	for i := range 100 {
+		files = append(files, core.UploadFileInput{ClientRef: fmt.Sprint(i), RelPath: strings.Repeat(strings.Repeat("d", 200)+"/", 16) + fmt.Sprint(i)})
+	}
+	_, err := f.svc.CreateBatch(f.ctx, a, core.BatchInput{Mode: core.UploadModeZip, ZipName: "x.zip", Files: files})
+	if err == nil {
+		t.Error("CreateBatch took them")
+	} else {
+		wantCode(t, err, core.ErrQuota)
+	}
+	b := f.batch(a, core.BatchInput{Mode: core.UploadModeZip, ZipName: "x.zip", Files: files[:1]})
+	if _, err := f.svc.AddFiles(f.ctx, a, b.ID, files[1:]); err == nil {
+		t.Error("AddFiles took them")
+	} else {
+		wantCode(t, err, core.ErrQuota)
+	}
+	all, err := f.svc.GetBatch(f.ctx, a, b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range all.Files {
+		f.small(a, b.ID, st.ClientRef, nil)
+	}
+	if err := f.Jobs.Run(f.complete(a, b.ID).JobID); err != nil {
+		t.Fatal(err)
+	}
+	if used := f.Int(`SELECT upload_used_bytes FROM shares WHERE id = ?`, shareID); used == 0 || used > 10_000 {
+		t.Errorf("the request holds %d bytes, its quota is 10000", used)
+	}
+}
+
 // TestRequestBatchBoundToVisitor pins that a file-request batch belongs to
 // the visitor that opened it, not to everyone holding the share token.
 func TestRequestBatchBoundToVisitor(t *testing.T) {

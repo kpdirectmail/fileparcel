@@ -254,6 +254,34 @@ func TestTwinNamesInOneUpload(t *testing.T) {
 	}
 }
 
+// TestTwinTakesNumberedName: the second of two twins is stored as "name (1)",
+// which can be the name of a third file of the same upload. That one replaced
+// the twin, or was left out as if it had been here already.
+func TestTwinTakesNumberedName(t *testing.T) {
+	for _, policy := range []core.ConflictPolicy{core.ConflictReplace, core.ConflictSkip} {
+		t.Run(string(policy), func(t *testing.T) {
+			e := newStoreEnv(t)
+			alice, root := e.user("alice", 0)
+			a := core.UploadActor{P: alice}
+			b, err := e.Uploads.CreateBatch(e.ctx, a, core.BatchInput{FolderID: root, Conflict: policy, Files: []core.UploadFileInput{
+				{ClientRef: "1", RelPath: "src/a.txt", Size: 5}, {ClientRef: "2", RelPath: "src/A.txt", Size: 5},
+				{ClientRef: "3", RelPath: "src/a (1).txt", Size: 5}, {ClientRef: "4", RelPath: "a (1).txt", Size: 5}}})
+			e.must(err)
+			for _, f := range b.Files {
+				e.sendSmall(a, b.ID, f.ClientRef, []byte("file"+f.ClientRef))
+			}
+			_, err = e.Uploads.CompleteBatch(e.ctx, a, b.ID)
+			e.must(err)
+			if got, want := e.list(`SELECT name FROM nodes WHERE kind = 'file' AND trashed_at IS NULL`), "A (1).txt a (1) (1).txt a (1).txt a.txt"; got != want {
+				t.Errorf("stored %q, want %q", got, want)
+			}
+			if got := e.list(`SELECT COUNT(*) FROM file_versions GROUP BY node_id HAVING COUNT(*) > 1`); got != "" {
+				t.Errorf("a file of the upload replaced another one (versions: %s)", got)
+			}
+		})
+	}
+}
+
 // TestDeleteDeeplyNested: deleting an account or a group takes its folders
 // along by cascade, which SQLite limits to 1000 levels: whoever nested their
 // folders deeper could not be deleted.

@@ -83,6 +83,23 @@ export function getCsrf() {
   return csrfToken;
 }
 
+/**
+ * Take over the CSRF token of a GET /me answer when it is about the account this page was loaded for. Somebody else may
+ * have signed in on this browser since (another tab): then the page reloads and nothing is taken over.
+ * @param {any} me
+ * @returns {boolean} whether it is the same account
+ */
+export function adoptMe(me) {
+  let loadedAs = '';
+  try { loadedAs = boot().user?.id || ''; } catch { /* no boot data */ }
+  if (!loadedAs || me?.user?.id !== loadedAs) {
+    location.reload();
+    return false;
+  }
+  if (typeof me.csrf === 'string' && me.csrf) csrfToken = me.csrf;
+  return true;
+}
+
 /** @type {Promise<boolean> | null} */
 let csrfRefresh = null;
 
@@ -102,14 +119,7 @@ export function refreshCsrf() {
     if (!res.ok) return false;
     const me = await res.json();
     if (typeof me?.csrf !== 'string' || !me.csrf) return false;
-    let loadedAs = '';
-    try { loadedAs = boot().user?.id || ''; } catch { /* no boot data */ }
-    if (!loadedAs || me.user?.id !== loadedAs) {
-      location.reload();
-      return false;
-    }
-    csrfToken = me.csrf;
-    return true;
+    return adoptMe(me);
   })().catch(() => false).finally(() => { csrfRefresh = null; });
   return csrfRefresh;
 }

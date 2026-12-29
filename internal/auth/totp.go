@@ -230,6 +230,9 @@ func (s *Service) TOTPConfirm(ctx context.Context, p *core.Principal, code strin
 	minted := false
 	err = s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
 		minted = false // the transaction may be retried
+		if err := stillSignedIn(ctx, tx, p); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE totp_secrets SET confirmed_at = ?, last_step = ?
 			WHERE user_id = ? AND confirmed_at IS NULL AND last_step < ?`, db.Ms(now), step, u.ID, step)
 		if err != nil {

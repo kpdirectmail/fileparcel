@@ -197,6 +197,46 @@ func TestVerifyKeepsTheCopyError(t *testing.T) {
 	check(true, copyErr)
 }
 
+// TestDeepVerifyRecordsADamagedArchive: a deep verification reads the
+// members itself, and damage it met there came back as a plain read error:
+// the job failed, but the backup stayed "verified" (or unverified), so the
+// dashboard was silent and the retention rules let it push out good backups.
+func TestDeepVerifyRecordsADamagedArchive(t *testing.T) {
+	ctx := context.Background()
+	te := newTestEnv(t)
+	useFakeStores(t, te.seedData(20), core.KeyStateUnlocked)
+	if _, _, err := te.svc.GenerateIdentity(ctx, te.admin()); err != nil {
+		t.Fatal(err)
+	}
+	b, err := te.svc.CreateSync(ctx, te.sys(), core.BackupInput{Scope: core.BackupFull})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(te.h.BackupsDir(), b.FileName)
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	damaged := bytes.Clone(good)
+	damaged[len(damaged)-len(damaged)/4] ^= 1
+	for name, raw := range map[string][]byte{"a flipped bit": damaged, "truncated": good[:len(good)-len(good)/4]} {
+		for _, deep := range []bool{false, true} {
+			mustWrite(t, path, good)
+			if res, err := te.svc.VerifyNow(ctx, b.ID, deep, nil); err != nil || !res.OK {
+				t.Fatalf("intact archive, deep %v: %+v %v", deep, res, err)
+			}
+			mustWrite(t, path, raw)
+			res, err := te.svc.VerifyNow(ctx, b.ID, deep, nil)
+			if err != nil || res.OK {
+				t.Errorf("%s, deep %v: %+v %v", name, deep, res, err)
+			}
+			if got, err := te.svc.Get(ctx, b.ID); err != nil || got.VerifyOK == nil || *got.VerifyOK {
+				t.Errorf("%s, deep %v: the backup is still listed as good (%v)", name, deep, err)
+			}
+		}
+	}
+}
+
 // TestOfflineRestoreAuditsOnce: the success entry of an offline restore was
 // written before anything was checked, so a restore that then failed (wrong
 // identity, damaged archive, no space) was logged as a success and a failure.
@@ -510,5 +550,58 @@ func TestMetadataRestoreWithoutHardLinks(t *testing.T) {
 	info, _ := os.ReadFile(filepath.Join(rep.PreRestore, "RESTORE-INFO.txt"))
 	if !strings.Contains(string(info), "1 stored files could not be linked") {
 		t.Fatalf("RESTORE-INFO.txt: %q", info)
+	}
+}
+
+// A browser that was signed out after the backup (a stolen session, "sign out
+// everywhere") must not be signed in again by restoring it.
+func TestRestoreEndsSessions(t *testing.T) {
+	ctx := context.Background()
+	e := newTestEnv(t)
+	_, identity, err := e.svc.GenerateIdentity(ctx, e.admin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	soon := db.Ms(now.Add(24 * time.Hour))
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO users (id, username, role, webauthn_handle, created_at, updated_at) VALUES ('usr_s', 'sam', 'member', x'01', 1, 1)`, nil},
+		{`INSERT INTO sessions (id, token_hash, user_id, auth_level, csrf_secret, created_at, last_seen_at, idle_expires_at, expires_at)
+			VALUES ('ses_s', x'01', 'usr_s', 2, x'01', ?, ?, ?, ?)`, []any{db.Ms(now), db.Ms(now), soon, soon}},
+		{`INSERT INTO known_browsers (id, user_id, token_hash, created_at, last_used_at) VALUES ('kb_s', 'usr_s', x'02', 1, 1)`, nil},
+	} {
+		if _, err := e.env.DB.Exec(ctx, q.sql, q.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := e.svc.CreateSync(ctx, e.sys(), core.BackupInput{Scope: core.BackupMetadata})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.env.DB.Exec(ctx, `UPDATE sessions SET revoked_at = ?`, db.Ms(now)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.env.DB.Exec(ctx, `DELETE FROM known_browsers`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.RestoreOfflineReport(ctx, b.ID, core.RestoreCreds{Identity: identity}, core.RestoreOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	e.close()
+	rdb, err := db.Open(e.h.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rdb.Close()
+	var live, browsers int
+	if err := rdb.QueryRow(ctx, `SELECT (SELECT COUNT(*) FROM sessions WHERE revoked_at IS NULL),
+		(SELECT COUNT(*) FROM known_browsers)`).Scan(&live, &browsers); err != nil {
+		t.Fatal(err)
+	}
+	if live != 0 || browsers != 0 {
+		t.Fatalf("%d sessions and %d known browsers are valid again after the restore", live, browsers)
 	}
 }

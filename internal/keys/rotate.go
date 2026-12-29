@@ -218,6 +218,15 @@ func (s *Service) RotateMaster(ctx context.Context) error {
 		return err
 	}
 	kf := s.currentFile()
+	next := s.path + fileSuffixNx
+	if _, err := os.Lstat(next); !errors.Is(err, fs.ErrNotExist) {
+		// An earlier rotation committed, but its final rename failed: .next
+		// is the only copy of the current key on the disk. Put that key into
+		// master.key before .next is written (or removed) again.
+		if _, err := s.committed(s.replaceFile(kf, nil), nil); err != nil {
+			return err
+		}
+	}
 	mk2 := crypt.RandomBytes(secretSize)
 	defer crypt.Zero(mk2)
 	mkID2 := ids.New(ids.PrefixMasterKey)
@@ -291,7 +300,6 @@ func (s *Service) RotateMaster(ctx context.Context) error {
 	check2 := mkCheck(mk2, mkID2)
 	oldID := kf.MKID
 
-	next := s.path + fileSuffixNx
 	data := nkf.marshalWith(mk2)
 	defer clear(data)
 	if err := writeFileAtomic(next, data, 0o600); err != nil {

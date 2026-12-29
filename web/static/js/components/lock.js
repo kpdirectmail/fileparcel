@@ -45,17 +45,35 @@ export const isLockedError = (err) => err instanceof ApiError && err.code === 'n
 const changed = (nodeId) => events.emit('files.locks', { nodeId });
 
 /**
+ * The lock covering an item, or null when the server says that there is none. Throws when it cannot be read.
+ * @param {string} id
+ * @returns {Promise<NodeLock | null>}
+ */
+export async function readLock(id) {
+  try {
+    return await api.get(lockPath(id), { handle: false });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+}
+
+/**
  * The lock covering an item, or null when there is none (or it cannot be read).
  * @param {string} id
  * @returns {Promise<NodeLock | null>}
  */
-export async function lockInfo(id) {
-  try {
-    return await api.get(lockPath(id), { handle: false });
-  } catch {
-    return null;
-  }
-}
+export const lockInfo = (id) => readLock(id).catch(() => null);
+
+/**
+ * The lock a dialog is about: undefined when it cannot be read (and says so).
+ * @param {string} id
+ * @returns {Promise<NodeLock | null | undefined>}
+ */
+const lockFor = (id) => readLock(id).catch((err) => {
+  toast.error(err);
+  return undefined;
+});
 
 /**
  * A form in a small dialog. Resolves true once onSubmit has succeeded.
@@ -154,7 +172,8 @@ const hintLine = (hint) => (hint ? h('p', { class: 'lock-hint' }, h('span', { cl
  */
 export async function openLock(target, known) {
   const id = typeof target === 'string' ? target : target.id;
-  const l = known || await lockInfo(id);
+  const l = known || await lockFor(id);
+  if (l === undefined) return false;
   if (!l || l.open) return true; // no lock any more, or open already (another tab): the caller goes on
   const ok = await lockForm({
     title: `Open “${l.node_name}”`,
@@ -237,7 +256,8 @@ export async function closeLock(node) {
  * @param {Node} node
  */
 export async function changeLock(node) {
-  const l = await lockInfo(node.id);
+  const l = await lockFor(node.id);
+  if (l === undefined) return false;
   if (!l) {
     toast.info('This item has no password any more.');
     return false;
@@ -270,7 +290,8 @@ export async function changeLock(node) {
  * @param {Node} node
  */
 export async function removeLock(node) {
-  const l = await lockInfo(node.id);
+  const l = await lockFor(node.id);
+  if (l === undefined) return false;
   if (!l) {
     changed(node.id);
     return true;

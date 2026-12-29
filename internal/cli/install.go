@@ -161,7 +161,9 @@ func runInstall(cmd *cobra.Command, fl *installFlags) error {
 	if err := checkUpgradeFlags(cmd, in, o, interactive && !o.Yes); err != nil {
 		return err
 	}
-	return in.Install(lcCtx(cmd), o)
+	ctx, undo := lcServiceCtx(cmd)
+	defer undo()
+	return in.Install(ctx, o)
 }
 
 // freshOnlyFlags are the install flags only a fresh install uses: an

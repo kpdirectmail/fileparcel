@@ -80,6 +80,7 @@ func TestDoctorVPNRows(t *testing.T) {
 		exposures: []core.Exposure{
 			{ID: "tailscale.userspace", Severity: "warn", Message: "Tailscale runs without a TUN device", Hint: "Run tailscaled with a TUN device"},
 			{ID: "cloudflared", Severity: "info", Message: "cloudflared runs without a local configuration"},
+			{ID: "allow.stale_ipv6", Severity: "warn", Message: "The allow list admits 2001:db8:1::/64", Hint: "fileparcel network allow remove 2001:db8:1::/64"},
 		},
 		ts: &core.TailscaleInfo{Running: true, Kind: core.IfHeadscale, DNSName: "box.hs.example.org"}}
 	te.net.ifs = vpnIfaces()
@@ -111,11 +112,15 @@ func TestDoctorVPNRows(t *testing.T) {
 	if cf := rows["network.exposure.cloudflared"]; cf.Status != CheckInfo || cf.Name != "Cloudflare Tunnel" {
 		t.Errorf("cloudflared %+v", cf)
 	}
+	if st := rows["network.exposure.allow.stale_ipv6"]; st.Status != CheckWarn || st.Name != "Old IPv6 network in the allow list" ||
+		st.Hint != "fileparcel network allow remove 2001:db8:1::/64" || st.Link != "/admin/network" {
+		t.Errorf("stale_ipv6 %+v", st)
+	}
 	if nu := rows[checkIDNameUncovered]; nu.Status != CheckWarn || !strings.Contains(nu.Message, "box.hs.example.org") ||
 		!strings.Contains(nu.Hint, "fileparcel ca regenerate") || nu.Link != "/admin/certificates" {
 		t.Errorf("name_uncovered %+v", nu)
 	}
-	if len(rows) != 6 {
+	if len(rows) != 7 {
 		t.Errorf("rows %v", rows)
 	}
 

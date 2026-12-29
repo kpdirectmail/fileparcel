@@ -179,6 +179,49 @@ func TestUploadsAndLocks(t *testing.T) {
 		}
 	})
 
+	t.Run("jobs of a folder locked later", func(t *testing.T) {
+		jobs := func() string {
+			t.Helper()
+			code, raw := fs.adminCall(http.MethodGet, "/admin/jobs?kind=upload.zip", nil, nil)
+			if code != http.StatusOK {
+				t.Fatalf("jobs: %d %s", code, raw)
+			}
+			return string(raw)
+		}
+		later := mel.mkdir(plain, "Later")
+		inner := mel.mkdir(later, "Inner")
+		moved := mel.mkdir(root, "Moved")
+		zips := map[string]string{later: "divorce", inner: "deep", moved: "medical"}
+		for folder, name := range zips {
+			var b core.UploadBatch
+			if code, raw := mel.declare(core.BatchInput{FolderID: folder, Mode: core.UploadModeZip, ZipName: name + ".zip",
+				Files: oneFile("a.txt", 5)}, &b); code != http.StatusCreated {
+				t.Fatalf("zip batch: %d %s", code, raw)
+			}
+			mel.putSmall(b.ID, "a", []byte("hello"))
+			if code, raw := mel.do(http.MethodPost, "/api/v1/upload-batches/"+b.ID+"/complete", nil, nil); code >= 300 {
+				t.Fatalf("complete: %d %s", code, raw)
+			}
+			fs.waitBatch(b.ID, "done")
+			for end := time.Now().Add(5 * time.Second); !strings.Contains(jobs(), name+".zip") && time.Now().Before(end); {
+				time.Sleep(20 * time.Millisecond)
+			}
+			if !strings.Contains(jobs(), name+".zip") {
+				t.Fatalf("the job list does not name %s.zip: this test looks in the wrong place", name)
+			}
+		}
+		mel.lock(later, pw)
+		if code, raw := mel.do(http.MethodPost, "/api/v1/nodes/move", core.MoveInput{IDs: []string{moved}, Dest: later}, nil); code >= 300 {
+			t.Fatalf("move: %d %s", code, raw)
+		}
+		list := jobs()
+		for _, name := range zips {
+			if strings.Contains(list, name) {
+				t.Errorf("the job list names %s.zip in a locked folder", name)
+			}
+		}
+	})
+
 	t.Run("replacing a locked zip", func(t *testing.T) {
 		id := mel.upload(root, "backup.zip", "PK not really")
 		mel.lock(id, pw)

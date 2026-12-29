@@ -145,7 +145,10 @@ type Writer struct {
 
 	kinds   map[string]int    // lower(emitted or implied path) → kindDir | kindFile | kindRenamed
 	renamed map[string]string // lower(original dir path) → emitted dir path
-	written map[string]bool   // lower(dir path) → directory entry written
+	// numbered is lower(path of a file) → the number after the last one given
+	// to a file of that name: names are never freed, so the search goes on there.
+	numbered map[string]int
+	written  map[string]bool // lower(dir path) → directory entry written
 
 	enc *encState // pass buffers of encrypted entries; allocated lazily, released by Close
 }
@@ -187,7 +190,7 @@ func New(w io.Writer, o Options) (*Writer, error) {
 		o.Rand = rand.Reader
 	}
 	a := &Writer{opts: o, cw: &countWriter{w: w},
-		kinds: map[string]int{}, renamed: map[string]string{}, written: map[string]bool{}}
+		kinds: map[string]int{}, renamed: map[string]string{}, numbered: map[string]int{}, written: map[string]bool{}}
 	if o.Format == FormatTar {
 		a.tw = tar.NewWriter(a.cw)
 	} else {
@@ -407,11 +410,13 @@ func (a *Writer) renameDir(parent, s, origKey string) string {
 }
 
 func (a *Writer) uniqueFile(parent, s string) string {
-	for n := 0; ; n++ {
+	base := strings.ToLower(join(parent, s))
+	for n := a.numbered[base]; ; n++ {
 		cand := join(parent, names.Numbered(s, n, false))
 		k := strings.ToLower(cand)
 		if _, dirRenamed := a.renamed[k]; a.kinds[k] == 0 && !dirRenamed {
 			a.kinds[k] = kindFile
+			a.numbered[base] = n + 1
 			return cand
 		}
 	}

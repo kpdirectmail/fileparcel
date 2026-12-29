@@ -179,7 +179,10 @@ to another account — a system install's service account (§14.4), otherwise HO
 account before it releases the home lock (`svc.SecureSystemHome`/`svc.ChownTree`: the tree but `bin/` and `uninstall.sh`,
 symlinks never followed), so the server can still read a restore's `data/`, `keys/`, `certs/` and `fileparcel.toml`, new keys and
 certificates, blobs, backups and logs; `config edit` keeps the file's owner, and `doctor` reports entries that account does not
-own (`--fix`, as root, gives them back).
+own (`--fix`, as root, gives them back). That account may plant symlinks in HOME, so root does not follow them out of it:
+`fileparcel.toml` and the edited copy are new files (`O_EXCL`), the lock file and, as root, the files in `logs/` are opened with
+`O_NOFOLLOW`, and `h.Chmod` (`EnsureLayout`, `doctor --fix`, the mode of `keys/master.key`) leaves alone as root what a symlink puts
+outside HOME.
 Paths outside HOME are only: explicit backup copy destination, the PATH symlink, service registration files
 (systemd user unit is *linked* from `<HOME>/service`, launchd plist copied).
 
@@ -2108,7 +2111,8 @@ recovered**; the only thing left to do with such an item is to delete it.
    after they started" — not 429, which clients retry by themselves). A quota refusal names the sizes (`humanBytes`) and, when open
    batches hold part of the space, how much: "… (unfinished uploads hold 858.3 MiB until they finish, are cancelled or expire)".
    The free-space check counts what other open batches still have to send, and a declared file takes no disk space before its data
-   arrives (`core.SparseBlobStore`), so declaring large files that are never sent cannot fill the disk.
+   arrives (`core.SparseBlobStore`), so declaring large files that are never sent cannot fill the disk. The quota check of a
+   signed-in user's upload leaves out what visitors of file requests announced, for the same reason.
 8. **File requests** (public upload links): the same endpoints under `/s/{token}/api/…` with `UploadActor{ShareID, Uploader}`;
    the share owner is the quota owner; `upload_max_file_bytes` and `upload_quota_bytes` enforced; uploads land in the share's folder
    (conflict=rename); `require_uploader_name` adds an `uploader` field; the owner may be notified (`notify_owner`): the first
@@ -2776,7 +2780,13 @@ connections to `127.0.0.1`, which is always allowed — hint: a TUN device, or T
 shown with them: the MagicDNS name does not lead to this node with the machine's own DNS — not found, or other addresses, which for a
 `.ts.net` name with Funnel are Tailscale's public servers. Warn, or info when `--accept-dns` is off (`TailscaleInfo.accept_dns`);
 nothing in a container, without a TUN device, or when the DNS does not answer. The CLI explains the same failure of a remote
-`--server https://….ts.net`: `dialError`), `cloudflared` — while a `cloudflared` process runs or its service is
+`--server https://….ts.net`: `dialError`), `allow.stale_ipv6` (staleprefix.go; warn: the allow list — mode `any` does not use it —
+admits a global unicast IPv6 network, 2000::/3, that holds no address of this machine although an offered interface has a global IPv6
+address: the provider assigned another prefix since the installation, and the old one may be somebody else's. Only entries that can
+come from an interface: a /64, or the length of a current global prefix; never single addresses, wider ranges or denied ones. A /64
+elsewhere that is allowed on purpose cannot be told apart, which the hint says. The hint has the `network allow remove` command and,
+when `DefaultAllowlist` would add a current prefix the policy does not admit, the `network allow add` command; the list is never
+changed automatically), `cloudflared` — while a `cloudflared` process runs or its service is
 registered, its `config.yml` (`~/.cloudflared`, `/etc/cloudflared`, `/usr/local/etc/cloudflared`, and on Linux the `--config` file
 of each running cloudflared; ≤ 256 KiB, line scan of `service:` and the legacy `url:`) and, on Linux, `--url` of its command line are
 matched as http(s) URLs whose port is the HTTPS port (default 80/443 by scheme) and whose host is this machine — localhost,
@@ -3281,6 +3291,9 @@ unwrapped, so scripts see whole lines.
 hints under "Needs attention", then the summary; `fileparcel status` prints blocks (server; addresses; access; keys and
 certificates; storage). Only the text changed in v5: `--json`, the check ids and the exit codes are the same.
 
+Text from the server never controls the terminal: `Print` hands the human renderer a writer that drops control characters except
+line breaks, tabs and the CLI's own colours (`cleanText`); messages, questions, errors and the progress line do the same.
+
 The usage template (`usageTemplate`) prints a group's own use line only when running it bare does something (annotation
 `fp:bare`: `network`, `network vpn|funnel|tailscale-serve`, `maintenance`, `cert sans`, `backup config|schedule|identity`,
 which show their state), one line for the root's 13 global flags on every subcommand page (`fileparcel help flags` has them all; flags inherited from a non-root parent such as
@@ -3347,6 +3360,13 @@ over the socket, `access check` as the checked user). `completeFrom` connects on
 never offline (no home lock, no passphrase prompt), gives up after 1.5 s and completes nothing on any error; setting keys,
 permissions and the built-in roles fall back to the catalogs compiled into the program. No flag that carries a secret has a
 completion function (test).
+
+Names of files come from strangers (a file request, a guest), and a shell runs what stands in its command line unquoted. bash
+inserts what several candidates have in common as it is, and cobra's bash script escapes only a single candidate, then evaluates the
+line at the next Tab: `$(command)1` next to `$(command)2` ran the command. `bashCompletion` therefore changes cobra's script to escape
+the common part, and to say so to `__complete` with `FILEPARCEL_COMPLETION=quoted`. For a script saved by an earlier version,
+`completeFrom` answers with the common part alone when that contains one of ``$ ` ; | & < >`` (a single candidate is always escaped)
+and lists the candidates as active help. The fish and PowerShell scripts quote; they are known by `FILEPARCEL_ACTIVE_HELP=0`.
 
 ### 12.6 Files of `internal/cli`
 
@@ -3650,7 +3670,8 @@ on `ingress.changed`, `network.changed` or `mdns.changed`:
    `bin/fileparcel.prev`, rename `.new` into place, run migrations via start, health-check `https://127.0.0.1:<port>/healthz`
    (pinned to the local CA) for 30 s; on failure (the start itself failing, an unhealthy server, or Ctrl-C during the check) restore
    `.prev` and restart. An error or Ctrl-C between the stop and the start does the same, or only starts the service again when
-   nothing was replaced yet; both run on a context the interrupt does not cancel. When the previous version does not start or is not
+   nothing was replaced yet; both run on a context the interrupt does not cancel. A closed terminal (SIGHUP) counts as Ctrl-C, and
+   a broken pipe of the output does not end the process (`lcServiceCtx`, also for install and uninstall). When the previous version does not start or is not
    healthy (it refuses a database the new one migrated), the error names the pre-upgrade archive and the restore command with
    `--identity-file`: without explicit credentials `backup restore` cannot open such a home. `VERSION`, `docs/` and `uninstall.sh` are refreshed only after the health check passes, so a rolled-back upgrade
    leaves them describing the binary that is actually in `bin/`. A home without `installed.json` (made with `init`), or whose record

@@ -30,7 +30,8 @@ import (
 //     status") receive every job (the job list is theirs to see anyway, and
 //     system jobs have no user);
 //   - upload.* and share.accessed — only the events of the user they concern
-//     (administrators included: no content access by role);
+//     (administrators included: no content access by role); API tokens need
+//     a files scope and the shares scope;
 //   - keys.state — everyone (the state is public through GET /system/status
 //     and the app redirects to /unlock when the server locks);
 //   - the server topics of topicCaps — holders of one of the listed
@@ -150,8 +151,10 @@ func deliverable(p *core.Principal, e events.Event) bool {
 		return true
 	case strings.HasPrefix(e.Topic, "job."):
 		return own || p.Can(core.CapSystemView)
-	case strings.HasPrefix(e.Topic, "upload."), e.Topic == events.TopicShareAccessed:
-		return own
+	case strings.HasPrefix(e.Topic, "upload."):
+		return own && (p.HasScope(core.ScopeFilesRead) || p.HasScope(core.ScopeFilesWrite))
+	case e.Topic == events.TopicShareAccessed:
+		return own && p.HasScope(core.ScopeShares)
 	case e.Topic == events.TopicAuthzChanged:
 		ev, ok := authzEvent(e)
 		return ok && (affected(p, ev) || p.Can(core.CapUsersView))

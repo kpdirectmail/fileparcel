@@ -160,11 +160,21 @@ func NewRotatingFile(path string, maxSize int64, keep int) (*RotatingFile, error
 	return r, nil
 }
 
+// NoFollow is the open flag for files in logs/: as root O_NOFOLLOW, otherwise
+// 0. logs/ of a system install belongs to the service account, and an admin
+// command run as root must not append to a file that account linked there.
+func NoFollow() int {
+	if os.Geteuid() == 0 {
+		return noFollow
+	}
+	return 0
+}
+
 func (r *RotatingFile) open() error {
 	if err := os.MkdirAll(filepath.Dir(r.path), 0o750); err != nil {
 		return fmt.Errorf("logx: %w", err)
 	}
-	f, err := os.OpenFile(r.path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o640)
+	f, err := os.OpenFile(r.path, os.O_WRONLY|os.O_CREATE|os.O_APPEND|NoFollow(), 0o640)
 	if err != nil {
 		return fmt.Errorf("logx: %w", err)
 	}

@@ -749,7 +749,7 @@ func extract(root *os.Root, name string, r io.Reader, mode os.FileMode) error {
 // USB disk on a new machine); ready rows whose file is gone (pruned or
 // deleted after the snapshot, or never copied to this machine) are dropped;
 // backup files the snapshot does not know are registered (orphanBackups).
-// When backupsDir cannot be listed, only the own row is fixed.
+// Every session is ended. When backupsDir cannot be listed, only the own row is fixed.
 func prepareRestoredDB(ctx context.Context, path string, wr *walkResult, backupsDir, srcPath string) error {
 	sdb, err := db.Open(path)
 	if err != nil {
@@ -813,6 +813,15 @@ func prepareRestoredDB(ctx context.Context, path string, wr *walkResult, backups
 		}
 		if listed {
 			if err := dropMissingBackups(ctx, tx, files, wr.Header.BackupID); err != nil {
+				return err
+			}
+		}
+		// A browser signed out since the backup was made must not be signed in again.
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET revoked_at = ? WHERE revoked_at IS NULL`, now); err != nil {
+			return err
+		}
+		if v >= 6 { // the table came with schema 6
+			if _, err := tx.ExecContext(ctx, `DELETE FROM known_browsers`); err != nil {
 				return err
 			}
 		}

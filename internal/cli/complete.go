@@ -21,11 +21,14 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -125,8 +128,57 @@ func completeFrom(src source) cobra.CompletionFunc {
 				}
 			}
 		}
+		if common := commonPart(out); strings.ContainsAny(common, shellSyntax) && !quotingShell(cmd) {
+			return onlyCommonPart(common, out), dir | cobra.ShellCompDirectiveNoSpace
+		}
 		return out, dir
 	}
+}
+
+// shellSyntax are the characters that make a shell run something when they
+// stand in a command line unquoted.
+const shellSyntax = "$`;|&<>"
+
+// quotingShell reports whether the script that asks escapes what several
+// candidates have in common: the bash script since v6 (bashCompletion), and
+// the fish and PowerShell scripts, which always turn active help off. The
+// bash script of an earlier version, which people have saved to a file, does
+// not; the zsh script cannot be told from it.
+func quotingShell(cmd *cobra.Command) bool {
+	return os.Getenv(completionQuotedEnv) == completionQuoted || cobra.GetActiveHelpConfig(cmd) == "0"
+}
+
+// commonPart returns what the values of several candidates begin with ("" for
+// fewer than two).
+func commonPart(cs []cobra.Completion) string {
+	if len(cs) < 2 {
+		return ""
+	}
+	common, _, _ := strings.Cut(cs[0], "\t")
+	for _, c := range cs[1:] {
+		v, _, _ := strings.Cut(c, "\t")
+		for !strings.HasPrefix(v, common) {
+			_, n := utf8.DecodeLastRuneInString(common)
+			common = common[:len(common)-n]
+		}
+	}
+	return common
+}
+
+// onlyCommonPart answers with the common part alone, because every script
+// escapes a single candidate, and lists the candidates as help below it.
+func onlyCommonPart(common string, cs []cobra.Completion) []cobra.Completion {
+	const most = 40
+	out := []cobra.Completion{common}
+	for i, c := range cs {
+		if i == most {
+			out = cobra.AppendActiveHelp(out, fmt.Sprintf("… and %d more", len(cs)-most))
+			break
+		}
+		v, _, _ := strings.Cut(c, "\t")
+		out = cobra.AppendActiveHelp(out, v)
+	}
+	return out
 }
 
 // words is a source of fixed words.

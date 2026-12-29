@@ -31,7 +31,7 @@
  * @module pages/admin/common
  */
 import { h, icon, downloadBlob, boot, uniqueId, replace, append } from '../../core/dom.js';
-import { api, ApiError, errorMessage, setCsrf, itemsOf, errorFrom } from '../../core/api.js';
+import { api, ApiError, errorMessage, adoptMe, itemsOf, errorFrom } from '../../core/api.js';
 import { jobs, session, events, isAdmin, can } from '../../core/store.js';
 import { PERMISSION_LABELS, isServerPermission } from '../../core/perms.js';
 import { pathAllowed } from '../../routes.js';
@@ -947,7 +947,7 @@ export function me() {
 export async function ensureElevated(marginMs = 60_000) {
   try {
     const m = await api.get('/me', { handle: false });
-    if (m && typeof m.csrf === 'string' && m.csrf) setCsrf(m.csrf);
+    if (m?.user && !adoptMe(m)) return false; // somebody else is signed in now: the page reloads
     const until = m?.elevated_until ? new Date(m.elevated_until).getTime() : 0;
     if (until - Date.now() > marginMs) return true;
     if (m?.via && m.via !== 'session') return true; // tokens/socket cannot elevate interactively

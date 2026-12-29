@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -503,15 +504,7 @@ discarded at once. Restart the server to apply the changes.`,
 				}
 				verr := validateTOML(data)
 				if verr == nil {
-					// The owner first (a chown may clear mode bits); a copy
-					// written by sudo would lock the server out of it.
-					if err := keepOwner(tmpPath, path); err != nil {
-						return err
-					}
-					if err := os.Chmod(tmpPath, st.Mode().Perm()); err != nil {
-						return err
-					}
-					if err := os.Rename(tmpPath, path); err != nil {
+					if err := saveEdited(path, data, st.Mode().Perm()); err != nil {
 						return err
 					}
 					Successf(cmd, "saved %s", path)
@@ -531,6 +524,33 @@ discarded at once. Restart the server to apply the changes.`,
 			}
 		},
 	}
+}
+
+// saveEdited replaces path with data, keeping its owner (a file written by
+// sudo would lock the server out of it) and giving it mode. The new file is
+// changed through its descriptor only, never by name: once it belongs to the
+// service account, that account can put a symlink in its place.
+func saveEdited(path string, data []byte, mode fs.FileMode) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".fileparcel.toml.edit-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name()) // nothing is left there after the rename
+	defer f.Close()
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	// The owner first: a chown may clear mode bits.
+	if err := keepOwner(f, path); err != nil {
+		return err
+	}
+	if err := f.Chmod(mode); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 // validateTOML parses and validates a fileparcel.toml candidate.

@@ -94,6 +94,7 @@ const EXPOSURE_TITLES = /** @type {Record<string, string>} */ ({
   'tailscale.shields_up': 'Tailscale shields-up is on',
   'tailscale.dns': 'The Tailscale name does not work on this machine',
   cloudflared: 'A Cloudflare Tunnel forwards to FileParcel',
+  'allow.stale_ipv6': 'An old IPv6 network may be allowed',
 });
 
 /**

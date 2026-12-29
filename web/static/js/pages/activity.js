@@ -121,7 +121,7 @@ export function mount(root, ctx) {
       render();
       if (append && !found.length) toast.info(cursor ? 'No older events of this kind yet. “Load more” looks further back.' : 'No older events of this kind.');
     } catch (err) {
-      if (err instanceof ApiError && err.aborted) return;
+      if (my !== seq || (err instanceof ApiError && err.aborted)) return;
       listEl.replaceChildren(h('div', { class: 'alert alert--danger', attrs: { role: 'alert' } }, icon('alert-circle'),
         h('div', { class: 'alert-body' }, h('strong', { text: 'Could not load your activity' }), h('span', { text: errorMessage(err) })),
         button({ label: 'Retry', size: 'sm', onClick: () => load(false) })));

@@ -218,6 +218,48 @@ func Numbered(name string, n int, isDir bool) string {
 	return strings.Trim(base+suffix+ext, " ")
 }
 
+// numberedLinear is how many variants FindNumbered tries one by one.
+const numberedLinear = 32
+
+// FindNumbered returns a number n in [from, limit] whose variant
+// (Numbered) ok accepts, or -1. The first variants are tried one after the
+// other, so the smallest accepted number wins there; past them the distance
+// doubles until one is accepted and the gap is then halved, so the variant
+// before the result was refused, and a folder holding thousands of variants
+// of one name (its visitors may decide that) takes a few dozen calls instead
+// of thousands. The last call that accepted was the one for the result.
+func FindNumbered(from, limit int, ok func(n int) (bool, error)) (int, error) {
+	refused, found, step := from-1, -1, 1
+	for found < 0 && refused < limit {
+		if refused-from+1 >= numberedLinear {
+			step *= 2
+		}
+		n := min(refused+step, limit)
+		yes, err := ok(n)
+		if err != nil {
+			return -1, err
+		}
+		if yes {
+			found = n
+		} else {
+			refused = n
+		}
+	}
+	for found-refused > 1 {
+		mid := refused + (found-refused)/2
+		yes, err := ok(mid)
+		if err != nil {
+			return -1, err
+		}
+		if yes {
+			found = mid
+		} else {
+			refused = mid
+		}
+	}
+	return found, nil
+}
+
 // TrailingDot reports whether name ends with a dot, which Windows strips
 // (allowed; callers may show a portability warning).
 func TrailingDot(name string) bool { return strings.HasSuffix(name, ".") }

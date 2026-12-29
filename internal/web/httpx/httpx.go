@@ -215,10 +215,18 @@ func DecodeError(resp *http.Response) *core.Error {
 // DefaultMaxBody is the default JSON body limit (1 MiB).
 const DefaultMaxBody = 1 << 20
 
+type recheckKey struct{}
+
+// WithRecheck stores what Decode asks once the whole body is there: whether
+// the caller may still make the request (mw.Authenticate).
+func WithRecheck(ctx context.Context, f func(context.Context) error) context.Context {
+	return context.WithValue(ctx, recheckKey{}, f)
+}
+
 // Decode reads a JSON request body into a T (DisallowUnknownFields, single
 // value). max <= 0 means DefaultMaxBody. An empty body yields the zero T.
 // Errors are *core.Error: 422 invalid (bad JSON, unknown field, wrong type,
-// wrong Content-Type) or 413 too_large.
+// wrong Content-Type) or 413 too_large, or the answer of WithRecheck.
 func Decode[T any](r *http.Request, max int64) (T, error) {
 	var v T
 	if max <= 0 {
@@ -237,6 +245,11 @@ func Decode[T any](r *http.Request, max int64) (T, error) {
 	}
 	if int64(len(data)) > max {
 		return v, core.ErrTooLarge
+	}
+	if f, ok := r.Context().Value(recheckKey{}).(func(context.Context) error); ok {
+		if err := f(r.Context()); err != nil {
+			return v, err
+		}
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
 		return v, nil

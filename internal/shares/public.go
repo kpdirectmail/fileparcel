@@ -371,6 +371,11 @@ func (svc *Service) RecordAccess(ctx context.Context, s *core.Share, a core.Shar
 			return err
 		}
 		a.ID, _ = res.LastInsertId()
+		if a.ID%accessLogTrimEvery == 0 {
+			if err := trimAccessLog(ctx, tx, s.ID); err != nil {
+				return err
+			}
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE shares SET last_access_at = ? WHERE id = ?`, db.Ms(a.At), s.ID)
 		return err
 	})
@@ -389,6 +394,21 @@ func (svc *Service) RecordAccess(ctx context.Context, s *core.Share, a core.Shar
 	if a.Action == core.AccessUpload {
 		svc.notifyUpload(ctx, s.ID, a)
 	}
+}
+
+// The access log of one share keeps its newest maxAccessLog entries (looked
+// at with every accessLogTrimEvery-th entry of all shares): whoever has a link
+// could otherwise fill the disk by asking for the same byte again and again,
+// long before sharing.access_log_days deletes anything.
+var maxAccessLog int64 = 50_000
+
+const accessLogTrimEvery = 256
+
+func trimAccessLog(ctx context.Context, tx *sql.Tx, shareID string) error {
+	// Index share_access_share (share_id, at) holds the id after at.
+	_, err := tx.ExecContext(ctx, `DELETE FROM share_access_log WHERE share_id = ?1 AND (at, id) <= (
+		SELECT at, id FROM share_access_log WHERE share_id = ?1 ORDER BY at DESC, id DESC LIMIT 1 OFFSET ?2)`, shareID, maxAccessLog)
+	return err
 }
 
 func clip(s string, n int) string {

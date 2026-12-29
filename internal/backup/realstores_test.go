@@ -216,6 +216,53 @@ func TestRealStoresDeepVerifyAndRestore(t *testing.T) {
 	}
 }
 
+// TestRealStoresBackupDuringPendingKeyRotation: when the last step of a
+// master key rotation failed, the key of the database is in
+// keys/master.key.next until the next start. A backup made meanwhile holds
+// both files, and the start after a restore completes the rotation, so the
+// backup must not be refused as one whose key and database do not match.
+func TestRealStoresBackupDuringPendingKeyRotation(t *testing.T) {
+	ctx := context.Background()
+	sys := core.SystemPrincipal(core.ViaOffline)
+	src := newRealEnv(t, newHome(t), true)
+	data := []byte("content")
+	id := src.putBlob(t, data)
+	_, identity, err := src.svc.GenerateIdentity(ctx, sys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.ReadFile(src.h.KeysFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := src.keys.RotateMaster(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The state a failed rename leaves behind.
+	if err := os.Rename(src.h.KeysFile(), src.h.KeysFile()+".next"); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, src.h.KeysFile(), old)
+
+	b, err := src.svc.CreateSync(ctx, sys, core.BackupInput{Scope: core.BackupFull})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := src.svc.VerifyNow(ctx, b.ID, true, nil); err != nil || !res.OK || res.BlobsVerified != 1 {
+		t.Fatalf("deep verify: %+v %v", res, err)
+	}
+	dst := newRealEnv(t, newHome(t), true)
+	if err := dst.svc.RestoreOffline(ctx, filepath.Join(src.h.BackupsDir(), b.FileName),
+		core.RestoreCreds{Identity: identity}, core.RestoreOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	dst.close()
+	re := newRealEnv(t, dst.h, false)
+	if got := readBlob(t, re.blobs, id); !bytes.Equal(got, data) {
+		t.Fatal("the blob differs after the restore")
+	}
+}
+
 // TestRealStoresDeepVerifyDetectsDamagedBlob damages a blob file on disk
 // before the backup: the archive checksums still match, but decrypting the
 // blob with the backup's keys fails.

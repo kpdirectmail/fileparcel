@@ -57,6 +57,7 @@ func fetchCA(ctx context.Context, c *Client, format string) ([]byte, string, err
 	if err != nil {
 		return nil, "", err
 	}
+	ext := "." + map[string]string{"pem": "pem", "der": "crt", "mobileconfig": "mobileconfig"}[format]
 	name := ""
 	if _, params, err := mime.ParseMediaType(resp.Header.Get("Content-Disposition")); err == nil {
 		name = filepath.Base(params["filename"])
@@ -65,8 +66,8 @@ func fetchCA(ctx context.Context, c *Client, format string) ([]byte, string, err
 	if err != nil {
 		return nil, "", err
 	}
-	if name == "" || name == "." || name == string(filepath.Separator) {
-		name = "fileparcel-ca." + map[string]string{"pem": "pem", "der": "crt", "mobileconfig": "mobileconfig"}[format]
+	if !suggestedName(name, ext) {
+		name = "fileparcel-ca" + ext
 	}
 	return data, name, nil
 }
@@ -326,7 +327,7 @@ server (then with placeholders).`,
 				}
 				return PrintJSON(cmd.OutOrStdout(), out)
 			}
-			w := cmd.OutOrStdout()
+			w := textWriter{cmd.OutOrStdout()}
 			fp := tc.Fingerprint
 			if fp == "" {
 				fp = `(run "fileparcel ca fingerprint" on the server)`

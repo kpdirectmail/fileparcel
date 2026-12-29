@@ -26,7 +26,7 @@ import { plural, number } from '../core/format.js';
 import { can, spaces as loadSpaces, spaceLabel, homeSpace, isSharedOrOwn, isClosed, nodeHref } from '../core/nodes.js';
 import { fileView, acceptNodeDrop } from '../components/file-view.js';
 import { fileActions } from '../components/file-actions.js';
-import { closeLock, isLockedError, lockInfo, lockMenuItems, lockPanel } from '../components/lock.js';
+import { closeLock, isLockedError, lockMenuItems, lockPanel, readLock } from '../components/lock.js';
 import { nodeDetails, openDetailsDialog } from '../components/details-panel.js';
 import { selectionBar, sortButton, viewToggle, viewPref } from '../components/node-list.js';
 import { emptyState } from '../components/empty-state.js';
@@ -396,11 +396,19 @@ export async function mount(root, ctx) {
    */
   const showLocked = async (id) => {
     const my = ++seq;
-    const info = await lockInfo(id);
+    /** @type {Awaited<ReturnType<typeof readLock>>} */
+    let info = null;
+    /** @type {unknown} */
+    let failed = new ApiError(404, 'not_found', 'Not found.');
+    try {
+      info = await readLock(id);
+    } catch (err) {
+      failed = err;
+    }
     if (my !== seq || signal.aborted) return;
     if (!info || info.open) { // opened or removed meanwhile
       if (info) start();
-      else showError(new ApiError(404, 'not_found', 'Not found.'));
+      else showError(failed);
       return;
     }
     items = [];

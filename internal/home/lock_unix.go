@@ -22,7 +22,9 @@ func (h *Home) Lock() (unlock func(), err error) {
 	if err := os.MkdirAll(h.RunDir(), ModePrivate); err != nil {
 		return nil, fmt.Errorf("home: lock: %w", err)
 	}
-	f, err := os.OpenFile(h.LockFile(), os.O_RDWR|os.O_CREATE, 0o600)
+	// Not through a symlink: root takes this lock too, in a directory the
+	// service account owns.
+	f, err := os.OpenFile(h.LockFile(), os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("home: lock: %w", err)
 	}

@@ -143,7 +143,15 @@ func (s *Service) Login(ctx context.Context, in core.LoginInput, meta core.ReqMe
 			details["after_invite"] = true // the Funnel two-factor rule's one exception (funnelLogin)
 		}
 	}
-	res, err := s.startSession(ctx, u, sessionSpec{userID: u.ID, level: level, remember: in.Remember, meta: meta}, details, nil)
+	res, err := s.startSession(ctx, u, sessionSpec{userID: u.ID, level: level, remember: in.Remember, meta: meta}, details,
+		func(tx *sql.Tx) error { return stillVerified(ctx, tx, u, level) })
+	if errors.Is(err, errCredentialsChanged) {
+		s.failed(meta.IP)
+		fail.ActorID, fail.TargetType, fail.TargetID, fail.TargetName = u.ID, "user", u.ID, u.Username
+		fail.Details = map[string]any{"method": "password", "reason": "changed_meanwhile"}
+		s.record(ctx, withMeta(fail, meta))
+		return nil, s.badCredentials(ctx, meta)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -155,6 +163,26 @@ func (s *Service) Login(ctx context.Context, in core.LoginInput, meta core.ReqMe
 	// then) the session can only set one up (applyIngress), so say so
 	res.EnrollRequired = s.requires2FA(u.Role, u.Permissions) || (overFunnel(ctx, meta) && s.funnelRequires2FA())
 	return res, nil
+}
+
+// errCredentialsChanged: the account changed while its password was checked.
+var errCredentialsChanged = errors.New("auth: credentials changed meanwhile")
+
+// stillVerified checks inside tx that what was verified before it (argon2
+// takes its time) still holds: the account is active, its password is the one
+// that was checked and, for a session of level full, it has no second factor.
+// The change has revoked the sessions there were; one that starts after it
+// must not be left over.
+func stillVerified(ctx context.Context, tx *sql.Tx, u *core.User, level int) error {
+	var ok bool
+	err := tx.QueryRowContext(ctx, `SELECT u.status = 'active' AND COALESCE(u.password_hash, '') = ? AND (? OR NOT (
+		EXISTS (SELECT 1 FROM totp_secrets t WHERE t.user_id = u.id AND t.confirmed_at IS NOT NULL) OR
+		EXISTS (SELECT 1 FROM webauthn_credentials c WHERE c.user_id = u.id))) FROM users u WHERE u.id = ?`,
+		u.PasswordHash, level < core.AuthLevelFull, u.ID).Scan(&ok)
+	if db.IsNoRows(err) || (err == nil && !ok) {
+		return errCredentialsChanged
+	}
+	return err
 }
 
 // countFailure records a failed credential check against the account
@@ -193,15 +221,20 @@ func (s *Service) countFailure(ctx context.Context, u *core.User, meta core.ReqM
 // rehash stores a fresh hash when the parameters changed. It only replaces
 // the exact hash that was verified (no race with a concurrent change) and
 // deliberately bypasses Users.SetPasswordHash, which would record a password
-// change.
+// change. u gets the new hash when it was stored.
 func (s *Service) rehash(ctx context.Context, u *core.User, pw string) {
 	phc, err := s.HashPassword(pw)
 	if err != nil {
 		return
 	}
-	if _, err := s.env.DB.Exec(ctx, `UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?`,
-		phc, u.ID, u.PasswordHash); err != nil {
+	res, err := s.env.DB.Exec(ctx, `UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?`,
+		phc, u.ID, u.PasswordHash)
+	if err != nil {
 		s.log.Warn("password rehash failed", "user", u.ID, "err", err)
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		u.PasswordHash = phc
 	}
 }
 

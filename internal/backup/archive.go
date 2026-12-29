@@ -35,6 +35,7 @@ import (
 //	data/fileparcel.db       consistent snapshot (VACUUM INTO)
 //	fileparcel.toml          bootstrap configuration
 //	keys/master.key          master key file (plain or sealed, as on disk)
+//	keys/master.key.next     the same of a rotation whose last step is still open (optional)
 //	certs/…                  CA, client CA, leaf, custom, ACME and Tailscale files
 //	data/blobs/ab/cd/<id>    every ready blob (scope "full" only; already encrypted)
 //	manifest.json            Manifest (last member): header, counts and the
@@ -54,6 +55,7 @@ const (
 	memberDB       = "data/fileparcel.db"
 	memberConfig   = "fileparcel.toml"
 	memberMasterKy = "keys/master.key"
+	memberNextKey  = "keys/master.key.next" // a key rotation the next start completes
 	prefixKeys     = "keys/"
 	prefixCerts    = "certs/"
 	prefixBlobs    = "data/blobs/"
@@ -642,7 +644,7 @@ func walkArchive(ctx context.Context, src io.Reader, ids []age.Identity, header 
 	manifestBudget += int64(len(memberHeader)) + memberEntryOverhead
 	tracked[memberHeader] = hdrMember
 	var sawDB, sawKey bool
-	var keyMKID string
+	var keyMKID, nextMKID string
 
 	// Members until the manifest.
 	var m *Manifest
@@ -716,16 +718,19 @@ func walkArchive(ctx context.Context, src io.Reader, ids []age.Identity, header 
 		h := sha256.New()
 		var sink io.Writer = h
 		var keyBuf *bytes.Buffer
-		if th.Name == memberMasterKy && th.Size > 0 && th.Size <= maxKeyPeek {
+		if (th.Name == memberMasterKy || th.Name == memberNextKey) && th.Size > 0 && th.Size <= maxKeyPeek {
 			keyBuf = new(bytes.Buffer)
 			keyBuf.Grow(int(th.Size))
 			sink = io.MultiWriter(h, keyBuf)
 		}
-		mr := io.TeeReader(tr, sink)
+		mr := &memberReader{r: io.TeeReader(tr, sink)}
 		if fn != nil {
 			if err := fn(memberInfo{Name: th.Name, Kind: kind, Size: th.Size}, mr); err != nil {
 				if errors.Is(err, errStopWalk) {
 					return res, nil
+				}
+				if mr.err != nil && ctx.Err() == nil { // fn stopped at the damage, as the drain below would
+					return nil, core.Wrap(core.ErrCorrupt, "the backup archive is damaged", mr.err)
 				}
 				return nil, err
 			}
@@ -737,7 +742,11 @@ func walkArchive(ctx context.Context, src io.Reader, ids []age.Identity, header 
 			return nil, core.Wrap(core.ErrCorrupt, "the backup archive is damaged", err)
 		}
 		if keyBuf != nil {
-			keyMKID = keyFileMKID(keyBuf.Bytes())
+			if id := keyFileMKID(keyBuf.Bytes()); th.Name == memberNextKey {
+				nextMKID = id
+			} else {
+				keyMKID = id
+			}
 		}
 		cm := Member{Name: th.Name, Size: th.Size, SHA256: hex.EncodeToString(h.Sum(nil))}
 		chain.add(cm)
@@ -784,8 +793,10 @@ func walkArchive(ctx context.Context, src io.Reader, ids []age.Identity, header 
 	}
 	// The key file and the database snapshot only restore together: a master
 	// key rotation between the snapshot and the key file leaves an archive
-	// whose restored server refuses to start ("foreign key file").
-	if res.Header.MKID != "" && keyMKID != "" && keyMKID != res.Header.MKID {
+	// whose restored server refuses to start ("foreign key file"). When
+	// master.key.next holds the key of the database, that start completes
+	// the pending rotation instead (keys.Open).
+	if res.Header.MKID != "" && keyMKID != "" && keyMKID != res.Header.MKID && nextMKID != res.Header.MKID {
 		return nil, corrupt("the archived master key belongs to %s, the archived database to %s: this backup cannot be restored",
 			truncate(keyMKID, 40), truncate(res.Header.MKID, 40))
 	}

@@ -54,7 +54,9 @@ prints the plan.`,
 			}
 			o.Home, o.Binary, o.BinarySHA256, o.SourceDir = h, rel.Binary, rel.SHA256, rel.SourceDir
 			o.Yes = G.Yes || nonInter
-			return lcNewInstaller(cmd, lcCanPrompt(cmd, nonInter)).Upgrade(lcCtx(cmd), o)
+			ctx, undo := lcServiceCtx(cmd)
+			defer undo()
+			return lcNewInstaller(cmd, lcCanPrompt(cmd, nonInter)).Upgrade(ctx, o)
 		},
 	}
 	f := cmd.Flags()

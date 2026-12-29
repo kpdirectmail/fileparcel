@@ -598,7 +598,7 @@ func newBackupDeleteCmd() *cobra.Command {
 // path and the number of bytes.
 func exportBackup(ctx context.Context, cmd *cobra.Command, c *Client, b *core.Backup, dest string, force bool) (string, int64, error) {
 	name := b.FileName
-	if name == "" || strings.ContainsAny(name, `/\`) {
+	if !suggestedName(name, ".fpbak") {
 		name = b.ID + ".fpbak"
 	}
 	var err error

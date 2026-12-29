@@ -47,6 +47,28 @@ func live(ss *core.Session, now time.Time) bool {
 	return ss.RevokedAt == nil && now.Before(ss.ExpiresAt) && now.Before(ss.IdleExpiresAt)
 }
 
+// stillSignedIn checks inside tx that the session or API token p came with
+// has not been revoked since the request began: a request can take minutes
+// (the client sends the body at its own pace), and one that adds a credential
+// must not finish after the reset that was to end them all.
+func stillSignedIn(ctx context.Context, tx *sql.Tx, p *core.Principal) error {
+	q, id, gone := "", "", error(nil)
+	switch {
+	case p.Via == core.ViaSession:
+		q, id, gone = `SELECT revoked_at IS NULL FROM sessions WHERE id = ?`, p.SessionID, errSignInExpired
+	case p.Via == core.ViaToken:
+		q, id, gone = `SELECT revoked_at IS NULL FROM api_tokens WHERE id = ?`, p.TokenID, errBadToken
+	default:
+		return nil
+	}
+	var ok bool
+	err := tx.QueryRowContext(ctx, q, id).Scan(&ok)
+	if db.IsNoRows(err) || (err == nil && !ok) {
+		return gone
+	}
+	return err
+}
+
 // csrfFor computes the CSRF token of a session (DESIGN §9.3).
 func csrfFor(secret []byte, sessionID string) string {
 	if len(secret) == 0 || sessionID == "" {
@@ -339,6 +361,39 @@ func (s *Service) touchSession(ctx context.Context, ss *core.Session, now time.T
 	if err != nil && !errors.Is(err, context.Canceled) {
 		s.log.Warn("session touch failed", "session", ss.ID, "err", err)
 	}
+}
+
+// StillValid checks a principal of Authenticate again, some time after the
+// request began: its session or API token has not been revoked, the account
+// is active and has the same role with the same permissions. It goes by the
+// session's id, not by the cookie, which gets a new value with every step-up.
+func (s *Service) StillValid(ctx context.Context, p *core.Principal) error {
+	table, id, gone := "sessions", p.SessionID, errSignInExpired
+	switch p.Via {
+	case core.ViaSession:
+	case core.ViaToken:
+		table, id, gone = "api_tokens", p.TokenID, errBadToken
+	default:
+		return nil
+	}
+	var valid bool
+	var role string
+	var roleID, roleName, perms sql.NullString
+	err := s.env.DB.QueryRow(ctx, `SELECT k.revoked_at IS NULL AND u.status = 'active', u.role, `+principalRoleCols+`
+		FROM `+table+` k JOIN users u ON u.id = k.user_id`+principalRoleJoin+` WHERE k.id = ?`, id).
+		Scan(&valid, &role, &roleID, &roleName, &perms)
+	if db.IsNoRows(err) || (err == nil && !valid) {
+		return gone
+	}
+	if err != nil {
+		return err
+	}
+	now := &core.Principal{Role: core.Role(role)}
+	s.setRoleCaps(now, roleID, roleName, perms)
+	if now.Role != p.Role || now.RoleID != p.RoleID || now.RoleCaps() != p.RoleCaps() {
+		return core.Errorf(core.ErrForbidden, "your access was changed meanwhile; please try again")
+	}
+	return nil
 }
 
 // ---------- rotation ----------

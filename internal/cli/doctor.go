@@ -234,12 +234,18 @@ func (d *lcDoctor) checkPerms() {
 	c.Hint = "Run \"fileparcel doctor --fix\"."
 	if d.fix {
 		err := d.h.EnsureLayout()
+		for _, lm := range lcLayoutModes {
+			p := d.h.Path(lm.rel)
+			if fi, serr := os.Stat(p); err == nil && lm.rel != "" && serr == nil && fi.Mode().Perm() != lm.mode {
+				err = fmt.Errorf("%s: %w", p, home.ErrOutside) // root left it alone
+			}
+		}
 		for _, p := range loose {
 			mode := fs.FileMode(0o600)
 			if p == d.h.Config() {
 				mode = home.ModeConfig
 			}
-			err = errors.Join(err, os.Chmod(p, mode))
+			err = errors.Join(err, d.h.Chmod(p, mode))
 		}
 		if err == nil {
 			c.Status, c.Fixed, c.Hint = lcOK, true, ""

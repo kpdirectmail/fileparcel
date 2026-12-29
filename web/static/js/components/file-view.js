@@ -516,7 +516,7 @@ export function fileView(opts) {
         }
         return;
       case 'Backspace':
-        if (mod && opts.onDelete) {
+        if (mod && opts.onDelete && !e.repeat) {
           e.preventDefault();
           ensureSelected(i);
           opts.onDelete(selectedNodes());

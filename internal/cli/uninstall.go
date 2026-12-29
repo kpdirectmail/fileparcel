@@ -54,7 +54,9 @@ only in passphrase encryption mode.
 			}
 			o.Home = h
 			o.Yes = G.Yes || nonInter
-			return lcNewInstaller(cmd, lcCanPrompt(cmd, nonInter)).Uninstall(lcCtx(cmd), o)
+			ctx, undo := lcServiceCtx(cmd)
+			defer undo()
+			return lcNewInstaller(cmd, lcCanPrompt(cmd, nonInter)).Uninstall(ctx, o)
 		},
 	}
 	f := cmd.Flags()

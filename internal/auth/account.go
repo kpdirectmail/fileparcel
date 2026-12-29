@@ -259,6 +259,10 @@ func (s *Service) ChangePassword(ctx context.Context, p *core.Principal, in core
 	keep, keepTok := revokeExceptions(p, u.ID)
 	now := s.now()
 	err = s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
+		// The account may have been reset while the old password was checked.
+		if err := stillVerified(ctx, tx, u, core.AuthLevelPassword); err != nil {
+			return err
+		}
 		if err := writeHash(tx); err != nil {
 			return err
 		}
@@ -278,6 +282,9 @@ func (s *Service) ChangePassword(ctx context.Context, p *core.Principal, in core
 		return s.recordTx(ctx, tx, core.AuditEntry{Action: core.ActUserPasswordChange, TargetType: "user", TargetID: u.ID,
 			TargetName: u.Username, Details: details})
 	})
+	if errors.Is(err, errCredentialsChanged) {
+		return core.Invalid("current_password", "the current password is not correct")
+	}
 	if err != nil {
 		return err
 	}

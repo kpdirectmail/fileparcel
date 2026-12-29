@@ -267,6 +267,9 @@ func (s *Service) CreateToken(ctx context.Context, p *core.Principal, in core.To
 	}
 	storedJSON, _ := json.Marshal(stored)
 	err = s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := stillSignedIn(ctx, tx, p); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO api_tokens (id, user_id, name, token_hash, scopes, created_at, expires_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?)`, t.ID, t.UserID, t.Name, ids.HashToken(secret), string(storedJSON),
 			db.Ms(now), db.NullMs(exp)); err != nil {

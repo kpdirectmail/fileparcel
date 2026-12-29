@@ -79,3 +79,22 @@ func TestRegisteredHomeUpgradeThroughPhysicalPath(t *testing.T) {
 		t.Fatalf("unit %s %v", unit, err)
 	}
 }
+
+// --purge of a home that is a symlink deletes the data, not only the link.
+func TestPurgeSymlinkedHome(t *testing.T) {
+	e := newEnv(t, "linux", 1000)
+	link, real := e.dir("fileparcel"), e.dir("disk/fp")
+	must(t, os.MkdirAll(real, 0o755))
+	must(t, os.Symlink(real, link))
+	must(t, e.in.Install(context.Background(), InstallOptions{Dir: link, Yes: true}))
+	must(t, os.WriteFile(filepath.Join(real, "data", "secret"), []byte("x"), 0o600))
+	must(t, e.in.Uninstall(context.Background(), UninstallOptions{Home: mustHome(t, link), Yes: true, Purge: true}))
+	for _, p := range []string{link, real} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Errorf("%s is still there after --purge", p)
+		}
+	}
+	if _, err := os.Stat(e.dir("disk")); err != nil {
+		t.Error("deleted more than the home")
+	}
+}

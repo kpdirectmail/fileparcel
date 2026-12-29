@@ -167,6 +167,13 @@ func localDest(dest, name string) (string, error) {
 	return dest, nil
 }
 
+// suggestedName reports whether a file may be saved under the name the
+// server suggests for it: a plain name with the extension of what was asked
+// for, never a dot file (a new .bash_profile in the current directory).
+func suggestedName(name, ext string) bool {
+	return strings.HasSuffix(name, ext) && !strings.HasPrefix(name, ".") && !strings.ContainsAny(name, `/\`)
+}
+
 // checkDest refuses a destination that cannot be written, before anything is
 // downloaded: an existing file without --force, and always a folder.
 func checkDest(dest string, force bool) error {

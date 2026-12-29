@@ -2,6 +2,7 @@ package keys
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -992,5 +993,70 @@ func TestRotateKEKFieldZipPasswordWipedMeanwhile(t *testing.T) {
 	}
 	if rep := must[*VerifyReport](t)(s.Verify(ctx)); !rep.OK {
 		t.Fatalf("verify: %+v", rep.Problems)
+	}
+}
+
+// TestRotateMasterKeepsPendingNext: when the final rename of a master key
+// rotation fails, keys/master.key.next is the only copy on the disk of the
+// key the database now belongs to. The error asks for nothing, so the
+// rotation is simply started again; it must not write over or delete that
+// copy before master.key holds the current key, or a second failure (or a
+// crash) leaves a server that never starts again.
+func TestRotateMasterKeepsPendingNext(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	for name, second := range map[string]func(t *testing.T, s *Service){
+		"crash before the commit": func(t *testing.T, s *Service) {
+			testHook = func(stage string) error {
+				if stage == "next-written" {
+					return errors.New("crash")
+				}
+				return nil
+			}
+			defer func() { testHook = nil }()
+			if err := s.RotateMaster(ctx); err == nil {
+				t.Fatal("the interrupted rotation reported success")
+			}
+		},
+		"failed transaction": func(t *testing.T, s *Service) {
+			cctx, cancel := context.WithCancel(ctx)
+			testHook = func(stage string) error {
+				if stage == "next-written" {
+					cancel()
+				}
+				return nil
+			}
+			defer func() { testHook = nil }()
+			if err := s.RotateMaster(cctx); err == nil {
+				t.Fatal("the cancelled rotation reported success")
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			te := newTestEnv(t)
+			s := te.initPlain(t)
+			sealed := must[string](t)(s.SealField("a|1", []byte("secret")))
+			dir := te.h.KeysDir()
+			testHook = func(stage string) error {
+				if stage == "committed" {
+					return os.Chmod(dir, 0o500) // the rename fails
+				}
+				return nil
+			}
+			err := s.RotateMaster(ctx)
+			testHook = nil
+			if cerr := os.Chmod(dir, 0o700); cerr != nil {
+				t.Fatal(cerr)
+			}
+			if err == nil {
+				t.Fatal("RotateMaster did not report the failed rename")
+			}
+			second(t, s)
+			s = te.reopen(t, s)
+			if pt, err := s.OpenField("a|1", sealed); err != nil || string(pt) != "secret" {
+				t.Fatalf("OpenField after the restart: %q %v", pt, err)
+			}
+		})
 	}
 }

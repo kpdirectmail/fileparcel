@@ -1,6 +1,7 @@
 package mw
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -37,6 +38,11 @@ func AuthenticateOptional(next http.Handler) http.Handler {
 	return authenticate(next, true)
 }
 
+// stillValider is implemented by the auth service (auth.Service.StillValid).
+type stillValider interface {
+	StillValid(ctx context.Context, p *core.Principal) error
+}
+
 func authenticate(next http.Handler, lenient bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d := Deps(r)
@@ -67,6 +73,12 @@ func authenticate(next http.Handler, lenient bool) http.Handler {
 						return
 					}
 					p = nil
+				}
+				// The client sends the body at its own pace: what was true when
+				// the request began is checked again when the body is there.
+				if sv, ok := d.Auth.(stillValider); ok && p != nil {
+					sent := p.Clone()
+					ctx = httpx.WithRecheck(ctx, func(ctx context.Context) error { return sv.StillValid(ctx, sent) })
 				}
 			}
 		}

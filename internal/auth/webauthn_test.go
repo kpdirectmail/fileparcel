@@ -2,6 +2,7 @@ package auth_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -569,6 +570,37 @@ func TestPasskeySignInRemember(t *testing.T) {
 	}
 	if full.Session.Remember || !full.CookieExpires.IsZero() {
 		t.Fatalf("second factor changed the password step's choice: remember=%v cookie=%v", full.Session.Remember, full.CookieExpires)
+	}
+}
+
+// A passkey that is removed, or whose account is disabled, while its answer
+// is checked completes neither a sign-in nor a step-up.
+func TestPasskeyGoneDuringSignIn(t *testing.T) {
+	e := authtest.New(t)
+	u := e.AddUser(t, "rosa", pw, core.RoleMember)
+	p := authenticate(t, e, login(t, e, "rosa", pw).Token)
+	pk := registerPasskey(t, e, &authtest.Authenticator{Origin: origin, UV: true}, p, "Key")
+	ctx := context.Background()
+	store := func() error {
+		return e.DB.Tx(ctx, func(tx *sql.Tx) error { return auth.StorePasskeyUse(ctx, tx, pk.ID) })
+	}
+	if err := store(); err != nil {
+		t.Fatalf("active account: %v", err)
+	}
+	if err := e.Users.SetStatus(ctx, nil, u.ID, core.UserDisabled); err != nil {
+		t.Fatal(err)
+	}
+	if err := store(); !isCode(err, core.ErrUnauthorized) {
+		t.Errorf("disabled account: %v", err)
+	}
+	if err := e.Users.SetStatus(ctx, nil, u.ID, core.UserActive); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.DB.Exec(ctx, `DELETE FROM webauthn_credentials WHERE id = ?`, pk.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store(); !isCode(err, core.ErrUnauthorized) {
+		t.Errorf("removed passkey: %v", err)
 	}
 }
 

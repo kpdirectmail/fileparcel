@@ -128,12 +128,12 @@ func lockHome(h *home.Home) (unlock func(), err error) {
 // about to replace: written by `sudo fileparcel config edit`, the copy is
 // root's, and renamed over fileparcel.toml as it is, the server (running as
 // the home's account) could no longer read its configuration.
-func keepOwner(tmp, orig string) error {
+func keepOwner(tmp *os.File, orig string) error {
 	ofi, err := os.Stat(orig)
 	if err != nil {
 		return err
 	}
-	tfi, err := os.Lstat(tmp)
+	tfi, err := tmp.Stat()
 	if err != nil {
 		return err
 	}
@@ -141,7 +141,7 @@ func keepOwner(tmp, orig string) error {
 	if tuid, tgid, _, _ := fileOwner(tfi); !ok || (tuid == uid && tgid == gid) {
 		return nil
 	}
-	if err := os.Lchown(tmp, int(uid), int(gid)); err != nil {
+	if err := tmp.Chown(int(uid), int(gid)); err != nil {
 		return fmt.Errorf("cannot give the edited copy the owner of %s (%d:%d), so it was not saved: %w", orig, uid, gid, err)
 	}
 	return nil

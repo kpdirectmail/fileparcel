@@ -2,7 +2,10 @@ package cli
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -55,7 +58,12 @@ Start a new shell afterwards.`,
 			root, w := cmd.Root(), cmd.OutOrStdout()
 			switch args[0] {
 			case "bash":
-				return root.GenBashCompletionV2(w, true)
+				script, err := bashCompletion(root)
+				if err != nil {
+					return err
+				}
+				_, err = io.WriteString(w, script)
+				return err
 			case "zsh":
 				return root.GenZshCompletion(w)
 			case "fish":
@@ -68,6 +76,69 @@ Start a new shell afterwards.`,
 	}
 	return cmd
 }
+
+// completionQuotedEnv tells "__complete" that the script which asks quotes
+// everything it inserts (bashCompletion); scripts made by a version before
+// v6 do not set it (withoutShellSyntax).
+const (
+	completionQuotedEnv = "FILEPARCEL_COMPLETION"
+	completionQuoted    = "quoted"
+)
+
+// bashCompletion returns cobra's bash script, changed in one point. bash
+// puts what several candidates have in common into the command line, and
+// cobra's script escapes only a single candidate. The files
+// "$(command)1" and "$(command)2", which any guest or visitor of a file
+// request can upload, would put $(command) into the line of whoever
+// completes a path there, and the next Tab would run it (the script
+// evaluates the line); a plain space ("/My files/") broke the line. The
+// common part is found without regard to case and to "-" or "_", as readline
+// may do (completion-ignore-case, completion-map-case).
+func bashCompletion(root *cobra.Command) (string, error) {
+	var b strings.Builder
+	if err := root.GenBashCompletionV2(&b, true); err != nil {
+		return "", err
+	}
+	s := b.String()
+	name := root.Name()
+	for _, r := range [][2]string{
+		{"requestComp=\"${words[0]} ", "requestComp=\"" + completionQuotedEnv + "=" + completionQuoted + " ${words[0]} "},
+		{"        __" + name + "_handle_standard_completion_case\n", "        __" + name + "_handle_standard_completion_case\n" +
+			"        __" + name + "_quote_common_part\n"},
+		{"__" + name + "_handle_special_char()\n", strings.ReplaceAll(bashQuoteCommonPart, "NAME", name) +
+			"__" + name + "_handle_special_char()\n"},
+	} {
+		if strings.Count(s, r[0]) != 1 {
+			return "", fmt.Errorf("unexpected bash completion script: %q not found", strings.TrimSpace(r[0]))
+		}
+		s = strings.Replace(s, r[0], r[1], 1)
+	}
+	return s, nil
+}
+
+const bashQuoteCommonPart = `# Bash inserts what several candidates have in common as it is: escape it.
+__NAME_quote_common_part()
+{
+    ((${#COMPREPLY[*]} > 1)) || return 0
+    local i comp quoted nocase=0
+    local common=${COMPREPLY[0]//_/-}
+    shopt -q nocasematch && nocase=1
+    shopt -s nocasematch
+    for comp in "${COMPREPLY[@]//_/-}"; do
+        while [[ $comp != "$common"* ]]; do
+            common=${common%?}
+        done
+    done
+    ((nocase)) || shopt -u nocasematch
+    [[ -n $common ]] || return 0
+    for i in "${!COMPREPLY[@]}"; do
+        comp=${COMPREPLY[i]}
+        printf -v quoted "%q" "${comp:0:${#common}}"
+        COMPREPLY[i]=$quoted${comp:${#common}}
+    done
+}
+
+`
 
 func newDocsCmd() *cobra.Command {
 	var markdown bool

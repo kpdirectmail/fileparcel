@@ -237,6 +237,7 @@ func (h *handlers) me(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, r, err)
 		return
 	}
+	hideAddress(p, u)
 	out.User = u
 	out.CSRF = h.d.Auth.CSRFToken(p)
 	out.Prefs = u.Prefs
@@ -331,7 +332,17 @@ func (h *handlers) profile(w http.ResponseWriter, r *http.Request) {
 	if emailChanges && u != nil && oldEmail != "" && !strings.EqualFold(oldEmail, u.Email) {
 		h.sendAlert(r, p, u, oldEmail, notify.AlertEmailChanged, maskEmail(u.Email))
 	}
+	hideAddress(p, u)
 	httpx.OK(w, u)
+}
+
+// hideAddress takes the address of the last sign-in out of the answer to an
+// API token: as for /me/sessions and /activity, whoever finds a token must not
+// learn where its owner signs in.
+func hideAddress(p *core.Principal, u *core.User) {
+	if p.Via == core.ViaToken && u != nil {
+		u.LastLoginIP = ""
+	}
 }
 
 // maskEmail shortens an address for the alert sent to the previous one:
@@ -625,6 +636,13 @@ func (h *handlers) tokens(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httpx.Error(w, r, err)
 		return
+	}
+	if p.Via == core.ViaToken { // as hideAddress: where the owner uses the others
+		for i := range list {
+			if list[i].ID != p.TokenID {
+				list[i].LastUsedIP = ""
+			}
+		}
 	}
 	httpx.OK(w, core.NewPage(list, ""))
 }

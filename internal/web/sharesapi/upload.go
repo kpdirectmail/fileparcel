@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -188,10 +189,11 @@ func upAddFiles(w http.ResponseWriter, r *http.Request) {
 		uploadError(w, r, err)
 		return
 	}
-	if states == nil {
-		states = []core.UploadFileState{}
+	out := make([]core.UploadFileState, len(states))
+	for i := range states {
+		out[i] = *visitorState(&states[i])
 	}
-	httpx.OK(w, states)
+	httpx.OK(w, out)
 }
 
 func upPutSmall(w http.ResponseWriter, r *http.Request) {
@@ -285,13 +287,25 @@ func upAbortFile(w http.ResponseWriter, r *http.Request) {
 	httpx.NoContent(w)
 }
 
+// batchReads holds the ids of the batches whose listing is being sent.
+var batchReads sync.Map
+
 // upGetBatch returns a batch of this request (polling while a zip is built).
+// The listing can be tens of MB, which stay in memory until the visitor has
+// read them, and the route takes no rate-limit tokens: one answer per batch at
+// a time, so all of them together hold no more than the entries of the share.
 func upGetBatch(w http.ResponseWriter, r *http.Request) {
 	sr, a, ok := uploadActor(w, r, true)
 	if !ok {
 		return
 	}
-	b, err := sr.d.Uploads.GetBatch(r.Context(), a, chi.URLParam(r, "id"))
+	id := chi.URLParam(r, "id")
+	if _, busy := batchReads.LoadOrStore(id, struct{}{}); busy {
+		httpx.Error(w, r, core.Errorf(core.ErrRateLimited, "another answer for this upload is still being sent; please try again later"))
+		return
+	}
+	defer batchReads.Delete(id)
+	b, err := sr.d.Uploads.GetBatch(r.Context(), a, id)
 	if err != nil {
 		uploadError(w, r, err)
 		return

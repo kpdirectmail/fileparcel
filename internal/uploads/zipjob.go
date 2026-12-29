@@ -258,7 +258,7 @@ func (svc *Service) zipBatch(ctx context.Context, j core.JobHandle, batchID stri
 		}
 		if b.ShareID != "" && nodeID.Valid {
 			if _, err := tx.ExecContext(ctx, `UPDATE shares SET upload_used_bytes = upload_used_bytes + ? WHERE id = ?`,
-				total, b.ShareID); err != nil {
+				info.Size, b.ShareID); err != nil {
 				return err
 			}
 		}
@@ -284,7 +284,7 @@ func (svc *Service) zipBatch(ctx context.Context, j core.JobHandle, batchID stri
 	res := zipResult{Size: info.Size, Files: files}
 	if nodeID.Valid {
 		res.NodeID = nodeID.String
-		if !locked {
+		if !locked && node.LockID == "" { // the folder may have been locked meanwhile
 			res.Name = node.Name
 		}
 		res.Encryption = recorded

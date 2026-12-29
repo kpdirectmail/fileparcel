@@ -16,7 +16,7 @@
  * @module core/store
  */
 import { boot } from './dom.js';
-import { api, setCsrf } from './api.js';
+import { api, adoptMe } from './api.js';
 import { MEMBER_PERMISSIONS } from './perms.js';
 
 /**
@@ -366,10 +366,8 @@ export async function refreshMe(signal) {
   try {
     const res = await api.get('/me', { signal, handle: false });
     const me = res && res.user ? res : res && res.id ? { user: res } : null;
-    if (me) {
-      if (typeof me.csrf === 'string' && me.csrf) setCsrf(me.csrf);
-      session.value = { ...(session.peek() || {}), ...me };
-    }
+    if (!me || !adoptMe(me)) return null; // somebody else is signed in now: the page reloads
+    session.value = { ...(session.peek() || {}), ...me };
     return me;
   } catch {
     return null;

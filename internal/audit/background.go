@@ -166,7 +166,7 @@ func (s *Service) closeMirror() {
 // that same file, not through the rotating writer, which could rotate first
 // and leave the fragment unterminated.
 func endTornLine(path string) error {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND, 0)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND|logx.NoFollow(), 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

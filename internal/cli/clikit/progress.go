@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/term"
@@ -175,7 +176,7 @@ func (p *Progress) parts() lineParts {
 	done, total := p.done.Load(), p.total.Load()
 	elapsed := p.now().Sub(p.start)
 	if p.label != "" {
-		l.label = p.label + " "
+		l.label = printable(p.label) + " "
 	}
 	if total > 0 {
 		frac := float64(done) / float64(total)
@@ -201,9 +202,20 @@ func (p *Progress) parts() lineParts {
 	note := p.note
 	p.mu.Unlock()
 	if note != "" {
-		l.note = "  " + note
+		l.note = "  " + printable(note)
 	}
 	return l
+}
+
+// printable drops control characters: file names and job notes come from
+// the server, and the line is written to a terminal.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // fit renders the line in at most maxCols terminal columns (maxCols <= 0:

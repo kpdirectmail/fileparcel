@@ -105,7 +105,7 @@ export function describe(rec) {
   let ic = 'activity';
   if (def) {
     ic = def[0];
-    text = def[1].includes('{t}') ? def[1].replace('{t}', target ? `“${target}”` : rec.name_hidden ? 'something in a locked folder' : 'an item').replace(/\s+$/, '') : def[1];
+    text = def[1].includes('{t}') ? def[1].replace('{t}', () => (target ? `“${target}”` : rec.name_hidden ? 'something in a locked folder' : 'an item')).replace(/\s+$/, '') : def[1];
   } else {
     const [area, verb] = String(rec.action || 'event').split('.');
     text = `${area.charAt(0).toUpperCase()}${area.slice(1)}: ${(verb || '').replace(/_/g, ' ')}${target ? ` “${target}”` : ''}`;

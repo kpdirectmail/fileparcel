@@ -9,12 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"fileparcel/internal/core"
 	"fileparcel/internal/db"
 	"fileparcel/internal/ids"
+	"fileparcel/internal/names"
 )
 
 // Lock keys.
@@ -707,23 +710,26 @@ func (svc *Service) commitNode(ctx context.Context, a core.UploadActor, b *core.
 // and "skip" are about what was in the folder before. Two files of the same
 // upload can have the same name here as well (Makefile and makefile, from a
 // disk that tells them apart): once one of them is stored, the other gets a
-// name of its own instead of replacing it or being left out. Files with such
-// a twin are stored one after the other; unlock ends that.
+// name of its own instead of replacing it or being left out. So does a
+// "makefile (1)" when such a twin was stored under that name. Files with a
+// twin are stored one after the other; unlock ends that.
 func (svc *Service) policyFor(ctx context.Context, b *core.UploadBatch, f *fileRow) (c core.ConflictPolicy, unlock func(), err error) {
 	unlock = func() {}
 	if b.Conflict != core.ConflictReplace && b.Conflict != core.ConflictSkip {
 		return b.Conflict, unlock, nil
 	}
-	const twin = `SELECT EXISTS(SELECT 1 FROM upload_files o JOIN upload_files f ON f.batch_id = o.batch_id AND f.rel_key = o.rel_key
-		WHERE f.id = ? AND o.id <> f.id AND o.kind = 'file'`
+	const twin = `SELECT EXISTS(SELECT 1 FROM upload_files o WHERE o.batch_id = ? AND o.id <> ? AND o.kind = 'file' AND o.rel_key IN (?, ?)`
+	const stored = ` AND o.state = 'committed' AND (o.rel_key = ? OR EXISTS(SELECT 1 FROM nodes n WHERE n.id = o.node_id AND n.name_key = ?))`
+	key := names.Key(f.RelPath)
+	args := []any{b.ID, f.ID, key, numberedPath.ReplaceAllString(key, "$1$2")}
 	var has bool
-	if err := svc.env.DB.QueryRow(ctx, twin+`)`, f.ID).Scan(&has); err != nil || !has {
+	if err := svc.env.DB.QueryRow(ctx, twin+`)`, args...).Scan(&has); err != nil || !has {
 		return b.Conflict, unlock, err
 	}
 	if unlock, err = svc.locks.Lock(ctx, "n:"+b.ID); err != nil {
 		return "", nil, err
 	}
-	if err := svc.env.DB.QueryRow(ctx, twin+` AND o.state = 'committed')`, f.ID).Scan(&has); err != nil {
+	if err := svc.env.DB.QueryRow(ctx, twin+stored+`)`, append(args, key, path.Base(key))...).Scan(&has); err != nil {
 		unlock()
 		return "", nil, err
 	}
@@ -732,6 +738,10 @@ func (svc *Service) policyFor(ctx context.Context, b *core.UploadBatch, f *fileR
 	}
 	return b.Conflict, unlock, nil
 }
+
+// numberedPath matches a path that ends in a name made by names.Numbered;
+// $1$2 is the path with the name it was made from.
+var numberedPath = regexp.MustCompile(`^(.*[^/]) \([0-9]+\)(\.[^./]*)?$`)
 
 // forgetDigests drops the part digests of the committed files that match cond
 // and are now protected by a password lock: a digest identifies known

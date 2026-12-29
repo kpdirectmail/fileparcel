@@ -59,7 +59,14 @@ func (in *Installer) Uninstall(ctx context.Context, o UninstallOptions) error {
 		// the home in the same run.
 		return fmt.Errorf("--final-backup with --purge needs --backup-to DIR outside the home: a backup left in %s is deleted with it", h.BackupsDir())
 	}
-	if o.Purge && svc.DangerousHome(h.Dir(), in.Host.HomeDir) {
+	// The directory itself when h names it through a symlink: removing the
+	// link would leave all the data where it is.
+	dir := h.Dir()
+	if d, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = d
+	}
+	dangerous := svc.DangerousHome(h.Dir(), in.Host.HomeDir) || svc.DangerousHome(dir, in.Host.HomeDir)
+	if o.Purge && dangerous {
 		return fmt.Errorf("refusing to purge %s", h.Dir())
 	}
 	rec, err := svc.ReadInstalled(h)
@@ -268,10 +275,13 @@ func (in *Installer) Uninstall(ctx context.Context, o UninstallOptions) error {
 					unlock()
 				}
 			}()
-			if !h.Exists() || svc.DangerousHome(h.Dir(), in.Host.HomeDir) {
+			if !h.Exists() || dangerous {
 				return fmt.Errorf("refusing to delete %s", h.Dir())
 			}
-			return os.RemoveAll(h.Dir())
+			if err := os.RemoveAll(dir); err != nil {
+				return err
+			}
+			return os.RemoveAll(h.Dir()) // the link, if it was one
 		})
 		plan.Note("Note: on SSDs and copy-on-write file systems overwritten blocks can survive; the files were encrypted, and without the master key they cannot be decrypted.")
 	} else {

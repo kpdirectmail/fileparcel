@@ -420,6 +420,9 @@ func (s *Service) PasskeyRegisterFinish(ctx context.Context, p *core.Principal, 
 		return nil, err
 	}
 	err = s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := stillSignedIn(ctx, tx, p); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO webauthn_credentials (id, user_id, credential_id, name, credential_enc,
 			aaguid, sign_count, backup_eligible, backup_state, rp_id, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -610,12 +613,19 @@ func (s *Service) verifyAssertion(ctx context.Context, f *flow, resp []byte) (*a
 }
 
 // storeAssertion writes the new sign count, flags and last use of a
-// credential inside tx.
+// credential inside tx. A passkey that was removed, or whose account was
+// disabled, while its answer was checked signs nobody in.
 func storeAssertion(ctx context.Context, tx *sql.Tx, a *assertionResult, now time.Time) error {
-	_, err := tx.ExecContext(ctx, `UPDATE webauthn_credentials SET sign_count = ?, backup_state = ?, credential_enc = ?,
-		last_used_at = ? WHERE id = ?`,
+	res, err := tx.ExecContext(ctx, `UPDATE webauthn_credentials SET sign_count = ?, backup_state = ?, credential_enc = ?,
+		last_used_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM users u WHERE u.id = user_id AND u.status = 'active')`,
 		int64(a.cred.Authenticator.SignCount), db.Bool(a.cred.Flags.BackupState), a.sealed, db.Ms(now), a.rowID)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errPasskeyFailed
+	}
+	return nil
 }
 
 // PasskeyLoginFinish implements core.Auth. When p is the password-verified

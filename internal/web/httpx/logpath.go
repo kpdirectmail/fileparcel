@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"net/url"
+	"path"
 	"strings"
 )
 
@@ -41,8 +42,21 @@ func LogPath(u *url.URL) string {
 	return p + "?" + q.Encode()
 }
 
-// redactPath replaces credential segments of p with "…".
+// redactPath replaces credential segments of p with "…". A mistyped path
+// ("//s/<token>") leads nowhere, but the token in it works all the same: it is
+// logged in its clean form.
 func redactPath(p string) string {
+	c := path.Clean("/" + p)
+	if strings.HasSuffix(p, "/") && c != "/" {
+		c += "/"
+	}
+	if r := redactClean(c); r != c {
+		return r
+	}
+	return p
+}
+
+func redactClean(p string) string {
 	for _, pre := range credentialPrefixes {
 		if !strings.HasPrefix(p, pre) {
 			continue

@@ -44,6 +44,7 @@ var exposureNames = map[string]string{
 	"tailscale.shields_up": "Tailscale shields-up",
 	"tailscale.dns":        "Tailscale name on this machine",
 	"cloudflared":          "Cloudflare Tunnel",
+	"allow.stale_ipv6":     "Old IPv6 network in the allow list",
 }
 
 // ifaceRole is an interface's role (NetInterface.Role); a value built

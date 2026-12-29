@@ -304,8 +304,16 @@ func copyDocs(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	tmp := dst + ".new"
-	_ = os.RemoveAll(tmp)
+	// A new directory with a random name: root copies into the home of a
+	// system installation while the server runs, and the service account may
+	// create entries there. A symlink it puts at a known name between the
+	// removal and the creation would send the files, and the chmod, elsewhere.
+	_ = os.RemoveAll(dst + ".new") // left by an interrupted upgrade before v6
+	tmp, err := os.MkdirTemp(filepath.Dir(dst), "."+filepath.Base(dst)+".new*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp) // gone after the rename
 	// Explicit chmod: the process umask (077) would otherwise narrow 0750.
 	mkdir := func(p string) error {
 		if err := os.MkdirAll(p, home.ModeDocs); err != nil {

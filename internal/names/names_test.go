@@ -144,3 +144,35 @@ func TestNumbered(t *testing.T) {
 		}
 	}
 }
+
+func TestFindNumbered(t *testing.T) {
+	for _, used := range []int{0, 1, 5, 31, 32, 33, 34, 100, 4711, 9_999, 10_000, 20_000} {
+		for from := range 2 {
+			calls, last := 0, -1
+			got, err := FindNumbered(from, 10_000, func(n int) (bool, error) {
+				if calls++; n < from || n > 10_000 {
+					t.Fatalf("tried %d", n)
+				}
+				if n < used {
+					return false, nil
+				}
+				last = n
+				return true, nil
+			})
+			want := max(used, from)
+			if want > 10_000 {
+				want = -1
+			}
+			if err != nil || got != want || got != last || calls > numberedLinear+30 {
+				t.Errorf("%d used, from %d: got %d, %v after %d calls; want %d", used, from, got, err, calls, want)
+			}
+		}
+	}
+	// A gap among the first variants is found.
+	if got, _ := FindNumbered(1, 10_000, func(n int) (bool, error) { return n == 7 || n > 500, nil }); got != 7 {
+		t.Errorf("gap: got %d, want 7", got)
+	}
+	if _, err := FindNumbered(1, 10, func(int) (bool, error) { return false, errors.New("x") }); err == nil {
+		t.Error("the error of a lookup was dropped")
+	}
+}

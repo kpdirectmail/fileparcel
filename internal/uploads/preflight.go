@@ -74,7 +74,7 @@ func (c *nameCheck) child(parentID, key string) (*taken, error) {
 // folder returns the folder that the path segs (below the destination)
 // resolves to, or "" when it does not exist yet. As files.CommitFile
 // creates missing folders, a file holding a folder's name moves the folder
-// to "name (1)", "name (2)", …
+// to "name (1)", "name (2)", … (names.FindNumbered, as there).
 func (c *nameCheck) folder(segs []string) (string, error) {
 	if len(segs) == 0 {
 		return c.root, nil
@@ -90,23 +90,25 @@ func (c *nameCheck) folder(segs []string) (string, error) {
 	id := ""
 	if parent != "" {
 		name := segs[len(segs)-1]
-		for n := 0; n <= maxNumberedDirs; n++ {
+		var dir *taken // nil: created at commit
+		n, err := names.FindNumbered(0, maxNumberedDirs, func(n int) (bool, error) {
 			t, err := c.child(parent, names.Key(names.Numbered(name, n, true)))
-			if err != nil {
-				return "", err
+			if err != nil || t != nil && t.kind != core.KindFolder {
+				return false, err
 			}
-			if t == nil {
-				break // created at commit
-			}
-			if t.kind == core.KindFolder {
-				if t.locked {
-					if err := c.open(t.id); err != nil {
-						return "", err
-					}
+			dir = t
+			return true, nil
+		})
+		if err != nil {
+			return "", err
+		}
+		if n >= 0 && dir != nil {
+			if dir.locked {
+				if err := c.open(dir.id); err != nil {
+					return "", err
 				}
-				id = t.id
-				break
 			}
+			id = dir.id
 		}
 	}
 	c.dirs[k] = id

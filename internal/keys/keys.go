@@ -216,7 +216,7 @@ func (s *Service) checkPerm() {
 	}
 	if st.Mode().Perm()&0o077 != 0 {
 		s.log.Warn("master key file was accessible by other users; fixing its mode to 0600", "path", s.path, "mode", st.Mode().Perm().String())
-		_ = os.Chmod(s.path, 0o600)
+		_ = s.env.Home.Chmod(s.path, 0o600)
 	}
 }
 

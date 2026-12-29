@@ -8,6 +8,7 @@ package cli
 import (
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -372,5 +373,121 @@ func TestCompletionPlaceholdersKnown(t *testing.T) {
 	}
 	if got := placeholders(findCommand(root, "group add-member")); !slices.Equal(got, []string{"<group>", "<user>..."}) {
 		t.Errorf("group add-member: %q", got)
+	}
+}
+
+// bashSession loads a completion script into bash without a terminal: line
+// does what readline does with the candidates (it inserts what they have in
+// common as it is) for "fileparcel files get <word><Tab>" and prints the new
+// line. The shell function fileparcel answers "__complete" with the file
+// answer and notes the last argument it got in the file asked.
+const bashSession = `
+_get_comp_words_by_ref() { words=("${COMP_WORDS[@]}"); cword=$COMP_CWORD; cur=${COMP_WORDS[COMP_CWORD]}; }
+fileparcel() { if [[ $1 == __complete ]]; then printf '%s\n' "${!#}" >> "$dir/asked"; cat "$dir/answer"; fi; }
+compopt() { :; }
+source "$dir/script"
+word=$1
+for tab in 1 2; do
+    COMP_WORDS=(fileparcel files get "$word") COMP_CWORD=3 COMP_TYPE=9 COMPREPLY=()
+    __start_fileparcel
+    ((${#COMPREPLY[*]})) || break
+    word=${COMPREPLY[0]}
+    for c in "${COMPREPLY[@]}"; do
+        while [[ $c != "$word"* ]]; do word=${word%?}; done
+    done
+done
+printf '%s' "$word"
+`
+
+// A file name must never become part of the command line unquoted: the
+// shell would run what it contains at the next Tab or at Enter.
+func TestCompletionBashQuotesFileNames(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash")
+	}
+	f := newFakeAPI(t)
+	addUserRoutes(f)
+	for _, n := range []string{"$(touch pwned)1.txt", "$(touch pwned)2.txt"} {
+		f.addFile(f.teamRoot(), n, []byte("a"))
+	}
+	f.addFolder(f.myRoot(), "Report (1)")
+	f.addFolder(f.myRoot(), "Report (2)")
+	home := f.socketHome(t)
+	saved := runArgs(t, "", "completion", "bash").stdout
+	var old strings.Builder // a script saved by an earlier version
+	root := &cobra.Command{Use: "fileparcel"}
+	if err := root.GenBashCompletionV2(&old, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, script, env string
+		folder, typed     string
+		line, asked       string
+	}{
+		{"command substitution", saved, completionQuoted, "/Team/Design/", "/Team/Design/",
+			`/Team/Design/\$\(touch\ pwned\)`, "/Team/Design/$(touch pwned)"},
+		{"spaces", saved, completionQuoted, "/My files/", `/My\ files/`, `/My\ files/Report\ \(`, "/My files/Report ("},
+		{"a script of an earlier version", old.String(), "", "/Team/Design/", "/Team/Design/",
+			`/Team/Design/\$\(touch\ pwned\)`, "/Team/Design/$(touch pwned)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(completionQuotedEnv, tc.env)
+			dir := t.TempDir()
+			answer := runArgs(t, "", "__complete", "--home", home, "files", "get", tc.folder).stdout
+			for n, s := range map[string]string{"script": tc.script, "answer": answer} {
+				if err := os.WriteFile(filepath.Join(dir, n), []byte(s), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command(bash, "--norc", "--noprofile", "-c", bashSession, "bash", tc.typed)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "dir="+dir, "LC_ALL=C.UTF-8")
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "pwned")); err == nil {
+				t.Error("completing a path ran a command taken from a file name")
+			}
+			if string(out) != tc.line {
+				t.Errorf("the line became %q, want %q", out, tc.line)
+			}
+			asked, _ := os.ReadFile(filepath.Join(dir, "asked"))
+			if want := tc.folder + "\n" + tc.asked + "\n"; string(asked) != want {
+				t.Errorf("asked for %q, want %q", asked, want)
+			}
+		})
+	}
+}
+
+// Without word from the script that it quotes, candidates with shell syntax
+// in common are listed as help.
+func TestCompletionShellSyntaxInCommon(t *testing.T) {
+	f := newFakeAPI(t)
+	addUserRoutes(f)
+	for _, n := range []string{"R&D 1", "R&D 2", "S&P"} {
+		f.addFolder(f.teamRoot(), n)
+	}
+	home := f.socketHome(t)
+	words := func(word string) []string {
+		t.Helper()
+		got, _ := completion(t, "--home", home, "files", "ls", word)
+		return got
+	}
+	all := []string{"/Team/Design/R&D 1/", "/Team/Design/R&D 2/"}
+	t.Setenv(completionQuotedEnv, "")
+	if got, want := words("/Team/Design/R"), []string{"/Team/Design/R&D", "_activeHelp_ " + all[0], "_activeHelp_ " + all[1]}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := words("/Team/Design/"); !sameWords(got, append([]string{"/Team/Design/S&P/"}, all...)) {
+		t.Errorf("nothing dangerous in common: %q", got)
+	}
+	if got := words("/Team/Design/S"); !slices.Equal(got, []string{"/Team/Design/S&P/"}) {
+		t.Errorf("one candidate: %q", got)
+	}
+	t.Setenv("FILEPARCEL_ACTIVE_HELP", "0") // fish and PowerShell
+	if got := words("/Team/Design/R"); !sameWords(got, all) {
+		t.Errorf("fish: %q", got)
 	}
 }
