@@ -351,6 +351,55 @@ plist_is_ours() {
     return 1
 }
 
+# not_ours: the entries of the installation directory, data/ and backups/ that
+# FileParcel did not make, one per line ("photos/" for a folder). The names are
+# those of ownNames in internal/svc/installer/uninstall.go.
+not_ours() {
+    for p in "$FP_HOME"/* "$FP_HOME"/.[!.]* "$FP_HOME"/..?* \
+        "$FP_HOME"/data/* "$FP_HOME"/data/.[!.]* "$FP_HOME"/data/..?* \
+        "$FP_HOME"/backups/* "$FP_HOME"/backups/.[!.]* "$FP_HOME"/backups/..?*; do
+        [ -e "$p" ] || [ -L "$p" ] || continue
+        rel=${p#"$FP_HOME"/}
+        case $rel in
+            data/*) [ ! -L "$FP_HOME/data" ] || continue ;;
+            backups/*) [ ! -L "$FP_HOME/backups" ] || continue ;;
+        esac
+        case $rel in
+            bin | docs | data | data/blobs | keys | certs | backups | logs | tmp | run | service | \
+                uninstall.sh | .uninstall.sh.tmp* | VERSION | .VERSION.tmp* | fileparcel.toml | fileparcel.toml.tmp | \
+                .fileparcel.toml.edit-* | docs.old | docs.new | .docs.new* | pre-restore-* | \
+                data/fileparcel.db* | backups/*.fpbak | backups/.*.partial) continue ;;
+        esac
+        if [ -d "$p" ] && [ ! -L "$p" ]; then rel=$rel/; fi
+        printf '%s' "$rel" | LC_ALL=C tr -d '\000-\037\177'
+        echo
+    done
+}
+
+# linked_dirs: the directories of the installation that are symbolic links.
+linked_dirs() {
+    for d in bin docs data data/blobs keys certs backups logs tmp run service; do
+        [ -L "$FP_HOME/$d" ] || continue
+        if [ "$d" = data/blobs ] && [ -L "$FP_HOME/data" ]; then continue; fi
+        printf '%s' "$d -> $(readlink -- "$FP_HOME/$d" 2>/dev/null || echo '?')" | LC_ALL=C tr -d '\000-\037\177'
+        echo
+    done
+}
+
+# say_list TEXT LIST: TEXT and the first 20 lines of LIST; nothing when it is empty.
+say_list() {
+    [ -n "$2" ] || return 0
+    say "$1"
+    printf '%s\n' "$2" | sed -e 's/^/  /' -e 20q >&2
+    more=$(($(printf '%s\n' "$2" | wc -l) - 20))
+    if [ "$more" -gt 0 ]; then say "  and $more more"; fi
+}
+
+if [ "$PURGE" -eq 1 ]; then
+    say_list "Warning: these files and folders are deleted too, although FileParcel did not make them:" "$(not_ours)"
+    say_list "Warning: only the link is deleted, and what it leads to stays as it is (keys there are not overwritten):" "$(linked_dirs)"
+fi
+
 if [ "$DRY_RUN" -eq 1 ]; then
     say "Dry run (limited fallback uninstaller); nothing is changed. It would:"
     say "  - stop and unregister the systemd/launchd service if it belongs to $FP_HOME"

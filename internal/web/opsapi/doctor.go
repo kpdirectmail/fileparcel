@@ -295,6 +295,13 @@ func checkBackups(ctx context.Context, d *app.Deps, now time.Time) []DoctorCheck
 	if msg := bk.copyProblem(cfg); msg != "" {
 		out = append(out, DoctorCheck{ID: "backup.copy", Name: "Copies of backups", Status: CheckWarn, Message: msg,
 			Hint: "Connect the drive, or change \"Also copy to\" on the Backups page.", Link: link})
+	} else if bk.ready != nil && (cfg.CopyTo == "" || cfg.CopySameDisk) {
+		// Info, not a warning: copies made by other means (rsync, a disk
+		// snapshot, "backup export") are not known here.
+		out = append(out, DoctorCheck{ID: "backup.copy", Name: "Copies of backups", Status: CheckInfo,
+			Message: "The backups are only on the disk that also holds your files: if it fails, both are lost",
+			Hint: "Connect another drive and set \"Also copy to\" on the Backups page (or \"fileparcel backup config set --copy-to FOLDER\"), " +
+				"or save a full backup elsewhere now and then with \"fileparcel backup export\".", Link: link})
 	}
 	// The server refuses a backup that does not fit; say so before the night it is due.
 	if cfg.Enabled && strings.TrimSpace(cfg.ScheduleFull) != "" && cfg.FullBytes > 0 && cfg.FreeBytes < cfg.FullBytes {

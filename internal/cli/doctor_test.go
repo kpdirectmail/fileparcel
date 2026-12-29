@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -395,6 +397,28 @@ func TestDoctorTailscaleKeyPermissions(t *testing.T) {
 	for p, want := range map[string]os.FileMode{key: 0o600, crt: 0o644} {
 		if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != want {
 			t.Errorf("%s: %v %v, want %04o", p, fi.Mode(), err, want)
+		}
+	}
+}
+
+// On a file system without modes (NTFS, FAT, SMB) a chmod can succeed and
+// change nothing: --fix says so, and does not blame a symbolic link.
+func TestDoctorFixModesNotKept(t *testing.T) {
+	lcIsolateHost(t)
+	h := lcBareHome(t)
+	modes := lcLayoutModes
+	t.Cleanup(func() { lcLayoutModes = modes })
+	lcLayoutModes = slices.Clone(modes)
+	for i := range lcLayoutModes {
+		if lcLayoutModes[i].rel == "logs" {
+			lcLayoutModes[i].mode = 0o755 | fs.ModeSticky // os.FileMode.Perm never has it, so it is never reached
+		}
+	}
+	rep, _ := lcDoctorJSON(t, h, "--fix")
+	for _, c := range rep.Checks {
+		if c.ID == "permissions" && (c.Fixed || strings.Contains(c.Message, "symbolic link") ||
+			!strings.Contains(c.Message, "the file system does not keep the mode")) {
+			t.Fatalf("%+v", c)
 		}
 	}
 }

@@ -1105,6 +1105,26 @@ func TestAccessLogIsLimited(t *testing.T) {
 	}
 }
 
+// Every share that got entries is looked at, not only the one whose entry has
+// the round number: two links used in turn left one of them out for good.
+func TestAccessLogIsLimitedWithTwoLinks(t *testing.T) {
+	defer func(n int64) { maxAccessLog = n }(maxAccessLog)
+	maxAccessLog = 10
+	f := setup(t)
+	alice := f.P(f.alice)
+	a, _ := f.create(alice, core.ShareInput{NodeID: f.Mkdir(f.aliceRoot, "A")})
+	b, _ := f.create(alice, core.ShareInput{NodeID: f.Mkdir(f.aliceRoot, "B")})
+	for range 2 * accessLogTrimEvery {
+		f.svc.RecordAccess(f.ctx, a, core.ShareAccess{Action: core.AccessDownload})
+		f.svc.RecordAccess(f.ctx, b, core.ShareAccess{Action: core.AccessDownload})
+	}
+	for _, s := range []*core.Share{a, b} {
+		if n := f.Int(`SELECT count(*) FROM share_access_log WHERE share_id = ?`, s.ID); n < maxAccessLog || n > maxAccessLog+accessLogTrimEvery {
+			t.Errorf("%s: %d entries", s.NodeName, n)
+		}
+	}
+}
+
 func TestRecordAccessAndNotify(t *testing.T) {
 	f := setup(t)
 	alice := f.P(f.alice)

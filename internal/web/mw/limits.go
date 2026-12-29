@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strconv"
+	"time"
 
 	"fileparcel/internal/app"
 	"fileparcel/internal/core"
@@ -56,6 +57,38 @@ func MaxBody(n int64) Middleware {
 				}
 			}
 			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// largeBodyWait is how long a request waits for its turn in LargeBodies (a
+// variable for tests).
+var largeBodyWait = 5 * time.Second
+
+// LargeBodies lets only n requests at a time send a body of more than
+// httpx.DefaultMaxBody (or of unknown length); the others wait a moment for
+// their turn, then get 429. httpx.Decode holds a body in memory until its end
+// is there, and the client decides when that is (minutes to hours,
+// server.bodyTimeout), so a route that takes larger ones needs a bound for all
+// of them together. The place is kept until the answer is written.
+func LargeBodies(n int) Middleware {
+	sem := make(chan struct{}, n)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.ContentLength >= 0 && r.ContentLength <= httpx.DefaultMaxBody {
+				next.ServeHTTP(w, r)
+				return
+			}
+			t := time.NewTimer(largeBodyWait)
+			defer t.Stop()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+				next.ServeHTTP(w, r)
+			case <-t.C:
+				w.Header().Set("Retry-After", "10")
+				httpx.Error(w, r, core.Errorf(core.ErrRateLimited, "too many large requests in progress; please try again later"))
+			}
 		})
 	}
 }

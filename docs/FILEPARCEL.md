@@ -562,7 +562,7 @@ is the dedicated way to collect files; it never shows the folder at all.)
 Invalid, expired and deleted links show the same "not found" page, so nobody can probe which links exist.
 
 **My links** lists your links with their state (active, expired, exhausted, disabled), download counts and
-an **access log** (views, downloads, wrong passwords, with IP address and time; entries older than
+an **access log** (views, downloads also of a part of a file, wrong passwords, with IP address and time; entries older than
 `sharing.access_log_days`, 365 by default, are deleted daily, and a link keeps its newest 50,000 entries). You can
 edit, disable (reversible) or delete a link at any time. Editing or re-enabling it needs the same right as creating it (*manage* on the item, and
 `sharing.allow_guests_share` for guests); disabling and deleting it do not.
@@ -1801,7 +1801,8 @@ A backup is a standard age file; it can be inspected without FileParcel:
   outside the FileParcel directory (a copy there would be lost together with the backup; the Backups page
   and `fileparcel backup config set --copy-to` refuse it, and a backup reports it as a failed copy). When the drive
   is not connected and only its empty folder is there, nothing is copied and the backup says so. The Backups page, the
-  dashboard and `fileparcel doctor` show when the last backup was not copied. Copies are **never deleted** there, also not
+  dashboard and `fileparcel doctor` show when the last backup was not copied. `fileparcel doctor` also
+  notes when the backups have no second copy at all, or one on the disk that holds your files. Copies are **never deleted** there, also not
   when the backup itself is: clean the folder up yourself now and then. Always
   keep at least one copy on a different disk or machine. On a Linux **system installation** the server's
   sandbox lets it write only inside the installation directory (and `/tmp` is private to it), so allow

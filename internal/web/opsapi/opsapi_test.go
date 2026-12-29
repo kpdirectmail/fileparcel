@@ -288,6 +288,12 @@ func TestJobEndpoints(t *testing.T) {
 	if r := te.do("GET", "/jobs/job_sys", "token", nil); r.code != 404 {
 		t.Fatalf("admin token without admin scope %d", r.code)
 	}
+	// The job of an upload names files: a token of the same person needs a files scope.
+	for who, want := range map[string]int{"tokshare": 404, "tokfiles": 200} {
+		if r := te.do("GET", "/jobs/job_alice", who, nil); r.code != want {
+			t.Errorf("own job with %s: %d, want %d", who, r.code, want)
+		}
+	}
 	if r := te.do("GET", "/jobs/job_nope", "alice", nil); r.code != 404 {
 		t.Fatalf("missing %d", r.code)
 	}

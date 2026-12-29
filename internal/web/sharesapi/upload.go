@@ -122,6 +122,23 @@ func uploadActor(w http.ResponseWriter, r *http.Request, countFailure bool) (*sh
 	return sr, core.UploadActor{P: p, ShareID: sr.s.ID}, true
 }
 
+// recheck resolves the share of an upload again, some time after the request
+// began: the owner may have disabled it or stopped uploads meanwhile.
+func (sr *shareReq) recheck(r *http.Request) error {
+	s, _, err := sr.d.Shares.Resolve(r.Context(), sr.token)
+	switch {
+	case errors.Is(err, core.ErrNotFound):
+		return errShareNotFound()
+	case err != nil:
+		return err
+	case !s.AllowUpload:
+		return errNoUploads()
+	case !sr.d.Shares.HasAccess(r, s):
+		return errPasswordRequired()
+	}
+	return nil
+}
+
 func parseSHA(v string) ([]byte, error) {
 	v = strings.TrimSpace(v)
 	b, err := hex.DecodeString(v)
@@ -184,7 +201,13 @@ func upAddFiles(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, r, err)
 		return
 	}
-	states, err := sr.d.Uploads.AddFiles(r.Context(), a, chi.URLParam(r, "id"), in)
+	id := chi.URLParam(r, "id")
+	done, ok := answerBatch(w, r, id)
+	if !ok {
+		return
+	}
+	defer done()
+	states, err := sr.d.Uploads.AddFiles(r.Context(), a, id, in)
 	if err != nil {
 		uploadError(w, r, err)
 		return
@@ -215,7 +238,9 @@ func upPutSmall(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, r, core.ErrTooLarge)
 		return
 	}
-	st, err := sr.d.Uploads.PutSmall(r.Context(), a, chi.URLParam(r, "id"), ref, r.Body, r.ContentLength, sha)
+	// The file is stored with the last byte, which may come hours after the first.
+	body := httpx.CheckedBody(r.Body, r.ContentLength, func() error { return sr.recheck(r) })
+	st, err := sr.d.Uploads.PutSmall(r.Context(), a, chi.URLParam(r, "id"), ref, body, r.ContentLength, sha)
 	if err != nil {
 		uploadError(w, r, err)
 		return
@@ -290,21 +315,31 @@ func upAbortFile(w http.ResponseWriter, r *http.Request) {
 // batchReads holds the ids of the batches whose listing is being sent.
 var batchReads sync.Map
 
+// answerBatch lets one answer that lists the entries of batch id be sent at a
+// time (else it answers 429 itself); done ends it. A listing can be tens of MB,
+// which stay in memory until the visitor has read them, and asking for one, or
+// declaring the same files again, takes nothing from what a share may hold: so
+// all of them together hold no more than the entries of the share.
+func answerBatch(w http.ResponseWriter, r *http.Request, id string) (done func(), ok bool) {
+	if _, busy := batchReads.LoadOrStore(id, struct{}{}); busy {
+		httpx.Error(w, r, core.Errorf(core.ErrRateLimited, "another answer for this upload is still being sent; please try again later"))
+		return nil, false
+	}
+	return func() { batchReads.Delete(id) }, true
+}
+
 // upGetBatch returns a batch of this request (polling while a zip is built).
-// The listing can be tens of MB, which stay in memory until the visitor has
-// read them, and the route takes no rate-limit tokens: one answer per batch at
-// a time, so all of them together hold no more than the entries of the share.
 func upGetBatch(w http.ResponseWriter, r *http.Request) {
 	sr, a, ok := uploadActor(w, r, true)
 	if !ok {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	if _, busy := batchReads.LoadOrStore(id, struct{}{}); busy {
-		httpx.Error(w, r, core.Errorf(core.ErrRateLimited, "another answer for this upload is still being sent; please try again later"))
+	done, ok := answerBatch(w, r, id)
+	if !ok {
 		return
 	}
-	defer batchReads.Delete(id)
+	defer done()
 	b, err := sr.d.Uploads.GetBatch(r.Context(), a, id)
 	if err != nil {
 		uploadError(w, r, err)

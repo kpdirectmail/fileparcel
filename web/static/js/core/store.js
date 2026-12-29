@@ -367,7 +367,8 @@ export async function refreshMe(signal) {
     const res = await api.get('/me', { signal, handle: false });
     const me = res && res.user ? res : res && res.id ? { user: res } : null;
     if (!me || !adoptMe(me)) return null; // somebody else is signed in now: the page reloads
-    session.value = { ...(session.peek() || {}), ...me };
+    // The answer is the whole session: what it leaves out (space_id, elevated_until) the account no longer has.
+    session.value = res.user ? me : { ...(session.peek() || {}), ...me };
     return me;
   } catch {
     return null;

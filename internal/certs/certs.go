@@ -15,6 +15,8 @@
 //	server/leaf.crt, server/leaf.key       local leaf (key NOT sealed: needed to serve /unlock while locked;
 //	server/leaf.key.next                   the new key while the pair is being replaced, see issueLeaf)
 //	custom/cert.pem, custom/key.pem.enc    uploaded certificate (key sealed, AAD "file|certs/custom/key.pem")
+//	custom/key.pem.next.enc                the new key while the pair is being replaced, see SetCustom
+//	                                       (sealed, AAD "file|certs/custom/key.pem.next")
 //	tailscale/cert.pem, tailscale/key.pem  certificate fetched from tailscaled
 //	acme/                                  certmagic FileStorage
 //
@@ -44,22 +46,25 @@ import (
 
 // File names relative to the certs directory and field-encryption AADs (DESIGN §7.5).
 const (
-	fileCACert       = "ca/ca.crt"
-	fileCAKey        = "ca/ca.key.enc"
-	fileClientCACert = "ca/client-ca.crt"
-	fileClientCAKey  = "ca/client-ca.key.enc"
-	fileLeafCert     = "server/leaf.crt"
-	fileLeafKey      = "server/leaf.key"
-	fileLeafKeyNext  = "server/leaf.key.next" // staged key of a leaf swap (issueLeaf)
-	fileCustomCert   = "custom/cert.pem"
-	fileCustomKey    = "custom/key.pem.enc"
-	fileTSCert       = "tailscale/cert.pem"
-	fileTSKey        = "tailscale/key.pem"
-	dirACME          = "acme"
+	fileCACert        = "ca/ca.crt"
+	fileCAKey         = "ca/ca.key.enc"
+	fileClientCACert  = "ca/client-ca.crt"
+	fileClientCAKey   = "ca/client-ca.key.enc"
+	fileLeafCert      = "server/leaf.crt"
+	fileLeafKey       = "server/leaf.key"
+	fileLeafKeyNext   = "server/leaf.key.next" // staged key of a leaf swap (issueLeaf)
+	fileCustomCert    = "custom/cert.pem"
+	fileCustomKey     = "custom/key.pem.enc"
+	fileCustomKeyNext = "custom/key.pem.next.enc" // staged key of a custom swap (SetCustom)
+	fileTSCert        = "tailscale/cert.pem"
+	fileTSKey         = "tailscale/key.pem"
+	dirACME           = "acme"
 
-	aadCAKey       = "file|certs/ca/ca.key"
-	aadClientCAKey = "file|certs/ca/client-ca.key"
-	aadCustomKey   = "file|certs/custom/key.pem"
+	// A KEK rotation re-seals every *.enc file with the AAD made of its path.
+	aadCAKey         = "file|certs/ca/ca.key"
+	aadClientCAKey   = "file|certs/ca/client-ca.key"
+	aadCustomKey     = "file|certs/custom/key.pem"
+	aadCustomKeyNext = "file|certs/custom/key.pem.next"
 )
 
 // state is an immutable snapshot of the loaded certificates. Handshakes read

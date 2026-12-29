@@ -241,6 +241,15 @@ var layout = []layoutDir{
 	{"service", ModeService},
 }
 
+// Dirs returns the directories of the layout, relative to HOME, parents first.
+func Dirs() []string {
+	out := make([]string, len(layout))
+	for i, d := range layout {
+		out[i] = d.rel
+	}
+	return out
+}
+
 // EnsureLayout creates the home directory and every sub-directory of DESIGN §3
 // and (re)applies their modes explicitly, so the result does not depend on the
 // process umask. It never touches files. Safe to call repeatedly. As root it

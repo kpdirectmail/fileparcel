@@ -1,6 +1,7 @@
 package certs
 
 import (
+	"crypto"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -108,6 +109,15 @@ func (svc *Service) loadCustomInto(st *state) {
 		return
 	}
 	key, err := svc.openSealedKey(fileCustomKey, aadCustomKey)
+	if err != nil || !publicKeysEqual(chain[0].PublicKey, key.Public()) {
+		// A swap interrupted after its commit point (SetCustom): the matching
+		// key is still staged. settleCustomKey completes it before the next.
+		if staged := svc.stagedCustomKey(chain[0]); staged != nil {
+			svc.log.Info("using the staged key of an interrupted custom certificate change", "file", fileCustomKeyNext)
+			st.custom = tlsCert(chain, staged)
+			return
+		}
+	}
 	if err != nil {
 		svc.log.Warn("cannot open the custom certificate key", "err", err)
 		return
@@ -117,6 +127,16 @@ func (svc *Service) loadCustomInto(st *state) {
 		return
 	}
 	st.custom = tlsCert(chain, key)
+}
+
+// stagedCustomKey returns the staged key of a custom certificate change
+// (fileCustomKeyNext) when it belongs to crt, else nil.
+func (svc *Service) stagedCustomKey(crt *x509.Certificate) crypto.Signer {
+	key, err := svc.openSealedKey(fileCustomKeyNext, aadCustomKeyNext)
+	if err != nil || !publicKeysEqual(crt.PublicKey, key.Public()) {
+		return nil
+	}
+	return key
 }
 
 // ensureCustomLoaded unseals the custom key once the keys become available.

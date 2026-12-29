@@ -22,7 +22,7 @@ import (
 	"fileparcel/internal/wire"
 )
 
-func TestScratchWired(t *testing.T) {
+func TestWired(t *testing.T) {
 	h, err := home.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

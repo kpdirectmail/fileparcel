@@ -1173,6 +1173,7 @@ export class Engine {
    * @param {unknown} err
    */
   fail(it, err) {
+    if (it.terminal) return; // cancelled while the request was on its way: its answer changes nothing any more
     const e = err instanceof UploadError ? err : new UploadError(err instanceof Error ? err.message : String(err), { retryable: false });
     if (e.fatal) {
       const b = it.batch;

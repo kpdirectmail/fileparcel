@@ -186,6 +186,7 @@ Object.assign(globalThis, {
   getComputedStyle: () => ({ getPropertyValue: () => '', visibility: 'visible' }),
   requestAnimationFrame: (fn) => setTimeout(fn, 0),
   cancelAnimationFrame: (id) => clearTimeout(id),
+  queueMicrotask: (fn) => { Promise.resolve().then(fn); },
   CSS: { escape: (s) => s },
 });
 const stored = new Map();

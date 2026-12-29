@@ -414,6 +414,46 @@ func TestUninstallFallbackPurgeNamesPorts(t *testing.T) {
 	}
 }
 
+// Like the command, the fallback of --purge names what it deletes although
+// FileParcel did not make it, and the links of which only the link goes.
+func TestUninstallFallbackPurgeNamesForeignFiles(t *testing.T) {
+	linuxNonRoot(t)
+	for _, dryRun := range []bool{true, false} {
+		u := newUninstallEnv(t)
+		dir, disk := filepath.Join(u.root, "fileparcel"), filepath.Join(u.root, "disk")
+		u.install(t, dir, dir)
+		for _, p := range []string{"data/fileparcel.db-wal", "backups/a.fpbak", "backups/.b.fpbak.partial", "pre-restore-1/x", "VERSION"} {
+			write(t, filepath.Join(dir, p), "x", 0o600)
+		}
+		args := []string{filepath.Join(repoRoot(t), "uninstall.sh"), "--dir", dir, "--purge", "-y"}
+		if dryRun {
+			args = append(args, "--dry-run")
+			_, errOut, code := run(t, u.root, u.env, args...)
+			if code != 0 || strings.Contains(errOut, "did not make") || strings.Contains(errOut, "the link is deleted") {
+				t.Errorf("exit %d, or FileParcel's own files are named as foreign:\n%s", code, errOut)
+			}
+		}
+		for _, p := range []string{"tax 2026.pdf", ".notes", "data/letter.odt", "backups/photos.zip", "photos/a.jpg"} {
+			write(t, filepath.Join(dir, p), "mine", 0o600)
+		}
+		write(t, filepath.Join(disk, "ab", "blob"), "x", 0o600)
+		must(t, os.Symlink(disk, filepath.Join(dir, "data", "blobs")))
+		_, errOut, code := run(t, u.root, u.env, args...)
+		if code != 0 {
+			t.Fatalf("exit %d: %s", code, errOut)
+		}
+		for _, w := range []string{"did not make", "  tax 2026.pdf\n", "  .notes\n", "  data/letter.odt\n", "  backups/photos.zip\n",
+			"  photos/\n", "the link is deleted", "  data/blobs -> " + disk + "\n"} {
+			if !strings.Contains(errOut, w) {
+				t.Errorf("dry run %v: %q is not named:\n%s", dryRun, w, errOut)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(disk, "ab", "blob")); err != nil {
+			t.Errorf("followed the link: %v", err)
+		}
+	}
+}
+
 // Discovery finds the installer's $XDG_DATA_HOME default and stops (never
 // picks one) when several installations are found.
 func TestUninstallDiscovery(t *testing.T) {

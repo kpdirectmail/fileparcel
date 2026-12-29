@@ -102,7 +102,8 @@ func (h *handlers) getJob(w http.ResponseWriter, r *http.Request) {
 // ownJob is GET /jobs/{id}: a user sees only the jobs they created (404
 // otherwise, no existence leak); holders of system.view (administrators
 // among them; API tokens need the admin scope) see every job, as on
-// GET /admin/jobs/{id}.
+// GET /admin/jobs/{id}. The job of an upload names files, so an API token
+// needs a files scope for it.
 func (h *handlers) ownJob(w http.ResponseWriter, r *http.Request) {
 	j := h.jobs(w, r)
 	if j == nil {
@@ -114,7 +115,8 @@ func (h *handlers) ownJob(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, r, err)
 		return
 	}
-	if !p.Can(core.CapSystemView) && (p.UserID == "" || job.CreatedBy != p.UserID) {
+	own := p.UserID != "" && job.CreatedBy == p.UserID && (job.Kind != core.JobUploadZip || filesScope(p))
+	if !own && !p.Can(core.CapSystemView) {
 		httpx.Error(w, r, core.NotFoundf("job not found"))
 		return
 	}

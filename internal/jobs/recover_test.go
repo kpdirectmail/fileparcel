@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -72,6 +73,35 @@ func TestResultRecordedLate(t *testing.T) {
 	waitUntil(t, "the next scheduled run", func() bool { return runs.Load() == 2 })
 }
 
+// TestCancelKeepsLateResult: a job is over but its result could not be written
+// yet, so its row still says "running". Canceling it wrote "canceled" over a
+// result that was waiting to be written, and that result was lost.
+func TestCancelKeepsLateResult(t *testing.T) {
+	te := newTestEnv(t)
+	ctx := context.Background()
+	te.svc.Register("test.backup", func(_ context.Context, h core.JobHandle) error { return nil }, core.JobOptions{})
+	id, err := te.svc.Enqueue(ctx, "test.backup", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := te.env.DB.Writer().Exec(`UPDATE jobs SET state = 'running' WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	te.svc.unsaved = []jobResult{{id: id, state: core.JobSucceeded, result: []byte(`{"files":3}`), at: te.env.Now()}}
+	err = te.svc.Cancel(ctx, id)
+	te.svc.saveUnsaved()
+	j, gerr := te.svc.Get(ctx, id)
+	if gerr != nil {
+		t.Fatal(gerr)
+	}
+	if j.State != core.JobSucceeded || string(j.Result) != `{"files":3}` {
+		t.Errorf("job is %s with result %q, want succeeded with its result", j.State, j.Result)
+	}
+	if core.AsError(err) == nil || core.AsError(err).Code != "conflict" {
+		t.Errorf("Cancel of a finished job: %v, want conflict", err)
+	}
+}
+
 // TestNextRunPulledBack: the clock was far ahead when the next runs were
 // computed. After it was set right the schedules waited for that time, across
 // restarts.
@@ -99,4 +129,51 @@ func TestNextRunPulledBack(t *testing.T) {
 	clk.set(26 * time.Hour)
 	te.svc.signal(te.svc.schedWake)
 	waitUntil(t, "the run of the next day", func() bool { return runs.Load() == 1 })
+}
+
+// TestClaimFailureWaitsForPoll: the database refuses the write that claims a
+// queued job (disk full, I/O error). Giving the worker back woke the
+// dispatcher, which tried again at once: a busy loop with one log line per
+// try, on a disk that is already full.
+func TestClaimFailureWaitsForPoll(t *testing.T) {
+	te := newTestEnv(t)
+	ctx := context.Background()
+	var log countWriter
+	te.env.Log = slog.New(slog.NewTextHandler(&log, nil))
+	te.svc.log = te.env.Log
+	var runs atomic.Int64
+	te.svc.Register("test.claim", func(context.Context, core.JobHandle) error {
+		runs.Add(1)
+		return nil
+	}, core.JobOptions{})
+	if _, err := te.env.DB.Writer().Exec(`CREATE TRIGGER full BEFORE UPDATE ON jobs WHEN NEW.state = 'running'
+		BEGIN SELECT RAISE(FAIL, 'database or disk is full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	id, err := te.svc.Enqueue(ctx, "test.claim", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	te.start(t)
+	waitUntil(t, "a failed claim", func() bool { return log.n.Load() > 0 })
+	time.Sleep(10 * pollInterval)
+	if n := log.n.Load(); n > 20 {
+		t.Errorf("%d tries within about 10 poll intervals", n)
+	}
+	if _, err := te.env.DB.Writer().Exec(`DROP TRIGGER full`); err != nil {
+		t.Fatal(err)
+	}
+	if j := te.wait(t, id); j.State != core.JobSucceeded || runs.Load() != 1 {
+		t.Fatalf("%s after %d runs, want one success once the database takes writes again", j.State, runs.Load())
+	}
+}
+
+// countWriter counts the log lines that report a failed claim.
+type countWriter struct{ n atomic.Int64 }
+
+func (w *countWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), "jobs: claim") {
+		w.n.Add(1)
+	}
+	return len(p), nil
 }

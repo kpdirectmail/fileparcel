@@ -309,7 +309,15 @@ func copyDocs(src, dst string) error {
 	// create entries there. A symlink it puts at a known name between the
 	// removal and the creation would send the files, and the chmod, elsewhere.
 	_ = os.RemoveAll(dst + ".new") // left by an interrupted upgrade before v6
-	tmp, err := os.MkdirTemp(filepath.Dir(dst), "."+filepath.Base(dst)+".new*")
+	prefix := "." + filepath.Base(dst) + ".new"
+	if entries, err := os.ReadDir(filepath.Dir(dst)); err == nil {
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), prefix) { // since v6
+				_ = os.RemoveAll(filepath.Join(filepath.Dir(dst), e.Name()))
+			}
+		}
+	}
+	tmp, err := os.MkdirTemp(filepath.Dir(dst), prefix+"*")
 	if err != nil {
 		return err
 	}

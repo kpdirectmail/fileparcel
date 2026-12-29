@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"fileparcel/internal/core"
@@ -532,68 +533,78 @@ func (o *op) fillPaths(rows []*nodeRow) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	idx := map[string]*nodeRow{}
-	var list []string
-	for _, r := range rows {
-		if _, dup := idx[r.ID]; !dup {
-			list = append(list, r.ID)
-		}
-		idx[r.ID] = r
+	list := make([]string, len(rows))
+	for i, r := range rows {
+		list[i] = r.ID
 	}
-	type seg struct {
-		name    string
-		root    bool
-		granted bool
-	}
-	chains := map[string][]seg{} // start → segments from the node up to the root
-	gcond, gargs := o.grantCond("g")
-	q := `WITH RECURSIVE anc(start, id, parent_id, name, depth) AS (
-			SELECT id, id, parent_id, name, 0 FROM nodes WHERE id IN (` + placeholders(len(list)) + `)
-			UNION ALL
-			SELECT anc.start, n.id, n.parent_id, n.name, anc.depth + 1 FROM nodes n JOIN anc ON n.id = anc.parent_id
-		)
-		SELECT anc.start, anc.name, anc.parent_id IS NULL,
-			EXISTS(SELECT 1 FROM node_grants g WHERE g.node_id = anc.id AND ` + gcond + `)
-		FROM anc ORDER BY anc.start, anc.depth`
-	args := append(anyArgs(list), gargs...)
-	rs, err := o.q.QueryContext(o.ctx, q, args...)
+	anc, err := o.ancestors(list)
 	if err != nil {
 		return err
 	}
-	for rs.Next() {
-		var start string
-		var s seg
-		if err := rs.Scan(&start, &s.name, &s.root, &s.granted); err != nil {
-			rs.Close()
-			return err
-		}
-		chains[start] = append(chains[start], s)
-	}
-	rs.Close()
-	if err := rs.Err(); err != nil {
-		return err
-	}
 	for _, r := range rows {
-		chain := chains[r.ID]
-		spaceVisible := o.a.spacePerm(r.spaceKind, r.spaceOwner, r.spaceGroup) >= core.PermView || o.a.adminOK
-		top := len(chain) - 1 // index of the highest visible segment
-		if !spaceVisible {
-			top = 0
-			for i := len(chain) - 1; i >= 0; i-- {
-				if chain[i].granted {
-					top = i
-					break
-				}
-			}
-		}
-		var parts []string
-		for i := top; i >= 0; i-- {
-			if chain[i].root {
-				continue
-			}
-			parts = append(parts, chain[i].name)
-		}
-		r.Path = "/" + strings.Join(parts, "/")
+		r.Path = anc.path(r.ID, o.a.spacePerm(r.spaceKind, r.spaceOwner, r.spaceGroup) >= core.PermView || o.a.adminOK)
 	}
 	return nil
+}
+
+// ancestorSet holds nodes and all folders above them, by id.
+type ancestorSet map[string]ancestor
+
+type ancestor struct {
+	name    string
+	parent  string // "" for the root folder of a space
+	granted bool   // the actor has a grant on it
+}
+
+// ancestors loads the nodes of list and every folder above them. Each folder
+// is read once, however many of the nodes lie below it: with one chain per
+// node, a search with many hits in a very deep tree took seconds.
+func (o *op) ancestors(list []string) (ancestorSet, error) {
+	gcond, gargs := o.grantCond("g")
+	rs, err := o.q.QueryContext(o.ctx, `WITH RECURSIVE anc(id, parent_id, name) AS (
+			SELECT id, parent_id, name FROM nodes WHERE id IN (`+placeholders(len(list))+`)
+			UNION
+			SELECT n.id, n.parent_id, n.name FROM nodes n JOIN anc ON n.id = anc.parent_id
+		)
+		SELECT anc.id, COALESCE(anc.parent_id, ''), anc.name,
+			EXISTS(SELECT 1 FROM node_grants g WHERE g.node_id = anc.id AND `+gcond+`)
+		FROM anc`, append(anyArgs(list), gargs...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rs.Close()
+	set := ancestorSet{}
+	for rs.Next() {
+		var id string
+		var a ancestor
+		if err := rs.Scan(&id, &a.parent, &a.name, &a.granted); err != nil {
+			return nil, err
+		}
+		set[id] = a
+	}
+	return set, rs.Err()
+}
+
+// path returns the path of node id: from the space root when the whole space
+// is visible, otherwise from the highest ancestor with a grant (just the
+// name when there is none).
+func (set ancestorSet) path(id string, whole bool) string {
+	var parts []string // from the node up, without the root folder
+	top := 1           // how many of them are visible
+	for {
+		a, ok := set[id]
+		if !ok {
+			break
+		}
+		if a.parent != "" {
+			parts = append(parts, a.name)
+		}
+		if whole || a.granted {
+			top = len(parts)
+		}
+		id = a.parent
+	}
+	parts = parts[:min(top, len(parts))]
+	slices.Reverse(parts)
+	return "/" + strings.Join(parts, "/")
 }

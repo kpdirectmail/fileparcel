@@ -223,6 +223,44 @@ func WithRecheck(ctx context.Context, f func(context.Context) error) context.Con
 	return context.WithValue(ctx, recheckKey{}, f)
 }
 
+// Recheck asks what WithRecheck stored (nil without it).
+func Recheck(ctx context.Context) error {
+	if f, ok := ctx.Value(recheckKey{}).(func(context.Context) error); ok {
+		return f(ctx)
+	}
+	return nil
+}
+
+// CheckedBody is a body that is not JSON (Decode), of size bytes (-1 =
+// unknown), for a request that takes effect with its end: before the last of
+// it is handed out, check is asked whether the request may still be made. Its
+// error is the error of the read.
+func CheckedBody(body io.Reader, size int64, check func() error) io.Reader {
+	return &checkedBody{r: body, left: size, check: check}
+}
+
+type checkedBody struct {
+	r     io.Reader
+	left  int64 // < 0: the end is where r says
+	check func() error
+	err   error // of check
+}
+
+func (b *checkedBody) Read(p []byte) (int, error) {
+	if b.err != nil {
+		return 0, b.err
+	}
+	n, err := b.r.Read(p)
+	last := b.left > 0 && int64(n) >= b.left
+	b.left -= int64(n)
+	if last || err == io.EOF {
+		if b.err = b.check(); b.err != nil {
+			return 0, b.err
+		}
+	}
+	return n, err
+}
+
 // Decode reads a JSON request body into a T (DisallowUnknownFields, single
 // value). max <= 0 means DefaultMaxBody. An empty body yields the zero T.
 // Errors are *core.Error: 422 invalid (bad JSON, unknown field, wrong type,
@@ -246,10 +284,8 @@ func Decode[T any](r *http.Request, max int64) (T, error) {
 	if int64(len(data)) > max {
 		return v, core.ErrTooLarge
 	}
-	if f, ok := r.Context().Value(recheckKey{}).(func(context.Context) error); ok {
-		if err := f(r.Context()); err != nil {
-			return v, err
-		}
+	if err := Recheck(r.Context()); err != nil {
+		return v, err
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
 		return v, nil
@@ -259,6 +295,9 @@ func Decode[T any](r *http.Request, max int64) (T, error) {
 		if err != nil || (mt != "application/json" && !strings.HasSuffix(mt, "+json")) {
 			return v, core.Invalid("", "expected Content-Type: application/json")
 		}
+	}
+	if err := checkDeclared(&v, data); err != nil {
+		return v, err
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()

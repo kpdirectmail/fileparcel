@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	pmdns "github.com/pion/mdns/v2"
+	"golang.org/x/net/bpf"
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
 
@@ -50,8 +52,9 @@ func newBuiltinBackend(log *slog.Logger, emit func(backendEvent)) *builtinBacken
 func (b *builtinBackend) kind() string { return BackendBuiltin }
 
 // listenMulticast opens the IPv4 and IPv6 mDNS sockets (either may fail;
-// at least one is required).
-func listenMulticast(ctx context.Context) (*ipv4.PacketConn, *ipv6.PacketConn, error) {
+// at least one is required). Where the system has socket filters (Linux),
+// they ignore packets from outside the links of ifaces (onLinkFilter).
+func (b *builtinBackend) listenMulticast(ctx context.Context, ifaces []net.Interface) (*ipv4.PacketConn, *ipv6.PacketConn, error) {
 	lc := net.ListenConfig{Control: reusePort}
 	var (
 		p4   *ipv4.PacketConn
@@ -71,7 +74,25 @@ func listenMulticast(ctx context.Context) (*ipv4.PacketConn, *ipv6.PacketConn, e
 	if p4 == nil && p6 == nil {
 		return nil, nil, fmt.Errorf("listening on UDP %d: %w", mdnsPort, errors.Join(errs...))
 	}
+	prefixes := linkPrefixes(ifaces)
+	if p4 != nil {
+		b.filter(false, prefixes, p4.SetBPF)
+	}
+	if p6 != nil {
+		b.filter(true, prefixes, p6.SetBPF)
+	}
 	return p4, p6, nil
+}
+
+// filter attaches onLinkFilter to a socket with set (SetBPF).
+func (b *builtinBackend) filter(v6 bool, prefixes []netip.Prefix, set func([]bpf.RawInstruction) error) {
+	f, err := onLinkFilter(v6, prefixes)
+	if err == nil {
+		err = set(f)
+	}
+	if err != nil {
+		b.log.Debug("mdns: packets from outside the local link are not filtered", "ipv6", v6, "err", err)
+	}
 }
 
 func closePC(p4 *ipv4.PacketConn, p6 *ipv6.PacketConn) {
@@ -117,7 +138,7 @@ func (b *builtinBackend) publish(ctx context.Context, gen uint64, p publication)
 			return errInstanceCollision
 		}
 	}
-	p4, p6, err := listenMulticast(ctx)
+	p4, p6, err := b.listenMulticast(ctx, ifaces)
 	if err != nil {
 		return err
 	}
@@ -167,7 +188,7 @@ func (b *builtinBackend) publish(ctx context.Context, gen uint64, p publication)
 // record: no other process holds our port here, and another host using our
 // target name is caught by the host probe.
 func (b *builtinBackend) probeNames(ctx context.Context, p publication, ifaces []net.Interface, logf pmdns.ServerOption) (hostTaken, instTaken bool, err error) {
-	p4, p6, err := listenMulticast(ctx)
+	p4, p6, err := b.listenMulticast(ctx, ifaces)
 	if err != nil {
 		return false, false, err
 	}

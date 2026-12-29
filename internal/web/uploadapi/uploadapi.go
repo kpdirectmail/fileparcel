@@ -14,7 +14,8 @@
 //	POST   /uploads/{id}/complete             core.UploadFileState
 //	DELETE /uploads/{id}                      204
 //
-// Body limits: JSON declarations up to 8 MiB (chunks of 1000+ entries),
+// Body limits: JSON declarations up to 8 MiB (chunks of 1000+ entries; those
+// above 1 MiB only a few at a time, mw.LargeBodies),
 // parts up to core.PartSize (the exact part length is enforced by the
 // service), small files up to uploads.SmallMax.
 //
@@ -46,6 +47,9 @@ import (
 const (
 	// MaxDeclBody bounds JSON bodies declaring files.
 	MaxDeclBody = 8 << 20
+	// maxLargeDecl bounds how many of those above httpx.DefaultMaxBody are
+	// taken at a time.
+	maxLargeDecl = 4
 	// SmallMax mirrors uploads.SmallMax (web packages do not import services).
 	SmallMax = 8 << 20
 	// MaxPartCount mirrors uploads.MaxPartCount: part numbers run from 0 to
@@ -57,12 +61,13 @@ const (
 
 // Mount registers this package's routes on the /api/v1 router.
 func Mount(api chi.Router, d *app.Deps) {
+	declBody := chi.Middlewares{mw.MaxBody(MaxDeclBody), mw.LargeBodies(maxLargeDecl)}
 	api.Group(func(r chi.Router) {
 		r.Use(mw.RequireFull, mw.RequireScope(core.ScopeFilesWrite))
-		r.With(mw.MaxBody(MaxDeclBody)).Post("/upload-batches", createBatch)
+		r.With(declBody...).Post("/upload-batches", createBatch)
 		r.Get("/upload-batches", listBatches)
 		r.Get("/upload-batches/{id}", getBatch)
-		r.With(mw.MaxBody(MaxDeclBody)).Post("/upload-batches/{id}/files", addFiles)
+		r.With(declBody...).Post("/upload-batches/{id}/files", addFiles)
 		r.With(mw.MaxBody(SmallMax)).Put("/upload-batches/{id}/small", putSmall)
 		r.Post("/upload-batches/{id}/complete", completeBatch)
 		r.Delete("/upload-batches/{id}", abortBatch)
@@ -171,7 +176,9 @@ func putSmall(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, r, core.ErrTooLarge)
 		return
 	}
-	st, err := svc.PutSmall(r.Context(), actor(r), chi.URLParam(r, "id"), ref, r.Body, r.ContentLength, sha)
+	// The file is stored with the last byte, which may come hours after the first.
+	body := httpx.CheckedBody(r.Body, r.ContentLength, func() error { return httpx.Recheck(r.Context()) })
+	st, err := svc.PutSmall(r.Context(), actor(r), chi.URLParam(r, "id"), ref, body, r.ContentLength, sha)
 	if err != nil {
 		httpx.Error(w, r, err)
 		return

@@ -182,7 +182,8 @@ certificates, blobs, backups and logs; `config edit` keeps the file's owner, and
 own (`--fix`, as root, gives them back). That account may plant symlinks in HOME, so root does not follow them out of it:
 `fileparcel.toml` and the edited copy are new files (`O_EXCL`), the lock file and, as root, the files in `logs/` are opened with
 `O_NOFOLLOW`, and `h.Chmod` (`EnsureLayout`, `doctor --fix`, the mode of `keys/master.key`) leaves alone as root what a symlink puts
-outside HOME.
+outside HOME. SQLite follows links, so as root `lockHome` refuses a HOME whose database or layout directory is a symlink, unless root
+owns the link or its target belongs to the link's owner (`checkHomeLinks`).
 Paths outside HOME are only: explicit backup copy destination, the PATH symlink, service registration files
 (systemd user unit is *linked* from `<HOME>/service`, launchd plist copied).
 
@@ -1899,7 +1900,7 @@ Stored offset of segment i = 32 + i·(S + O);   stored size = 32 + P + N·O
 | upload_batches.zip_password_enc | `upload_batches.zip_password_enc\|<id>` (the password of a protected zip upload, §8.1) |
 | settings.value (secret keys) | `settings.value\|<key>` |
 | certs/ca/ca.key.enc, client-ca.key.enc | `file\|certs/ca/<name>` |
-| certs/custom/key.pem.enc | `file\|certs/custom/key.pem` |
+| certs/custom/key.pem.enc, key.pem.next.enc (while it is being replaced) | `file\|certs/custom/<name>` |
 
 Tokens (session, PAT, invite, share, archive ticket, setup) are ≥128-bit random, so DB lookups use `SHA-256(token)` (`token_hash`).
 Recovery codes (low entropy) are stored as `MAC("recovery", user_id, normalized_code)`.

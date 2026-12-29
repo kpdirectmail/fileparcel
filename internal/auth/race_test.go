@@ -114,3 +114,41 @@ func TestChangePasswordDuringReset(t *testing.T) {
 		t.Error("the password set by the administrator was overwritten")
 	}
 }
+
+// Recovery codes asked for before the sessions were ended must not replace
+// those of the account's owner afterwards.
+func TestRecoveryCodesDuringReset(t *testing.T) {
+	sys := core.SystemPrincipal(core.ViaOffline)
+	for _, tc := range []struct {
+		name string
+		call func(s *auth.Service, p *core.Principal) ([]string, error)
+		used string
+	}{
+		{"new codes", func(s *auth.Service, p *core.Principal) ([]string, error) {
+			return s.RegenerateRecovery(context.Background(), p)
+		}, ""},
+		{"first codes", func(s *auth.Service, p *core.Principal) ([]string, error) {
+			return s.EnsureRecoveryCodes(context.Background(), p)
+		}, `DELETE FROM recovery_codes`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := authtest.New(t)
+			u := e.AddUser(t, "alice", pw, core.RoleMember)
+			p := elevated(e, authenticate(t, e, login(t, e, "alice", pw).Token))
+			enrollTOTP(t, e, "alice")
+			if tc.used != "" {
+				if _, err := e.DB.Exec(context.Background(), tc.used); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s := slowAuth(t, e, func() {
+				if err := e.Auth.AdminSetPassword(context.Background(), sys, u.ID, otherPW, false); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if codes, err := tc.call(s, p); !isCode(err, core.ErrUnauthorized) {
+				t.Errorf("%d codes, err = %v, want unauthorized", len(codes), err)
+			}
+		})
+	}
+}

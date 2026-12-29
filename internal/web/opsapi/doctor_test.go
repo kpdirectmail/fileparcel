@@ -685,6 +685,30 @@ func TestDoctorBackupSpace(t *testing.T) {
 	}
 }
 
+// Backups that exist only on the disk of the files: said, but no warning.
+func TestDoctorBackupSecondCopy(t *testing.T) {
+	te := newTestEnv(t, app.ModeNetwork)
+	made := []core.Backup{{ID: "bak_1", State: core.BackupReady, CreatedAt: te.now.Add(-time.Hour)}}
+	for _, tt := range []struct {
+		what     string
+		copyTo   string
+		sameDisk bool
+		items    []core.Backup
+		want     bool
+	}{
+		{"no copy", "", false, made, true},
+		{"a copy on the same disk", "/home/anna/copies", true, made, true},
+		{"a copy on another disk", "/mnt/usb", false, made, false},
+		{"no backup yet", "", false, nil, false},
+	} {
+		te.backups.config.CopyTo, te.backups.config.CopySameDisk, te.backups.items = tt.copyTo, tt.sameDisk, tt.items
+		c := te.doctor("").find("backup.copy")
+		if (c != nil) != tt.want || c != nil && (c.Status != CheckInfo || c.Hint == "" || c.Link == "") {
+			t.Errorf("%s: %+v", tt.what, c)
+		}
+	}
+}
+
 // A status that cannot be read never counts as "uses 2FA".
 func TestDoctorAdmin2FAUnreadable(t *testing.T) {
 	te := newTestEnv(t, app.ModeNetwork)

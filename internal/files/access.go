@@ -258,60 +258,17 @@ func (o *op) spaceRoot(spaceID string) (*nodeRow, error) {
 // whole space, otherwise from the highest ancestor granted to the caller
 // (the rule of fillPaths, which knows only the caller's own spaces).
 func (o *op) nodePaths(rows []*nodeRow, whole func(*nodeRow) bool) error {
-	gcond, gargs := o.grantCond("g")
 	for chunk := range slices.Chunk(rows, nodeChunk) {
 		list := make([]string, len(chunk))
 		for i, r := range chunk {
 			list[i] = r.ID
 		}
-		type seg struct {
-			name          string
-			root, granted bool
-		}
-		chains := map[string][]seg{} // start → segments from the node up to the root
-		rs, err := o.q.QueryContext(o.ctx, `WITH RECURSIVE anc(start, id, parent_id, name, depth) AS (
-				SELECT id, id, parent_id, name, 0 FROM nodes WHERE id IN (`+placeholders(len(list))+`)
-				UNION ALL
-				SELECT anc.start, n.id, n.parent_id, n.name, anc.depth + 1 FROM nodes n JOIN anc ON n.id = anc.parent_id
-			)
-			SELECT anc.start, anc.name, anc.parent_id IS NULL,
-				EXISTS(SELECT 1 FROM node_grants g WHERE g.node_id = anc.id AND `+gcond+`)
-			FROM anc ORDER BY anc.start, anc.depth`, append(anyArgs(list), gargs...)...)
+		anc, err := o.ancestors(list)
 		if err != nil {
 			return err
 		}
-		for rs.Next() {
-			var start string
-			var s seg
-			if err := rs.Scan(&start, &s.name, &s.root, &s.granted); err != nil {
-				rs.Close()
-				return err
-			}
-			chains[start] = append(chains[start], s)
-		}
-		rs.Close()
-		if err := rs.Err(); err != nil {
-			return err
-		}
 		for _, r := range chunk {
-			chain := chains[r.ID]
-			top := len(chain) - 1 // index of the highest visible segment
-			if !whole(r) {
-				top = 0
-				for i := len(chain) - 1; i >= 0; i-- {
-					if chain[i].granted {
-						top = i
-						break
-					}
-				}
-			}
-			var parts []string
-			for i := top; i >= 0; i-- {
-				if !chain[i].root {
-					parts = append(parts, chain[i].name)
-				}
-			}
-			r.Path = "/" + strings.Join(parts, "/")
+			r.Path = anc.path(r.ID, whole(r))
 		}
 	}
 	return nil

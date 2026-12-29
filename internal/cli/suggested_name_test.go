@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,6 +38,28 @@ func TestSuggestedFileNames(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(dir, ".bash_profile")); err == nil {
 			t.Errorf("%v: wrote .bash_profile", args)
+		}
+	}
+}
+
+// A file downloaded by its id is not saved under a dot name its uploader
+// chose, unless the local name was given.
+func TestGetByIDIsNoDotFile(t *testing.T) {
+	f := newFakeAPI(t)
+	id := f.addFile(f.myRoot(), ".bash_profile", []byte("echo hi"))
+	dir := t.TempDir()
+	t.Chdir(dir)
+	saved := filepath.Join(dir, ".bash_profile")
+	for _, args := range [][]string{{id}, {id, dir}, {id, "."}} {
+		res := f.run(t, "", append([]string{"files", "get"}, args...)...)
+		if res.code == 0 || fileExists(saved) || !strings.Contains(res.stderr, "hint: name the local file") {
+			t.Errorf("get %v: %+v", args, res)
+		}
+	}
+	for _, args := range [][]string{{id, "-"}, {id, saved}, {"/My files/.bash_profile", dir}, {id, "profile.txt"}} {
+		os.Remove(saved)
+		if res := f.run(t, "", append([]string{"files", "get"}, args...)...); res.code != 0 {
+			t.Errorf("get %v: %+v", args, res)
 		}
 	}
 }

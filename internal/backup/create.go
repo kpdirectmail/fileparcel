@@ -559,10 +559,9 @@ func (s *Service) writeArchive(ctx context.Context, hdr Header, name string, pla
 	if err != nil {
 		return nil, err
 	}
-	for _, cf := range certFiles {
-		if _, err := aw.addFile(prefixCerts+cf, filepath.Join(hm.CertsDir(), filepath.FromSlash(cf)), nil); err != nil {
-			return nil, fmt.Errorf("add certificate file: %w", err)
-		}
+	certCount, err := addCertFiles(aw, hm.CertsDir(), certFiles)
+	if err != nil {
+		return nil, fmt.Errorf("add certificate file: %w", err)
 	}
 	// Every member that belongs to the key material is in the archive now.
 	// Belt and braces for a key service that does not support the hold
@@ -581,7 +580,7 @@ func (s *Service) writeArchive(ctx context.Context, hdr Header, name string, pla
 
 	m := &Manifest{Header: hdr}
 	m.Counts.DBSize = dbSize
-	m.Counts.CertFiles = len(certFiles)
+	m.Counts.CertFiles = certCount
 	if h != nil && len(blobs) > 0 {
 		h.Progress(done, total, fmt.Sprintf("%d files", len(blobs)))
 	}
@@ -828,6 +827,25 @@ func listKeyFiles(dir string) ([]string, error) {
 		return nil, core.Errorf(core.ErrUnavailable, "the master key file is missing (keys/master.key); initialise the server first")
 	}
 	return out, nil
+}
+
+// addCertFiles adds the listed files of certs/ and returns how many are in
+// the archive. A file that is gone since the listing is left out: a renewal
+// at the same time removes its temporary and lock files, and that must not
+// cost the whole backup.
+func addCertFiles(aw *archiveWriter, dir string, list []string) (int, error) {
+	n := 0
+	for _, cf := range list {
+		_, err := aw.addFile(prefixCerts+cf, filepath.Join(dir, filepath.FromSlash(cf)), nil)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
 }
 
 // listCertFiles returns every regular file below certs/ (slash-separated,

@@ -237,7 +237,10 @@ func (d *lcDoctor) checkPerms() {
 		for _, lm := range lcLayoutModes {
 			p := d.h.Path(lm.rel)
 			if fi, serr := os.Stat(p); err == nil && lm.rel != "" && serr == nil && fi.Mode().Perm() != lm.mode {
-				err = fmt.Errorf("%s: %w", p, home.ErrOutside) // root left it alone
+				if err = d.h.Chmod(p, lm.mode); err == nil { // else root left it alone
+					err = errors.New("the file system does not keep the mode (NTFS, FAT and network drives have none)")
+				}
+				err = fmt.Errorf("%s: %w", p, err)
 			}
 		}
 		for _, p := range loose {

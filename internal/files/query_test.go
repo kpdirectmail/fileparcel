@@ -607,3 +607,57 @@ func TestSpacesAndSysHelpers(t *testing.T) {
 		t.Fatalf("size mismatch: %v", err)
 	}
 }
+
+// Paths of many hits that share their folders: each folder is read once, and
+// whoever sees only a part of the tree gets no name above it.
+func TestSearchPathsShareFolders(t *testing.T) {
+	e := newEnv(t)
+	anna, ben := e.user("anna", core.RoleMember), e.user("ben", core.RoleMember)
+	cur, shared := anna.rootID, ""
+	for i := range 300 {
+		n := e.mkdir(anna, cur, fmt.Sprintf("d%d", i))
+		if cur = n.ID; i == 297 {
+			shared = n.ID
+		}
+	}
+	for i := range 100 {
+		e.mkdir(anna, cur, fmt.Sprintf("needle%d", i))
+	}
+	e.mkdir(anna, anna.rootID, "needle top")
+	e.grant(anna, shared, core.SubjectUser, ben.UserID, core.GrantViewer)
+
+	err := e.svc.write(e.ctx, anna.Principal, func(o *op) error {
+		set, err := o.ancestors([]string{cur, shared, cur})
+		if err != nil {
+			return err
+		}
+		if len(set) != 301 { // 300 folders and the root
+			t.Errorf("%d folders read, want 301", len(set))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		u          *user
+		n          int
+		start, end string
+	}{{anna, 101, "/d0/d1/d2/", "/d297/d298/d299/"}, {ben, 100, "/d297/d298/d299/", "/d297/d298/d299/"}} {
+		page, err := e.svc.Search(e.ctx, tt.u.Principal, core.SearchQuery{Q: "needle", PageReq: core.PageReq{Limit: 200}})
+		if err != nil || len(page.Items) != tt.n {
+			t.Fatalf("%s: %d hits, %v", tt.u.Username, len(page.Items), err)
+		}
+		for _, n := range page.Items {
+			if n.Name == "needle top" {
+				if n.Path != "/needle top" {
+					t.Errorf("%s: path %q", tt.u.Username, n.Path)
+				}
+				continue
+			}
+			if !strings.HasPrefix(n.Path, tt.start) || !strings.HasSuffix(n.Path, tt.end+n.Name) {
+				t.Errorf("%s: path %q", tt.u.Username, n.Path)
+			}
+		}
+	}
+}

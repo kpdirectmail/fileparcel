@@ -234,13 +234,15 @@ function writeError(err) {
 
 /**
  * The toast after a write: an entry left in "error" (e.g. FileParcel stopped serving but tailscaled kept its entry) is a
- * warning with the entry's message; "stopped" means stored while the server does not run.
+ * warning with the entry's message, and so is one Tailscale does not publish (port taken, Tailscale not reachable);
+ * "stopped" means stored while the server does not run.
  * @param {any} e the IngressEntry the write answered
  * @param {string} done the success text
  */
 function announce(e, done) {
   if (e?.state === 'error') toast.warning(e.message || 'Tailscale reported an error.');
   else if (e?.state === 'stopped') toast.success('Saved. FileParcel publishes it on Tailscale when the server starts.');
+  else if (['drift', 'conflict', 'paused', 'unavailable'].includes(String(e?.state || ''))) toast.warning(e.message || 'Saved, but Tailscale does not publish it.');
   else toast.success(done);
 }
 
@@ -271,8 +273,9 @@ function statusButtons(env, kind, errSlot) {
     onClick: async () => {
       replace(errSlot);
       try {
-        env.done(await api.post('/admin/network/tailscale/reapply', {}), kind);
-        toast.success('Written to Tailscale again');
+        const st = await api.post('/admin/network/tailscale/reapply', {});
+        env.done(st, kind);
+        announce(st?.[kind], 'Written to Tailscale again');
       } catch (err) {
         replace(errSlot, writeError(err));
       }

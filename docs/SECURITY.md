@@ -98,7 +98,8 @@ an adversary with far more bandwidth than the server.
   proxy, and a proxy on the same machine connects from loopback, which is always allowed.
 - The HTTP port only redirects (and answers ACME HTTP-01 challenges); it never serves content.
 - mDNS publishes only the `.local` name and an `_https._tcp` service on LAN/Wi-Fi interfaces, never on VPNs
-  or container bridges (ZeroTier only on request).
+  or container bridges (ZeroTier only on request). On Linux the built-in responder (used when Avahi is not
+  running) ignores packets from outside the local network.
 
 ### Transport security
 
@@ -116,7 +117,7 @@ an adversary with far more bandwidth than the server.
 - `Strict-Transport-Security` only when the served certificate is publicly trusted (`tls.hsts = auto`),
   avoiding HSTS lock-outs on local-CA names.
 - **Optional mTLS** with a separate client CA; certificates are checked against the database on every
-  request (immediate revocation); share links, `/trust` and health checks can be exempted. A certificate
+  request (a revoked one stops working at once, those of a disabled account within 30 seconds); share links, `/trust` and health checks can be exempted. A certificate
   admits a device, not an account (see the residual risks).
 
 ### Authentication
@@ -155,7 +156,8 @@ an adversary with far more bandwidth than the server.
   its SHA-256 is stored. Rotated on sign-in completion, elevation and password change (fixation-safe).
   Idle timeout and absolute lifetime; password changes revoke other sessions; users can revoke sessions.
   A client may take minutes to send a request, so the session or token, the account's status and its role are
-  checked again once the JSON body is complete, and inside the transaction that adds a token, a passkey or an
+  checked again once the body is complete (JSON, small files and backup imports; a large file is completed by a
+  request of its own), and inside the transaction that adds a token, a passkey or an
   authenticator app. Restoring a backup ends every session.
   API tokens are independent of the password: the password form offers to cancel them with it.
 - Browser cookie `__Host-fp_browser`: 256-bit random, `Secure`, `HttpOnly`, `SameSite=Strict`, 180 days, only
@@ -201,6 +203,9 @@ an adversary with far more bandwidth than the server.
   per-file (a zip-mode upload is checked as the one file it becomes) and total quotas and charged to the
   owner's quota. A random visitor cookie (`__Host-fp_uv_<last 8 of share id>`, 31 days, no identity) binds
   each upload batch to the browser that opened it, so one visitor cannot read or cancel another's upload.
+  The link is looked up again when the last byte of a small file arrives. The entries of an upload list are counted
+  (at most 5000) before the list is read into memory, and only four lists above 1 MiB are taken at a time from
+  visitors, and four from signed-in users; others get 429 after 5 seconds.
 
 ### Web application hardening
 
@@ -271,7 +276,10 @@ overwritten before deletion on purge.
   account to delete from `installed.json`, which that account can write. An admin command run as root
   with the server stopped gives what it wrote back to that account the same way the installer does:
   a walk that never follows a symlink and leaves `bin/` and `uninstall.sh` to root. It writes no
-  configuration, log or lock file through a symlink, and changes no mode outside HOME.
+  configuration, log or lock file through a symlink, and changes no mode outside HOME. When the database or a
+  directory of HOME is itself a symlink, root refuses to work with the home unless root owns the link or what it
+  leads to belongs to the account that made it. If you moved a directory to another disk and get this message,
+  make the link root's: `sudo chown -h root <link>`.
 - The Docker image is distroless (no shell), runs as uid 65532, and the compose file uses a read-only root
   file system, drops all capabilities and sets `no-new-privileges`.
 - The installer never modifies the firewall or anything outside the installation directory except what it

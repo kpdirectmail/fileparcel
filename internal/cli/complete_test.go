@@ -379,7 +379,8 @@ func TestCompletionPlaceholdersKnown(t *testing.T) {
 // bashSession loads a completion script into bash without a terminal: line
 // does what readline does with the candidates (it inserts what they have in
 // common as it is) for "fileparcel files get <word><Tab>" and prints the new
-// line. The shell function fileparcel answers "__complete" with the file
+// line; with ignorecase set, like completion-ignore-case in ~/.inputrc. The
+// shell function fileparcel answers "__complete" with the file
 // answer and notes the last argument it got in the file asked.
 const bashSession = `
 _get_comp_words_by_ref() { words=("${COMP_WORDS[@]}"); cword=$COMP_CWORD; cur=${COMP_WORDS[COMP_CWORD]}; }
@@ -392,9 +393,11 @@ for tab in 1 2; do
     __start_fileparcel
     ((${#COMPREPLY[*]})) || break
     word=${COMPREPLY[0]}
+    if [[ -n $ignorecase ]]; then shopt -s nocasematch; fi
     for c in "${COMPREPLY[@]}"; do
         while [[ $c != "$word"* ]]; do word=${word%?}; done
     done
+    shopt -u nocasematch
 done
 printf '%s' "$word"
 `
@@ -455,6 +458,99 @@ func TestCompletionBashQuotesFileNames(t *testing.T) {
 			}
 			asked, _ := os.ReadFile(filepath.Join(dir, "asked"))
 			if want := tc.folder + "\n" + tc.asked + "\n"; string(asked) != want {
+				t.Errorf("asked for %q, want %q", asked, want)
+			}
+		})
+	}
+}
+
+// With "set completion-ignore-case on" in ~/.inputrc readline finds the common
+// part without regard to case (and, with completion-map-case, to "-" or "_"):
+// what a script of an earlier version gets must not have shell syntax in
+// common that way either.
+func TestCompletionOldBashScriptIgnoringCase(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash")
+	}
+	f := newFakeAPI(t)
+	addUserRoutes(f)
+	for _, n := range []string{"A$(touch pwned)1.txt", "a$(touch pwned)2.txt"} {
+		f.addFile(f.teamRoot(), n, []byte("a"))
+	}
+	home := f.socketHome(t)
+	var old strings.Builder
+	root := &cobra.Command{Use: "fileparcel"}
+	if err := root.GenBashCompletionV2(&old, true); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	answer := runArgs(t, "", "__complete", "--home", home, "files", "get", "/Team/Design/").stdout
+	for n, s := range map[string]string{"script": old.String(), "answer": answer} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(bash, "--norc", "--noprofile", "-c", bashSession, "bash", "/Team/Design/")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "dir="+dir, "ignorecase=1", "LC_ALL=C.UTF-8")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pwned")); err == nil {
+		t.Error("completing a path ran a command taken from a file name")
+	}
+	if string(out) != "/Team/Design/" {
+		t.Errorf("the line became %q", out)
+	}
+	for _, n := range []string{"A$(touch pwned)1.txt", "a$(touch pwned)2.txt"} {
+		if !strings.Contains(answer, "_activeHelp_ /Team/Design/"+n+"\n") {
+			t.Errorf("%s is not listed:\n%s", n, answer)
+		}
+	}
+}
+
+// The fish script evaluates the arguments before the one that is completed:
+// a file name that was completed before must not run there. Before fish 4.0
+// commandline has no --tokens-raw.
+func TestCompletionFishQuotesArguments(t *testing.T) {
+	script := runArgs(t, "", "completion", "fish").stdout
+	if !strings.Contains(script, "commandline --tokens-raw -pc") {
+		t.Error("the script evaluates arguments without their quoting")
+	}
+	fish, err := exec.LookPath("fish")
+	if err != nil {
+		t.Skip("no fish")
+	}
+	for name, old := range map[string]string{"fish 4": "", "fish 3": `function commandline
+    contains -- --tokens-raw $argv; and return 2
+    builtin commandline $argv
+end`} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for n, s := range map[string]string{"script": script, "session": `
+function fileparcel; printf '%s\n' $argv >> asked; echo ':4'; end
+source script
+` + old + `
+complete -C 'fileparcel files mv /Team/\$\(touch\ pwned\)1.txt \'/My files/(touch pwned)\' --home ~/fp /Team/'
+`} {
+				if err := os.WriteFile(filepath.Join(dir, n), []byte(s), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command(fish, "--no-config", "session")
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "HOME="+dir)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%v %s", err, out)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "pwned")); err == nil {
+				t.Error("completing a path ran a command taken from a file name")
+			}
+			asked, _ := os.ReadFile(filepath.Join(dir, "asked"))
+			want := "__complete\nfiles\nmv\n/Team/$(touch pwned)1.txt\n/My files/(touch pwned)\n--home\n" + dir + "/fp\n/Team/\n"
+			if string(asked) != want {
 				t.Errorf("asked for %q, want %q", asked, want)
 			}
 		})

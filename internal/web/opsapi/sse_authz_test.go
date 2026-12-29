@@ -102,10 +102,14 @@ func TestSSEDeliverable(t *testing.T) {
 
 // An API token receives what the routes about the same things show it: who
 // opened a link (address, browser, title) needs the shares scope, as
-// GET /shares/{id}/log does, and uploads need one of the files scopes.
+// GET /shares/{id}/log does, and uploads and their jobs, which name files,
+// need one of the files scopes.
 func TestSSETokenScopes(t *testing.T) {
 	access := events.Event{Topic: events.TopicShareAccessed, UserID: "usr_nora", Data: core.ShareAccessedEvent{User: "usr_nora"}}
 	batch := events.Event{Topic: events.TopicUploadBatchDone, UserID: "usr_nora", Data: core.UploadBatchEvent{User: "usr_nora"}}
+	job := func(kind string) events.Event {
+		return events.Event{Topic: events.TopicJobDone, UserID: "usr_nora", Data: core.JobEvent{Job: &core.Job{Kind: kind}, User: "usr_nora"}}
+	}
 	for _, tt := range []struct {
 		scopes        []string // nil: a session
 		access, batch bool
@@ -125,6 +129,12 @@ func TestSSETokenScopes(t *testing.T) {
 		}
 		if got := deliverable(p, batch); got != tt.batch {
 			t.Errorf("scopes %v: upload.batch_done delivered: %v", tt.scopes, got)
+		}
+		if got := deliverable(p, job(core.JobUploadZip)); got != tt.batch {
+			t.Errorf("scopes %v: the job of an upload delivered: %v", tt.scopes, got)
+		}
+		if !deliverable(p, job(core.JobBackupCreate)) {
+			t.Errorf("scopes %v: own backup job not delivered", tt.scopes)
 		}
 	}
 }

@@ -3,6 +3,68 @@
 What changed in each version, newest first. To upgrade, see
 [Upgrade to a new version](docs/INSTALL.md#upgrade-to-a-new-version).
 
+## v7 (2026-12-30)
+
+A second security release, right after v6. The changes of v6 were reviewed by fresh eyes, and so were the parts that v6 hardly touched:
+certificates, the network, background jobs and the web pages. Again nobody could get in without signing in; about 30 smaller faults are
+fixed. **Please upgrade, above all when you give people links to upload files, or use the fish shell.** Your files, accounts and settings
+stay as they are, and the database is not changed.
+
+### Read this before you upgrade
+
+- **Did you set up Tab completion in fish?** Save the completion script again after the upgrade
+  ([how](docs/COMMANDS.md#shell-completion)). The old script stays unsafe until you do.
+
+### New
+
+- `fileparcel doctor` and Admin → System say when your backups exist only on the disk that also holds your files, and how to
+  keep a second copy.
+- `uninstall --purge` names files that FileParcel did not make before it deletes them with the rest. Until now, a document of your own in
+  the FileParcel folder was deleted without a word.
+
+### Fixed: links for uploads
+
+- **One message could use up the memory of the server.** Someone with an upload link could send a list of millions of empty entries, or
+  many long lists at once, and make the server take more than 1 GB. Such lists are now counted first, and only a few long ones are taken
+  at a time.
+- An upload that was held open could still be stored after the link was disabled or got a password. The same goes for an account that was
+  disabled, and for the import of a backup.
+- Downloading all but the first byte of a file left no trace in the access log of a link, nor in the audit log. It does now.
+- The access log of a link was not always cut to its newest 50,000 entries when several links were in use.
+
+### Fixed: the command line
+
+- **The name of a file could still run a command on your computer** in the fish shell, and in Bash with a completion script from before v6
+  that ignores upper and lower case. v6 fixed this only for Bash.
+- `fileparcel files get` with the id of a file no longer saves it under a name like `.bash_profile` that somebody else chose. Give the
+  local name if you want that.
+- On system installations, `sudo fileparcel …` refuses to follow a link that the service account put in place of the database or a folder.
+  If you moved a folder to another disk yourself and get this message, it tells you the command that settles it.
+- With `--json` and in the help of the Tab key, text from a server could still control the terminal.
+
+### Fixed: certificates and network
+
+- When replacing your own certificate failed half-way (disk full, power cut), the old key was lost and the certificate no longer worked.
+- A certificate with a key that browsers cannot use is refused, instead of breaking every connection.
+- The built-in name service (used where Avahi is not running) answered requests from any network, and could be misused to flood others.
+- A new entry in the deny list could take seconds to work when Tailscale did not answer.
+- On a server published with the TCP mode of Funnel, a user of the same computer could forge the address in the logs.
+
+### Fixed: files, backups and jobs
+
+- A certificate renewal at the wrong moment made a backup fail.
+- Searching in very deeply nested folders took seconds, and so did packing many files with one long name into a .zip.
+- With a full disk, a waiting job was tried again thousands of times. Canceling a job that had just finished threw away its result.
+- With *skip*, a file whose name differs from an earlier one only in upper and lower case could be left out.
+- An API token without the right for files could read the names of uploaded .zip files.
+- Recovery codes could still be replaced from a session that a password reset was ending at that moment.
+
+### Fixed: web pages
+
+- The page for access from the internet reported success also when Tailscale did not publish the entry.
+- A canceled upload could turn into a failed one; "My files" stayed visible after an account had lost it; holding `d` in the preview
+  started one download after another.
+
 ## v6 (2026-12-29)
 
 A security release. The whole program was reviewed again, this time with the eyes of an attacker: strangers on the internet,

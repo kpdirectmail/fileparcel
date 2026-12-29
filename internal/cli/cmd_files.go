@@ -770,6 +770,9 @@ streamed (not resumable). --version ID downloads an older version of a file
 					}
 					res, err = downloadArchive(ctx, cmd, c, []core.Node{*t.Node}, t.Node.Name, format, local, o)
 				default:
+					if err := checkDotFile(args[0], t.Node.Name, local); err != nil {
+						return err
+					}
 					res, err = downloadFile(ctx, cmd, c, t.Node, local, o)
 				}
 				if err != nil {

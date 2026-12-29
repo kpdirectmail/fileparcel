@@ -1487,6 +1487,58 @@ func TestUninstallPurge(t *testing.T) {
 	}
 }
 
+// --purge deletes the whole home: what FileParcel did not put there is named
+// before the confirmation and in the summary, and so is what stays behind a
+// link of which only the link is deleted.
+func TestUninstallPurgeNamesForeignFiles(t *testing.T) {
+	e := newEnv(t, "linux", 1000)
+	dir := e.dir("fp")
+	must(t, e.in.Install(context.Background(), InstallOptions{Dir: dir, Yes: true, Service: "none", NoSymlink: true}))
+	h := mustHome(t, dir)
+	const foreign, kept = "did not make", "only the link is deleted"
+	for _, p := range []string{"data/fileparcel.db-wal", "backups/a.fpbak", "backups/.b.fpbak.partial", "pre-restore-20260101-000000",
+		"fileparcel.toml.tmp"} {
+		must(t, os.WriteFile(h.Path(p), nil, 0o600))
+	}
+	must(t, e.in.Uninstall(context.Background(), UninstallOptions{Home: h, Purge: true, DryRun: true}))
+	if out := e.out.String(); strings.Contains(out, foreign) || strings.Contains(out, kept) {
+		t.Fatalf("FileParcel's own files are named as foreign:\n%s", out)
+	}
+
+	for _, p := range []string{"tax 2026.pdf", "سلام.txt", ".notes", "data/letter.odt", "backups/photos.zip"} {
+		must(t, os.WriteFile(h.Path(p), []byte("mine"), 0o600))
+	}
+	must(t, os.Mkdir(h.Path("photos"), 0o700))
+	disk := e.dir("disk")
+	must(t, os.MkdirAll(filepath.Join(disk, "ab"), 0o700))
+	must(t, os.RemoveAll(h.BlobsDir()))
+	must(t, os.Symlink(disk, h.BlobsDir()))
+	named := func(what, out string) {
+		t.Helper()
+		for _, w := range []string{foreign, `"tax 2026.pdf"`, `"سلام.txt"`, `".notes"`, `"photos/"`, `"data/letter.odt"`, `"backups/photos.zip"`,
+			kept, `"data/blobs" -> "` + disk + `"`} {
+			if !strings.Contains(out, w) {
+				t.Errorf("%s does not name %s:\n%s", what, w, out)
+			}
+		}
+	}
+	e.out.Reset()
+	must(t, e.in.Uninstall(context.Background(), UninstallOptions{Home: h, Purge: true, DryRun: true}))
+	named("the dry run", e.out.String())
+	e.errOut.Reset()
+	e.in.Prompt = &fakePrompter{interactive: true, confirms: []bool{false}}
+	if err := e.in.Uninstall(context.Background(), UninstallOptions{Home: h, Purge: true}); err == nil {
+		t.Fatal("not cancelled")
+	}
+	named("the confirmation", e.errOut.String())
+	e.out.Reset()
+	must(t, e.in.Uninstall(context.Background(), UninstallOptions{Home: h, Purge: true, Yes: true}))
+	named("the summary", e.out.String())
+	if _, err := os.Stat(filepath.Join(disk, "ab")); err != nil {
+		t.Errorf("followed the link: %v", err)
+	}
+}
+
 func TestUninstallGuards(t *testing.T) {
 	e := newEnv(t, "linux", 1000)
 	if err := e.in.Uninstall(context.Background(), UninstallOptions{Home: mustHome(t, e.dir("none")), Yes: true}); err == nil {
@@ -1965,6 +2017,22 @@ func TestBinaryInfoRunsBinary(t *testing.T) {
 	must(t, os.WriteFile(script, []byte("#!/bin/sh\necho broken >&2\nexit 3\n"), 0o755))
 	if _, err := BinaryInfo(context.Background(), script); err == nil || !strings.Contains(err.Error(), "broken") {
 		t.Fatalf("err %v", err)
+	}
+}
+
+// An upgrade that was killed while it copied docs/ leaves its copy behind;
+// the next one removes it.
+func TestCopyDocsRemovesInterruptedCopy(t *testing.T) {
+	src, home := t.TempDir(), t.TempDir()
+	must(t, os.WriteFile(filepath.Join(src, "INSTALL.md"), []byte("x"), 0o600))
+	for _, n := range []string{".docs.new123", "docs.new"} {
+		must(t, os.MkdirAll(filepath.Join(home, n, "img"), 0o700))
+	}
+	must(t, copyDocs(src, filepath.Join(home, "docs")))
+	l, err := os.ReadDir(home)
+	must(t, err)
+	if len(l) != 1 || l[0].Name() != "docs" {
+		t.Fatalf("left behind: %v", l)
 	}
 }
 

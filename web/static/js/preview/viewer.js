@@ -240,6 +240,7 @@ export function openPreview(opts) {
     if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && e.target instanceof Element && e.target.closest('.pv-text-scroll')) return;
     if (e.key === 'ArrowLeft') { e.preventDefault(); go(-1); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); go(1); }
+    else if (e.repeat) return; // a held key opens or downloads once
     else if (e.key === 'i') { e.preventDefault(); toggleInfo(); }
     else if (e.key === 'd') { e.preventDefault(); downloadBtn.click(); }
   });

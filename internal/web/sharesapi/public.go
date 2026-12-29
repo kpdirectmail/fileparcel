@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -23,12 +24,14 @@ import (
 const (
 	maxDeclBody   = 8 << 20 // upload declarations
 	smallMax      = 8 << 20 // mirrors uploads.SmallMax
+	maxLargeDecl  = 4       // declarations above httpx.DefaultMaxBody at a time
 	maxArchiveIDs = 1000
 	headerSHA256  = "X-FP-SHA256"
 )
 
 // MountRoot registers the public share routes on the root router.
 func MountRoot(r chi.Router, d *app.Deps) {
+	declBody := chi.Middlewares{mw.MaxBody(maxDeclBody), mw.LargeBodies(maxLargeDecl)}
 	r.Group(func(r chi.Router) {
 		r.Use(publicHeaders, mw.CrossOrigin, mw.MaxBody(httpx.DefaultMaxBody))
 
@@ -41,8 +44,8 @@ func MountRoot(r chi.Router, d *app.Deps) {
 			r.Post("/s/{token}/api/password", password)
 			r.Post("/s/{token}/api/archive", archive)
 			r.Get("/s/{token}/zip/{ticket}", zipDownload)
-			r.With(mw.MaxBody(maxDeclBody)).Post("/s/{token}/api/upload-batches", upCreateBatch)
-			r.With(mw.MaxBody(maxDeclBody)).Post("/s/{token}/api/upload-batches/{id}/files", upAddFiles)
+			r.With(declBody...).Post("/s/{token}/api/upload-batches", upCreateBatch)
+			r.With(declBody...).Post("/s/{token}/api/upload-batches/{id}/files", upAddFiles)
 			r.Post("/s/{token}/api/upload-batches/{id}/complete", upCompleteBatch)
 			r.Delete("/s/{token}/api/upload-batches/{id}", upAbortBatch)
 		})
@@ -394,13 +397,8 @@ func password(w http.ResponseWriter, r *http.Request) {
 
 // ---------- content ----------
 
-// firstRange reports whether a request starts at byte 0 (no Range header,
-// or a range beginning with 0): only those, and full 200 answers, count as
-// a download when the share has no download limit (for statistics).
-func firstRange(r *http.Request) bool {
-	rg := strings.TrimSpace(r.Header.Get("Range"))
-	return rg == "" || strings.HasPrefix(rg, "bytes=0-")
-}
+// starts holds the downloads and previews that are in the access logs.
+var starts httpx.Starts
 
 // download serves a file of the share (§8.2 content rules via ServeBlob).
 // Downloads need allow_download, inline previews allow_preview (or
@@ -413,8 +411,8 @@ func firstRange(r *http.Request) bool {
 // are gated by allow_preview instead. Everything else leaves as an
 // attachment and is a download: with max_downloads set every such transfer
 // counts, resumed and ranged ones included, so the limit cannot be
-// bypassed; without a limit only whole transfers (a 200, or a range
-// starting at byte 0) are counted, for statistics. Every counted transfer
+// bypassed; without a limit the later ranges of a transfer that is already
+// logged are not counted (httpx.Starts). Every counted transfer
 // is also logged, so the access log explains the counter. Exhausting the
 // limit answers 403.
 //
@@ -535,13 +533,14 @@ func (c *countedBlob) Write(p []byte) (int, error) {
 
 // commit counts and logs the transfer now that its status is known. A 200
 // sends the whole file even when a Range header asked for less (If-Range
-// mismatch, ranges ServeContent collapsed), so it is judged as a whole
-// transfer rather than by the Range header.
+// mismatch, ranges ServeContent collapsed), so the answer decides, not the
+// Range header.
 func (c *countedBlob) commit(code int) error {
 	s := c.sr.s
-	whole := code == http.StatusOK || firstRange(c.r)
+	key := strings.Join([]string{s.ID, c.node.ID, c.node.VersionID, httpx.ClientIP(c.r).String(), strconv.FormatBool(c.preview)}, "|")
+	first := starts.Log(key, code, c.Header(), time.Now())
 	counted := false
-	if !c.preview && (s.MaxDownloads != nil || whole) {
+	if !c.preview && (s.MaxDownloads != nil || first) {
 		if err := c.sr.d.Shares.CountDownload(c.r.Context(), s); err != nil {
 			if errors.Is(err, core.ErrForbidden) {
 				c.sr.record(c.r, core.AccessBlocked, c.node.ID, 0)
@@ -550,7 +549,7 @@ func (c *countedBlob) commit(code int) error {
 		}
 		counted = true
 	}
-	if counted || whole {
+	if counted || first {
 		action := core.AccessDownload
 		if c.preview {
 			action = core.AccessPreview

@@ -23,7 +23,8 @@ import (
 // restore's data/, keys/, certs/ and fileparcel.toml, a new key or
 // certificate, blobs, backups, a rotated log. So what such a command wrote
 // is given back to that account before the home lock is released
-// (lockHome), `config edit` keeps the file's owner (keepOwner), and doctor
+// (lockHome, which also refuses links that lead root out of the home:
+// checkHomeLinks), `config edit` keeps the file's owner (keepOwner), and doctor
 // reports and repairs what is left (checkOwner).
 
 // homeOwner is the account a FileParcel home belongs to (DESIGN §14.4).
@@ -96,7 +97,37 @@ func giveHomeBack(h *home.Home, o homeOwner) error {
 	return svc.ChownTree(h.Dir(), o.uid, o.gid, h.BinDir(), h.UninstallScript())
 }
 
-// lockHome takes the home lock (h.Lock). When root takes it on a home that
+// checkHomeLinks refuses a home in which a directory of the layout, or the
+// database, is a symbolic link that the home's account may have made to lead
+// root elsewhere: SQLite follows it, and root would create a database, keys,
+// certificates or backups there. A link of root's own is followed, and so is
+// one to something that belongs to the account that made it (data/ moved to
+// another disk).
+func checkHomeLinks(h *home.Home) error {
+	for _, rel := range append(home.Dirs(), "data/fileparcel.db") {
+		p := h.Path(filepath.FromSlash(rel))
+		fi, err := os.Lstat(p)
+		if err != nil || fi.Mode()&fs.ModeSymlink == 0 {
+			continue
+		}
+		uid, _, _, ok := fileOwner(fi)
+		if !ok || uid == 0 {
+			continue
+		}
+		if tfi, err := os.Stat(p); err == nil {
+			if tuid, _, _, _ := fileOwner(tfi); tuid == uid {
+				continue
+			}
+		}
+		target, _ := os.Readlink(p)
+		return &hintError{fmt.Errorf("%s is a symbolic link made by %s to %s, which does not belong to that account: root does not follow it",
+			p, lcAccountName(uid), target), "if the link is right, make it root's (sudo chown -h root " + svc.ShellQuote(p) + ") and try again"}
+	}
+	return nil
+}
+
+// lockHome takes the home lock (h.Lock); as root it first refuses links that
+// lead out of the home (checkHomeLinks). When root takes it on a home that
 // belongs to another account, the returned unlock first gives what the
 // command wrote there back to that account, still under the lock; a
 // failure is reported on stderr with the repair command. The owner is
@@ -105,6 +136,9 @@ func lockHome(h *home.Home) (unlock func(), err error) {
 	var o homeOwner
 	own := false
 	if lcGeteuid() == 0 {
+		if err := checkHomeLinks(h); err != nil {
+			return nil, err
+		}
 		o, own = lcOwnerOf(h)
 	}
 	release, err := h.Lock()

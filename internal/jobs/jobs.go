@@ -530,13 +530,18 @@ func (s *Service) Cancel(ctx context.Context, id string) error {
 	// real outcome when the job returns).
 	s.mu.Lock()
 	rj := s.running[id]
-	if rj == nil {
+	// Over already, only its result is not written yet (see finish).
+	over := rj == nil && slices.ContainsFunc(s.unsaved, func(r jobResult) bool { return r.id == id })
+	if rj == nil && !over {
 		s.canceling[id] = true
 	}
 	s.mu.Unlock()
 	if rj != nil {
 		rj.requestCancel()
 		return nil
+	}
+	if over {
+		return core.Errorf(core.ErrConflict, "job already finished")
 	}
 	defer func() {
 		s.mu.Lock()
@@ -746,7 +751,14 @@ func (s *Service) reserveLocked(def *kindDef, id, createdBy string, params json.
 	return rj
 }
 
+// release gives the worker of a finished job back and wakes the dispatcher.
 func (s *Service) release(rj *runningJob) {
+	s.unreserve(rj)
+	s.signal(s.wake)
+}
+
+// unreserve undoes reserveLocked.
+func (s *Service) unreserve(rj *runningJob) {
 	s.mu.Lock()
 	delete(s.running, rj.id)
 	if s.perKind[rj.kind]--; s.perKind[rj.kind] <= 0 {
@@ -756,7 +768,6 @@ func (s *Service) release(rj *runningJob) {
 		delete(s.locks, rj.exclusive)
 	}
 	s.mu.Unlock()
-	s.signal(s.wake)
 }
 
 type queuedRow struct {
@@ -864,10 +875,16 @@ func (s *Service) tryLaunch(ctx context.Context, r queuedRow) bool {
 		return err
 	})
 	if err != nil || claimed == 0 {
-		if err != nil && ctx.Err() == nil {
-			s.log.Error("jobs: claim", "job", r.id, "err", err)
+		if err != nil {
+			if ctx.Err() == nil {
+				s.log.Error("jobs: claim", "job", r.id, "err", err)
+			}
+			// The job is still queued: waking the dispatcher would try it
+			// again at once, over and over (disk full). The poll does it.
+			s.unreserve(rj)
+		} else {
+			s.release(rj)
 		}
-		s.release(rj)
 		s.jobsWG.Done()
 		return false
 	}
@@ -1026,19 +1043,20 @@ func (s *Service) saveResult(r jobResult, timeout time.Duration) error {
 	})
 }
 
-// saveUnsaved writes the results that finish could not write.
+// saveUnsaved writes the results that finish could not write. Each stays in
+// the list until it is written (Cancel looks there); finish only appends, and
+// nothing else removes, so the first one is always the one just written.
 func (s *Service) saveUnsaved() {
 	s.mu.Lock()
 	todo := s.unsaved
-	s.unsaved = nil
 	s.mu.Unlock()
-	for i, r := range todo {
+	for _, r := range todo {
 		if err := s.saveResult(r, 5*time.Second); err != nil {
-			s.mu.Lock()
-			s.unsaved = append(s.unsaved, todo[i:]...)
-			s.mu.Unlock()
 			return
 		}
+		s.mu.Lock()
+		s.unsaved = s.unsaved[1:]
+		s.mu.Unlock()
 		s.log.Info("jobs: job result recorded late", "job", r.id, "state", r.state)
 	}
 }

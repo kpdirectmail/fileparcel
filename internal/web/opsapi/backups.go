@@ -226,6 +226,7 @@ func (h *handlers) importBackup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	body = httpx.CheckedBody(body, -1, func() error { return httpx.Recheck(r.Context()) })
 	bk, err := b.Import(r.Context(), mw.Principal(r), body)
 	if err != nil {
 		httpx.Error(w, r, err)

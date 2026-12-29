@@ -372,7 +372,7 @@ func (svc *Service) RecordAccess(ctx context.Context, s *core.Share, a core.Shar
 		}
 		a.ID, _ = res.LastInsertId()
 		if a.ID%accessLogTrimEvery == 0 {
-			if err := trimAccessLog(ctx, tx, s.ID); err != nil {
+			if err := trimAccessLog(ctx, tx, a.ID); err != nil {
 				return err
 			}
 		}
@@ -396,19 +396,40 @@ func (svc *Service) RecordAccess(ctx context.Context, s *core.Share, a core.Shar
 	}
 }
 
-// The access log of one share keeps its newest maxAccessLog entries (looked
-// at with every accessLogTrimEvery-th entry of all shares): whoever has a link
-// could otherwise fill the disk by asking for the same byte again and again,
-// long before sharing.access_log_days deletes anything.
+// The access log of one share keeps its newest maxAccessLog entries (every
+// accessLogTrimEvery-th entry looks at the shares that got one since the last
+// time): whoever has a link could otherwise fill the disk by asking for the
+// same byte again and again, long before sharing.access_log_days deletes
+// anything.
 var maxAccessLog int64 = 50_000
 
 const accessLogTrimEvery = 256
 
-func trimAccessLog(ctx context.Context, tx *sql.Tx, shareID string) error {
-	// Index share_access_share (share_id, at) holds the id after at.
-	_, err := tx.ExecContext(ctx, `DELETE FROM share_access_log WHERE share_id = ?1 AND (at, id) <= (
-		SELECT at, id FROM share_access_log WHERE share_id = ?1 ORDER BY at DESC, id DESC LIMIT 1 OFFSET ?2)`, shareID, maxAccessLog)
-	return err
+func trimAccessLog(ctx context.Context, tx *sql.Tx, last int64) error {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT share_id FROM share_access_log WHERE id > ?`, last-accessLogTrimEvery)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var shares []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		shares = append(shares, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, id := range shares {
+		// Index share_access_share (share_id, at) holds the id after at.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM share_access_log WHERE share_id = ?1 AND (at, id) <= (
+			SELECT at, id FROM share_access_log WHERE share_id = ?1 ORDER BY at DESC, id DESC LIMIT 1 OFFSET ?2)`, id, maxAccessLog); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func clip(s string, n int) string {

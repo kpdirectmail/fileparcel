@@ -312,6 +312,9 @@ func (s *Service) RegenerateRecovery(ctx context.Context, p *core.Principal) ([]
 	}
 	now := s.now()
 	err = s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
+		if err := stillSignedIn(ctx, tx, p); err != nil {
+			return err
+		}
 		if err := replaceRecovery(ctx, tx, u.ID, macs, now); err != nil {
 			return err
 		}
@@ -355,7 +358,10 @@ func (s *Service) EnsureRecoveryCodes(ctx context.Context, p *core.Principal) ([
 	now := s.now()
 	minted := false
 	err = s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
-		var err error
+		err := stillSignedIn(ctx, tx, p)
+		if err != nil {
+			return err
+		}
 		if minted, err = mintFirstRecovery(ctx, tx, u.ID, macs, now); err != nil || !minted {
 			return err
 		}

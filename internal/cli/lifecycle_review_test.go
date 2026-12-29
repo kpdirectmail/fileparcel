@@ -550,3 +550,21 @@ func TestServiceRestartRefusesForeignServer(t *testing.T) {
 		unlock()
 	}
 }
+
+// installed.json belongs to the service account of a system install: what it
+// names there must not control the terminal of root, who runs the command.
+func TestInstallerTextCannotControlTerminal(t *testing.T) {
+	lcIsolateHost(t)
+	h := lcBareHome(t)
+	if err := svc.WriteInstalled(h, &svc.Installed{Kind: svc.KindNone, Home: h.Dir(), Version: "v1",
+		Symlink: "/x/\x1b]0;owned\x07\x1b[1A\u009b2Jfileparcel"}); err != nil {
+		t.Fatal(err)
+	}
+	r := lcRun(t, "", "uninstall", "--dry-run", "--home", h.Dir())
+	if r.code != 0 || !strings.Contains(r.out, "fileparcel (only if") {
+		t.Fatalf("uninstall --dry-run: %+v", r)
+	}
+	if strings.ContainsFunc(r.out+r.err, isTermControl) {
+		t.Errorf("control characters in %q", r.out+r.err)
+	}
+}

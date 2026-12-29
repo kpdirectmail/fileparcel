@@ -67,7 +67,12 @@ Start a new shell afterwards.`,
 			case "zsh":
 				return root.GenZshCompletion(w)
 			case "fish":
-				return root.GenFishCompletion(w, true)
+				script, err := fishCompletion(root)
+				if err != nil {
+					return err
+				}
+				_, err = io.WriteString(w, script)
+				return err
 			case "powershell", "pwsh":
 				return root.GenPowerShellCompletionWithDesc(w)
 			}
@@ -115,6 +120,33 @@ func bashCompletion(root *cobra.Command) (string, error) {
 	}
 	return s, nil
 }
+
+// fishCompletion returns cobra's fish script, changed in one point: it asks
+// for the arguments before the cursor without their quoting, and then
+// evaluates them. A file "$(command).txt" that was completed (and quoted) as
+// the first argument would run at the Tab of the second one.
+func fishCompletion(root *cobra.Command) (string, error) {
+	var b strings.Builder
+	if err := root.GenFishCompletion(&b, true); err != nil {
+		return "", err
+	}
+	const args = "    set -l args (commandline -opc)\n"
+	if strings.Count(b.String(), args) != 1 {
+		return "", errors.New("unexpected fish completion script")
+	}
+	return strings.Replace(b.String(), args, fishQuotedArgs, 1), nil
+}
+
+const fishQuotedArgs = `    # as they were typed: they are evaluated below
+    set -l args (commandline --tokens-raw -pc 2>/dev/null)
+    or begin
+        # fish before 4.0 only gives them without their quoting: quote them again
+        set args (commandline -opc)
+        if set -q args[2]
+            set args $args[1] (string escape -n -- $args[2..-1] | string replace -r '^\\\\~' '~')
+        end
+    end
+`
 
 const bashQuoteCommonPart = `# Bash inserts what several candidates have in common as it is: escape it.
 __NAME_quote_common_part()

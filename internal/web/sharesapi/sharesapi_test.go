@@ -727,6 +727,42 @@ func TestMaxDownloadsIgnoresPreviews(t *testing.T) {
 	}
 }
 
+// A visitor who asks for all but the first byte has downloaded the file as
+// far as the owner is concerned: it is logged and counted also without a
+// limit. The later ranges of one download or preview still make one row.
+func TestPartialDownloadIsLogged(t *testing.T) {
+	f := setup(t)
+	tr := f.tree()
+	for i, tt := range []struct {
+		ranges []string
+		want   int64
+	}{
+		{[]string{"bytes=1-"}, 1},
+		{[]string{"bytes=-99999"}, 1}, // the whole file, spelled as a suffix
+		{[]string{"bytes=0-1", "bytes=2-", "bytes=3-"}, 1},
+		{[]string{"bytes=2-", "bytes=1-"}, 1},
+	} {
+		s, tok := f.share(f.alice, core.ShareInput{NodeID: tr.docs})
+		for _, rg := range tt.ranges {
+			r := f.do(req{method: "GET", path: "/s/" + tok + "/dl/" + tr.readme, hdr: map[string]string{"Range": rg}})
+			if r.StatusCode != 206 {
+				t.Fatalf("%d: %s: %d", i, rg, r.StatusCode)
+			}
+		}
+		rows := f.Int(`SELECT COUNT(*) FROM share_access_log WHERE share_id = ? AND action = ?`, s.ID, core.AccessDownload)
+		if n := f.Int(`SELECT download_count FROM shares WHERE id = ?`, s.ID); n != tt.want || rows != tt.want {
+			t.Errorf("%d: %v: counted %d, logged %d, want %d", i, tt.ranges, n, rows, tt.want)
+		}
+	}
+	// A logged preview does not hide a download.
+	s, tok := f.share(f.alice, core.ShareInput{NodeID: tr.docs})
+	f.do(req{method: "GET", path: "/s/" + tok + "/dl/" + tr.photo + "?inline=1"})
+	f.do(req{method: "GET", path: "/s/" + tok + "/dl/" + tr.photo, hdr: map[string]string{"Range": "bytes=1-"}})
+	if n := f.Int(`SELECT COUNT(*) FROM share_access_log WHERE share_id = ? AND action = ?`, s.ID, core.AccessDownload); n != 1 {
+		t.Errorf("download after a preview: %d rows", n)
+	}
+}
+
 // TestNoBytesNoDownload pins that a response which transfers nothing is
 // neither counted nor logged: a browser revalidating its cache (304) or a
 // client asking for a range past the end (416) would otherwise drain
@@ -777,26 +813,29 @@ func TestNoBytesNoDownload(t *testing.T) {
 		t.Fatalf("range from byte 0: count %d, log %d", count(), logged())
 	}
 
-	// Without a limit only whole transfers count (statistics): a resume
-	// neither counts nor logs, but a stale If-Range makes ServeContent send
-	// the whole file (200) whatever the Range says, and that is a download.
+	// Without a limit one transfer counts once (statistics): the resumes of a
+	// logged one neither count nor log, but a stale If-Range makes
+	// ServeContent send the whole file (200) whatever the Range says, and
+	// that is a download.
 	free, freeTok := f.share(f.alice, core.ShareInput{NodeID: tr.docs})
 	freeDl := "/s/" + freeTok + "/dl/" + tr.readme
 	freeCount := func() int64 { return f.Int(`SELECT download_count FROM shares WHERE id = ?`, free.ID) }
 	freeRows := func() int64 {
 		return f.Int(`SELECT COUNT(*) FROM share_access_log WHERE share_id = ? AND action = 'download'`, free.ID)
 	}
-	if got := f.do(req{method: "GET", path: freeDl, hdr: map[string]string{"Range": "bytes=3-"}}); got.StatusCode != 206 {
-		t.Fatalf("resume %d", got.StatusCode)
+	for _, rg := range []string{"bytes=0-2", "bytes=3-"} {
+		if got := f.do(req{method: "GET", path: freeDl, hdr: map[string]string{"Range": rg}}); got.StatusCode != 206 {
+			t.Fatalf("resume %d", got.StatusCode)
+		}
 	}
-	if freeCount() != 0 || freeRows() != 0 {
+	if freeCount() != 1 || freeRows() != 1 {
 		t.Fatalf("resume on an unlimited share: count %d, log %d", freeCount(), freeRows())
 	}
 	got := f.do(req{method: "GET", path: freeDl, hdr: map[string]string{"Range": "bytes=3-", "If-Range": `"stale"`}})
 	if got.StatusCode != 200 || string(got.body) != "read me" {
 		t.Fatalf("stale If-Range: %d %q", got.StatusCode, got.body)
 	}
-	if freeCount() != 1 || freeRows() != 1 {
+	if freeCount() != 2 || freeRows() != 2 {
 		t.Fatalf("whole file after a stale If-Range: count %d, log %d", freeCount(), freeRows())
 	}
 }
@@ -1136,6 +1175,7 @@ func TestBatchReadOneAtATime(t *testing.T) {
 	base := "/s/" + tok + "/api/upload-batches"
 	var b core.UploadBatch
 	f.do(req{method: "POST", path: base, json: core.BatchInput{}}).json(t, &b)
+	var first []core.UploadFileInput
 	for k := range 4 { // about 13 MB, more than the socket buffers hold
 		files := make([]core.UploadFileInput, 1000)
 		for i := range files {
@@ -1144,6 +1184,9 @@ func TestBatchReadOneAtATime(t *testing.T) {
 		if r := f.do(req{method: "POST", path: base + "/" + b.ID + "/files", json: files}); r.StatusCode != 200 {
 			t.Fatalf("declare %d %s", r.StatusCode, r.body)
 		}
+		if k == 0 {
+			first = files[:1]
+		}
 	}
 	slow, err := http.Get(f.srv.URL + base + "/" + b.ID) // the body is not read
 	if err != nil {
@@ -1151,6 +1194,8 @@ func TestBatchReadOneAtATime(t *testing.T) {
 	}
 	defer slow.Body.Close()
 	f.do(req{method: "GET", path: base + "/" + b.ID}).wantErr(t, 429, "rate_limited")
+	// Declaring the same files again lists them too, as often as one likes.
+	f.do(req{method: "POST", path: base + "/" + b.ID + "/files", json: first}).wantErr(t, 429, "rate_limited")
 	// Once it was read the next one is served.
 	if n, err := io.Copy(io.Discard, slow.Body); err != nil || n < 12<<20 {
 		t.Fatalf("slow read: %d bytes, %v", n, err)
@@ -1161,6 +1206,111 @@ func TestBatchReadOneAtATime(t *testing.T) {
 		} else if time.Now().After(deadline) {
 			t.Fatalf("after the slow read: %d %s", r.StatusCode, r.body)
 		}
+	}
+}
+
+// TestLargeDeclarationsTakeTurns: visitors may send declarations of 8 MiB and
+// keep the end back for hours; 64 at once held more than 500 MB. Ordinary ones
+// do not wait for them.
+func TestLargeDeclarationsTakeTurns(t *testing.T) {
+	f := setup(t)
+	_, tok := f.share(f.alice, core.ShareInput{Kind: core.ShareRequest, NodeID: f.Mkdir(f.root, "Inbox")})
+	path := "/s/" + tok + "/api/upload-batches"
+	large := `{"files":[]` + strings.Repeat(" ", httpx.DefaultMaxBody)
+	answers := make(chan int, maxLargeDecl+1)
+	var ends []*io.PipeWriter
+	// with "Expect: 100-continue" nothing is sent before the server reads
+	client := &http.Client{Transport: &http.Transport{ExpectContinueTimeout: time.Minute}}
+	for range maxLargeDecl + 1 {
+		rd, wr := io.Pipe()
+		ends = append(ends, wr)
+		rq, err := http.NewRequest(http.MethodPost, f.srv.URL+path, rd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rq.ContentLength = int64(len(large) + 1)
+		rq.Header.Set("Content-Type", "application/json")
+		rq.Header.Set("Expect", "100-continue")
+		go func() {
+			r, err := client.Do(rq)
+			if err != nil {
+				answers <- 0
+				return
+			}
+			r.Body.Close()
+			answers <- r.StatusCode
+		}()
+		if len(ends) <= maxLargeDecl {
+			if _, err := io.WriteString(wr, large); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	go func() { _, _ = io.WriteString(ends[maxLargeDecl], large+"}") }()
+	select {
+	case code := <-answers:
+		t.Errorf("one more large declaration did not wait: %d", code)
+		answers <- code
+	case <-time.After(300 * time.Millisecond):
+	}
+	if r := f.do(req{method: "POST", path: path, json: core.BatchInput{}}); r.StatusCode != 201 {
+		t.Errorf("an ordinary declaration meanwhile: %d %s", r.StatusCode, r.body)
+	}
+	for _, wr := range ends[:maxLargeDecl] {
+		_, _ = io.WriteString(wr, "}")
+	}
+	for range ends {
+		if code := <-answers; code != 201 {
+			t.Errorf("a large declaration: %d", code)
+		}
+	}
+}
+
+// TestSmallUploadToAClosedShare: a small file is stored with its last byte,
+// which the visitor may keep back for hours. By then the owner may have
+// closed the link.
+func TestSmallUploadToAClosedShare(t *testing.T) {
+	for _, tt := range []struct {
+		name, sql string
+		want      int
+	}{
+		{"open", ``, 200},
+		{"disabled", `UPDATE shares SET disabled_at = 1`, 404},
+		{"no more uploads", `UPDATE shares SET allow_upload = 0`, 403},
+		{"new password", `UPDATE shares SET password_hash = 'x', password_version = password_version + 1`, 401},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := setup(t)
+			_, tok := f.share(f.alice, core.ShareInput{Kind: core.ShareRequest, NodeID: f.Mkdir(f.root, "Inbox")})
+			base := f.srv.URL + "/s/" + tok + "/api/upload-batches"
+			var b core.UploadBatch
+			f.do(req{method: "POST", path: "/s/" + tok + "/api/upload-batches", json: core.BatchInput{
+				Files: []core.UploadFileInput{{ClientRef: "a", RelPath: "late.txt", Size: 5}}}}).json(t, &b)
+			rd, wr := io.Pipe()
+			rq, err := http.NewRequest(http.MethodPut, base+"/"+b.ID+"/small?ref=a", rd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rq.ContentLength = 5
+			rq.Header.Set("X-FP-SHA256", sum([]byte("hello")))
+			rq.Header.Set("Expect", "100-continue") // sent only when the server reads
+			go func() {
+				_, _ = io.WriteString(wr, "hell")
+				if tt.sql != "" {
+					f.Exec(tt.sql)
+				}
+				_, _ = io.WriteString(wr, "o")
+			}()
+			r, err := (&http.Client{Transport: &http.Transport{ExpectContinueTimeout: time.Minute}}).Do(rq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Body.Close()
+			stored := f.Int(`SELECT COUNT(*) FROM nodes WHERE name = 'late.txt'`)
+			if r.StatusCode != tt.want || (stored == 1) != (tt.want == 200) {
+				t.Errorf("status %d, want %d; %d stored", r.StatusCode, tt.want, stored)
+			}
+		})
 	}
 }
 
@@ -1222,18 +1372,6 @@ func TestHelpers(t *testing.T) {
 	st := visitorState(&core.UploadFileState{ID: "upf_1", NodeID: "nod_1"})
 	if st.NodeID != "" || visitorState(nil) != nil || visitorBatch(nil) != nil {
 		t.Error("visitor views")
-	}
-	for _, c := range []struct {
-		rg   string
-		want bool
-	}{{"", true}, {"bytes=0-", true}, {"bytes=0-10", true}, {"bytes=5-", false}} {
-		r := httptest.NewRequest("GET", "/", nil)
-		if c.rg != "" {
-			r.Header.Set("Range", c.rg)
-		}
-		if firstRange(r) != c.want {
-			t.Errorf("firstRange(%q)", c.rg)
-		}
 	}
 	// Visitors who may not list a share do not learn how many items its
 	// folder holds (the submissions of a file request).

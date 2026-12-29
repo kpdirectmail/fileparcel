@@ -666,3 +666,34 @@ func TestManifestWithManyMissingBlobsReads(t *testing.T) {
 		t.Fatalf("huge missing_blobs next to a tiny database: %v", err)
 	}
 }
+
+// A certificate renewal during a backup removes its temporary and lock files
+// between the listing of certs/ and the copy: the backup goes on without them.
+func TestVanishedCertFileIsLeftOut(t *testing.T) {
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, n := range []string{"leaf.crt", "leaf.key"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(n), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	aw, err := newArchiveWriter(context.Background(), &out, []age.Recipient{id.Recipient()}, time.Unix(1700000000, 0), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := addCertFiles(aw, dir, []string{".leaf.crt.tmp123", "leaf.crt", "leaf.key", "locks/issue.lock"})
+	if err != nil || n != 2 {
+		t.Fatalf("added %d, %v; want the 2 files that are there", n, err)
+	}
+	// Any other error still fails the backup.
+	if err := os.Mkdir(filepath.Join(dir, "folder"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := addCertFiles(aw, dir, []string{"folder"}); err == nil {
+		t.Fatal("a member that is no regular file was accepted")
+	}
+}

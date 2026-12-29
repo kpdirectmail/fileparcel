@@ -80,7 +80,7 @@ func openHomeDB(write bool, what string) (*dbHandle, error) {
 	if _, err := os.Stat(h.DB()); err != nil {
 		return nil, fmt.Errorf("no database at %s: %w", h.DB(), err)
 	}
-	unlock, err := h.Lock()
+	unlock, err := lockHome(h)
 	switch {
 	case err == nil:
 		full, err := db.Open(h.DB())

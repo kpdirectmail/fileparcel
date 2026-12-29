@@ -73,7 +73,7 @@ type Service struct {
 	ingress atomic.Pointer[ingressRef]
 
 	refreshMu sync.Mutex // serialises refreshes (and network.changed decisions)
-	policyMu  sync.Mutex // serialises SetPolicy
+	policyMu  sync.Mutex // serialises SetPolicy and reloadPolicy
 
 	started   atomic.Bool
 	stopCh    chan struct{}
@@ -185,6 +185,13 @@ func (s *Service) Start(ctx context.Context) error {
 	cancel := func() {}
 	if s.env != nil && s.env.Bus != nil {
 		ch, cancel = s.env.Bus.Subscribe(events.TopicSettingsChanged, events.TopicMDNSChanged)
+		pch, pcancel := s.env.Bus.Subscribe(events.TopicSettingsChanged)
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			defer pcancel()
+			s.policyLoop(ctx, pch)
+		}()
 	}
 	s.wg.Add(1)
 	go func() {
@@ -223,6 +230,41 @@ func (s *Service) loop(ctx context.Context, ch <-chan events.Event) {
 	}
 }
 
+// policyLoop reloads the access policy when its settings change. It is not
+// part of loop: a refresh there can take seconds (a tailscaled that does not
+// answer), and a denied client would stay admitted meanwhile.
+func (s *Service) policyLoop(ctx context.Context, ch <-chan events.Event) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.stopCh:
+			return
+		case e, ok := <-ch:
+			if !ok {
+				return
+			}
+			keys := settingsKeys(e)
+			if len(keys) == 0 || slices.ContainsFunc(keys, func(k string) bool { return slices.Contains(policyKeys, k) }) {
+				s.reloadPolicy()
+			}
+		}
+	}
+}
+
+// settingsKeys returns the keys of a settings.changed event (none = any).
+func settingsKeys(e events.Event) []string {
+	switch v := e.Data.(type) {
+	case core.SettingsChangedEvent:
+		return v.Keys
+	case *core.SettingsChangedEvent:
+		if v != nil {
+			return v.Keys
+		}
+	}
+	return nil
+}
+
 func (s *Service) handleEvent(ctx context.Context, e events.Event) {
 	switch e.Topic {
 	case events.TopicMDNSChanged:
@@ -243,18 +285,7 @@ func (s *Service) handleEvent(ctx context.Context, e events.Event) {
 		// No network.changed here: mdns republishes on network.changed,
 		// and certs watches mdns.changed itself.
 	case events.TopicSettingsChanged:
-		var keys []string
-		switch v := e.Data.(type) {
-		case core.SettingsChangedEvent:
-			keys = v.Keys
-		case *core.SettingsChangedEvent:
-			if v != nil {
-				keys = v.Keys
-			}
-		}
-		if len(keys) == 0 || slices.ContainsFunc(keys, func(k string) bool { return slices.Contains(policyKeys, k) }) {
-			s.reloadPolicy()
-		}
+		keys := settingsKeys(e)
 		if len(keys) == 0 || slices.Contains(keys, KeyExtraHosts) || slices.Contains(keys, KeyIfaceRoles) {
 			s.refresh(ctx, false, true)
 		}
@@ -666,10 +697,13 @@ func (s *Service) audit(ctx context.Context, outcome string, p core.AccessPolicy
 
 // reloadPolicy compiles the policy from the settings (network.access_mode,
 // allow_cidrs, deny_cidrs). An invalid stored policy keeps the previous one.
+// policyMu keeps SetPolicy from storing its policy over a newer one.
 func (s *Service) reloadPolicy() {
 	if s.env == nil || s.env.Settings == nil {
 		return
 	}
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
 	p := core.AccessPolicy{
 		Mode:  s.settingString(KeyAccessMode),
 		Allow: s.settingStrings(KeyAllowCIDRs),

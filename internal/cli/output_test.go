@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -290,6 +291,26 @@ func TestServerTextCannotControlTerminal(t *testing.T) {
 			s = strings.ReplaceAll(s, "\x1b["+c+"m", "")
 		}
 		clean("messages", s)
+	}
+	// The completion scripts print the help lines as they are.
+	var help strings.Builder
+	for _, l := range onlyCommonPart("/$", []cobra.Completion{"/$" + evil + "\t" + evil, "/$x"}) {
+		if v, ok := strings.CutPrefix(l, "_activeHelp_ "); ok {
+			help.WriteString(v + "\n")
+		}
+	}
+	clean("completion help", help.String())
+	var js bytes.Buffer
+	if err := PrintJSON(&js, map[string]string{"name": evil}); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrintJSONLine(&js, map[string]string{"name": evil}); err != nil {
+		t.Fatal(err)
+	}
+	clean("--json", js.String())
+	var back map[string]string
+	if err := json.NewDecoder(&js).Decode(&back); err != nil || back["name"] != strings.ToValidUTF8(evil, "\ufffd") {
+		t.Errorf("--json changed the value: %q %v", back["name"], err)
 	}
 	p := clikit.NewProgress(io.Discard, true, evil, 0)
 	p.SetNote(evil)

@@ -502,6 +502,55 @@ func TestMaxBody(t *testing.T) {
 	}
 }
 
+// A JSON body stays in memory until its last byte is there, and the client
+// decides when that is: only a few large ones at a time, while the others and
+// ordinary requests go on.
+func TestLargeBodies(t *testing.T) {
+	defer func(d time.Duration) { largeBodyWait = d }(largeBodyWait)
+	largeBodyWait = 20 * time.Millisecond
+	entered, finish := make(chan struct{}, 8), make(chan struct{})
+	h := LargeBodies(2)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Hold") != "" {
+			entered <- struct{}{}
+			<-finish
+		}
+		if r.Header.Get("X-Panic") != "" {
+			panic(http.ErrAbortHandler)
+		}
+	}))
+	send := func(length int64, hdr string) int {
+		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("x"))
+		r.ContentLength = length
+		if hdr != "" {
+			r.Header.Set(hdr, "1")
+		}
+		rec := httptest.NewRecorder()
+		func() {
+			defer func() { _ = recover() }()
+			h.ServeHTTP(rec, r)
+		}()
+		return rec.Code
+	}
+	for range 3 { // a place is given back whatever happens
+		send(httpx.DefaultMaxBody+1, "X-Panic")
+	}
+	var wg sync.WaitGroup
+	for _, length := range []int64{httpx.DefaultMaxBody + 1, -1} {
+		wg.Go(func() { send(length, "X-Hold") })
+		<-entered
+	}
+	for length, want := range map[int64]int{httpx.DefaultMaxBody + 1: 429, -1: 429, httpx.DefaultMaxBody: 200, 0: 200} {
+		if got := send(length, ""); got != want {
+			t.Errorf("a body of %d while two large ones are sent: %d, want %d", length, got, want)
+		}
+	}
+	close(finish)
+	wg.Wait()
+	if got := send(httpx.DefaultMaxBody+1, ""); got != 200 {
+		t.Errorf("after them: %d", got)
+	}
+}
+
 func TestSealedGate(t *testing.T) {
 	e := newEnv(t)
 	d := e.d

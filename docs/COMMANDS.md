@@ -1790,6 +1790,9 @@ For Zsh, also add `fpath=(~/.zfunc $fpath)` to `~/.zshrc`, before the line
 For PowerShell, add `fileparcel completion powershell | Out-String | Invoke-Expression` to your `$PROFILE`.
 Start a new shell afterwards.
 
+**Fish:** if you saved the script with a version before v7, save it again. The old one can run a command that is
+hidden in the name of a file.
+
 If you saved the Bash script with a version before v6, save it again: the new one also completes names with spaces
 and special characters correctly (`/My files/`, `Report (1).pdf`).
 

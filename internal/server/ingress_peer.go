@@ -14,7 +14,9 @@ import (
 // the other end of a loopback connection this process accepted — and
 // returns the uid owning it. Addresses are hex 32-bit words in host byte
 // order (order), ports big-endian hex; IPv4-mapped IPv6 addresses (a
-// dual-stack peer socket in tcp6) match their IPv4 form.
+// dual-stack peer socket in tcp6) match their IPv4 form. A socket that was
+// closed already (TIME_WAIT, FIN_WAIT2) has inode 0 and is listed with uid 0
+// whoever owned it: its owner is unknown, not root.
 func procNetPeerUID(table []byte, peer, local netip.AddrPort, order binary.AppendByteOrder) (int, bool) {
 	peer = netip.AddrPortFrom(peer.Addr().Unmap(), peer.Port())
 	local = netip.AddrPortFrom(local.Addr().Unmap(), local.Port())
@@ -25,7 +27,7 @@ func procNetPeerUID(table []byte, peer, local netip.AddrPort, order binary.Appen
 			continue
 		}
 		f := strings.Fields(sc.Text())
-		if len(f) < 8 {
+		if len(f) < 10 {
 			continue
 		}
 		la, ok1 := parseProcNetAddrPort(f[1], order)
@@ -34,7 +36,7 @@ func procNetPeerUID(table []byte, peer, local netip.AddrPort, order binary.Appen
 			continue
 		}
 		uid, err := strconv.Atoi(f[7])
-		if err != nil || uid < 0 {
+		if err != nil || uid < 0 || f[9] == "0" {
 			return -1, false
 		}
 		return uid, true

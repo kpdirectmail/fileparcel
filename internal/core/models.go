@@ -1155,6 +1155,9 @@ type BackupConfig struct {
 	// FreeBytes what is free where it goes (output only; 0 = unknown).
 	FullBytes int64 `json:"full_bytes,omitempty"`
 	FreeBytes int64 `json:"free_bytes,omitempty"`
+	// CopySameDisk reports that CopyTo lies on the disk of the backups, so
+	// the copies are lost together with them (output only).
+	CopySameDisk bool `json:"copy_same_disk,omitempty"`
 	// IdentityRecipient is the public key of the stored backup identity,
 	// which every x25519 backup is encrypted to besides Recipients (output
 	// only; "" while no identity is stored or the keys are locked).

@@ -322,6 +322,15 @@ func TestProcNetPeerUID(t *testing.T) {
 			t.Errorf("malformed row %q matched", bad)
 		}
 	}
+	// A socket its owner closed (TIME_WAIT, FIN_WAIT2) is listed with uid 0
+	// and inode 0: nobody owns it, in particular not root.
+	closed := strings.Replace(procNetTCP, "4823 01 00000000:00000000 00:00000000 00000000     0        0 12 1", "4823 06 00000000:00000000 03:00001770 00000000     0        0 0 3", 1)
+	if closed == procNetTCP {
+		t.Fatal("the table was not changed")
+	}
+	if uid, ok := procNetPeerUID([]byte(closed), peer, ours, le); ok {
+		t.Fatalf("closed peer socket: uid %d", uid)
+	}
 }
 
 // fixedUIDListener wraps a listener with a fake peer lookup.
@@ -442,6 +451,42 @@ func TestLoopbackPeerUID(t *testing.T) {
 	uid, err := loopbackPeerUID(c)
 	if err != nil || uid != os.Getuid() {
 		t.Fatalf("peer uid %d %v, want %d", uid, err, os.Getuid())
+	}
+}
+
+// Whoever sends a whole request and closes before the lookup must not pass
+// as root: the kernel lists such a socket with uid 0. The request was served
+// as one of tailscaled's, with any X-Forwarded-For the local user liked.
+func TestLoopbackPeerUIDClosedPeer(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("/proc/net/tcp is Linux-only")
+	}
+	if os.Getuid() == 0 {
+		t.Skip("needs a user other than root")
+	}
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	client, err := net.Dial("tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Write([]byte("GET / HTTP/1.1\r\nHost: x\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	client.Close()
+	c, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	// The kernel drops the owner a moment after the close.
+	for end := time.Now().Add(500 * time.Millisecond); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if uid, err := loopbackPeerUID(c); err == nil && uid != os.Getuid() {
+			t.Fatalf("closed peer reported as uid %d", uid)
+		}
 	}
 }
 

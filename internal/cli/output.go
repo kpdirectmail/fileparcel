@@ -288,7 +288,7 @@ func PrintJSONLine(w io.Writer, v any) error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(w, "%s\n", b)
+	_, err = fmt.Fprintf(w, "%s\n", escapeControls(string(b)))
 	return err
 }
 

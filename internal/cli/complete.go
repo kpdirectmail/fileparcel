@@ -128,8 +128,8 @@ func completeFrom(src source) cobra.CompletionFunc {
 				}
 			}
 		}
-		if common := commonPart(out); strings.ContainsAny(common, shellSyntax) && !quotingShell(cmd) {
-			return onlyCommonPart(common, out), dir | cobra.ShellCompDirectiveNoSpace
+		if strings.ContainsAny(commonPart(out, foldLikeReadline), shellSyntax) && !quotingShell(cmd) {
+			return onlyCommonPart(commonPart(out, nil), out), dir | cobra.ShellCompDirectiveNoSpace
 		}
 		return out, dir
 	}
@@ -148,15 +148,29 @@ func quotingShell(cmd *cobra.Command) bool {
 	return os.Getenv(completionQuotedEnv) == completionQuoted || cobra.GetActiveHelpConfig(cmd) == "0"
 }
 
-// commonPart returns what the values of several candidates begin with ("" for
-// fewer than two).
-func commonPart(cs []cobra.Completion) string {
+// foldLikeReadline returns v as readline compares it with
+// completion-ignore-case and completion-map-case: what it then finds in
+// common can be more than what is the same in all candidates.
+func foldLikeReadline(v string) string {
+	return strings.ToLower(strings.ReplaceAll(v, "_", "-"))
+}
+
+// commonPart returns what the values of several candidates, each changed by
+// fold (nil: as they are), begin with ("" for fewer than two).
+func commonPart(cs []cobra.Completion, fold func(string) string) string {
 	if len(cs) < 2 {
 		return ""
 	}
-	common, _, _ := strings.Cut(cs[0], "\t")
-	for _, c := range cs[1:] {
+	value := func(c cobra.Completion) string {
 		v, _, _ := strings.Cut(c, "\t")
+		if fold != nil {
+			v = fold(v)
+		}
+		return v
+	}
+	common := value(cs[0])
+	for _, c := range cs[1:] {
+		v := value(c)
 		for !strings.HasPrefix(v, common) {
 			_, n := utf8.DecodeLastRuneInString(common)
 			common = common[:len(common)-n]
@@ -176,7 +190,7 @@ func onlyCommonPart(common string, cs []cobra.Completion) []cobra.Completion {
 			break
 		}
 		v, _, _ := strings.Cut(c, "\t")
-		out = cobra.AppendActiveHelp(out, v)
+		out = cobra.AppendActiveHelp(out, sanitizeCell(v)) // the scripts print it as it is
 	}
 	return out
 }

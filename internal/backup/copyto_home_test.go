@@ -43,6 +43,10 @@ func TestCopyToOutsideHome(t *testing.T) {
 	if err := te.svc.SetConfig(ctx, te.admin(), cfg); err != nil {
 		t.Fatalf("copy_to outside: %v", err)
 	}
+	// Both temporary folders are on one disk, which the configuration tells.
+	if c, err := te.svc.Config(ctx); err != nil || c.CopySameDisk != sameDisk(outside, te.h.BackupsDir()) || c.CopyTo != outside {
+		t.Errorf("config of a copy folder: %+v, %v", c, err)
+	}
 	// A value already stored inside the home: the copy step refuses it.
 	src := filepath.Join(t.TempDir(), "src.fpbak")
 	mustWrite(t, src, []byte("backup-bytes"))

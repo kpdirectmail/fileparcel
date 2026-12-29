@@ -11,7 +11,10 @@ import (
 	"io/fs"
 	"net/netip"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
 	"fileparcel/internal/core"
@@ -162,6 +165,17 @@ func (in *Installer) Uninstall(ctx context.Context, o UninstallOptions) error {
 
 	var backupDesc string
 	var warnings []string
+	if o.Purge {
+		foreign, links := purgeExtras(h)
+		if len(foreign) > 0 {
+			plan.Note("Warning: these files and folders are deleted too, although FileParcel did not make them: %s", listNames(foreign))
+			warnings = append(warnings, "deleted with the home, although FileParcel did not make them: "+listNames(foreign))
+		}
+		if len(links) > 0 {
+			plan.Note("Warning: only the link is deleted, and what it leads to stays as it is (keys there are not overwritten): %s", listNames(links))
+			warnings = append(warnings, "only the link is deleted, and what it leads to is still there: "+listNames(links))
+		}
+	}
 	if o.FinalBackup {
 		title := "Create a final full backup"
 		if o.BackupTo != "" {
@@ -375,6 +389,53 @@ func (in *Installer) Uninstall(ctx context.Context, o UninstallOptions) error {
 				", or delete it for good with: "+svc.ShellQuote(h.Binary())+" uninstall --purge --home "+svc.ShellQuote(h.Dir()))
 	}
 	return s.Print(in.Out, in.JSON)
+}
+
+// homeDirs and ownNames are what FileParcel makes in a home, and in data/ and
+// backups/ (path.Match patterns); not_ours in uninstall.sh has the same list.
+var (
+	homeDirs = []string{"bin", "docs", "data", "data/blobs", "keys", "certs", "backups", "logs", "tmp", "run", "service"}
+	ownNames = append([]string{"uninstall.sh", ".uninstall.sh.tmp*", "VERSION", ".VERSION.tmp*", home.ConfigName, home.ConfigName + ".tmp",
+		"." + home.ConfigName + ".edit-*", "docs.old", "docs.new", ".docs.new*", "pre-restore-*",
+		"data/fileparcel.db*", "backups/*.fpbak", "backups/.*.partial"}, homeDirs...)
+)
+
+// purgeExtras returns what --purge must say about h: the entries of HOME,
+// data/ and backups/ that FileParcel did not make, which are deleted all the
+// same ("photos/" for a folder), and the directories of the home that are
+// symbolic links, of which only the link is deleted.
+func purgeExtras(h *home.Home) (foreign, links []string) {
+	for _, dir := range []string{"", "data", "backups"} {
+		if dir != "" && !realDir(h.Path(dir)) {
+			continue
+		}
+		entries, _ := os.ReadDir(h.Path(dir))
+		for _, e := range entries {
+			name := path.Join(dir, e.Name())
+			if slices.ContainsFunc(ownNames, func(pat string) bool { ok, _ := path.Match(pat, name); return ok }) {
+				continue
+			}
+			if e.IsDir() {
+				name += "/"
+			}
+			foreign = append(foreign, strconv.Quote(name))
+		}
+	}
+	for _, dir := range homeDirs {
+		if target, err := os.Readlink(h.Path(dir)); err == nil && (dir != "data/blobs" || realDir(h.DataDir())) {
+			links = append(links, strconv.Quote(dir)+" -> "+strconv.Quote(target))
+		}
+	}
+	return foreign, links
+}
+
+// listNames joins names, the first 20 of them.
+func listNames(names []string) string {
+	const most = 20
+	if len(names) > most {
+		return strings.Join(names[:most], ", ") + fmt.Sprintf(" and %d more", len(names)-most)
+	}
+	return strings.Join(names, ", ")
 }
 
 // maxShred bounds the size of a file overwritten by shredKeys.

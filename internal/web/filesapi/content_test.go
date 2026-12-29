@@ -147,7 +147,8 @@ func TestContentDownload(t *testing.T) {
 // TestContentDownloadAudit: whether a request is audited depends on what
 // http.ServeContent really sends, not on how the Range / If-* headers are
 // spelled — every answer that delivers the file from byte 0 is audited, and
-// answers that send nothing (304, 412, 416) or only a later range are not.
+// answers that send nothing (304, 412, 416) or only a later range of a
+// download that is audited already are not.
 func TestContentDownloadAudit(t *testing.T) {
 	e := newEnv(t)
 	u := e.user("alice", core.RoleMember)
@@ -199,6 +200,32 @@ func TestContentDownloadAudit(t *testing.T) {
 			t.Errorf("%s: %d download audits, want %d", c.name, got, want)
 		}
 	}
+}
+
+// "Range: bytes=1-" fetches all but the first byte: the first such request
+// is audited, for every reader and every version of the file.
+func TestContentPartialDownloadAudit(t *testing.T) {
+	e := newEnv(t)
+	u := e.user("alice", core.RoleMember)
+	n := e.put(u, u.rootID, "data.bin", []byte("0123456789"))
+	url := "/api/v1/nodes/" + n.ID + "/content"
+	other := *u.Principal
+	other.SessionID = "ses_other"
+	get := func(p *core.Principal, url string, want int) {
+		t.Helper()
+		before := e.audit.count(core.ActFileDownload)
+		e.req(p, "GET", url, nil, "Range: bytes=1-").expect(t, 206)
+		if got := e.audit.count(core.ActFileDownload) - before; got != want {
+			t.Errorf("%d audit entries, want %d", got, want)
+		}
+	}
+	get(u.Principal, url, 1)
+	get(u.Principal, url, 0) // the same download goes on
+	get(&other, url, 1)
+	get(u.Principal, url+"?inline=1", 1)
+	e.put(u, u.rootID, "data.bin", []byte("9876543210"))
+	get(u.Principal, url, 1)
+	get(u.Principal, url+"?version="+n.VersionID, 0)
 }
 
 func TestContentTypesAndInline(t *testing.T) {

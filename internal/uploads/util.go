@@ -149,11 +149,15 @@ func (b *bodyReader) trailing() bool {
 }
 
 // trailingError is the error for a body that does not end after the
-// expected bytes: 413 when it exceeded the body limit, 422 otherwise.
+// expected bytes: 413 when it exceeded the body limit, 422 otherwise (or what
+// the reader refused it with, as in clientError).
 func (b *bodyReader) trailingError(msg string) error {
 	var mbe *http.MaxBytesError
 	if errors.As(b.readErr, &mbe) {
 		return core.ErrTooLarge
+	}
+	if e := core.AsError(b.readErr); e != nil {
+		return e
 	}
 	return core.Invalid("body", msg)
 }
@@ -170,7 +174,8 @@ func (b *bodyReader) clientError(want int64) error {
 		return core.Invalid("body", "the request body ended early (expected "+strconv.FormatInt(want, 10)+" bytes); please retry")
 	case errors.As(b.readErr, &mbe):
 		return core.ErrTooLarge
-	case errors.Is(b.readErr, context.Canceled), errors.Is(b.readErr, context.DeadlineExceeded):
+	case errors.Is(b.readErr, context.Canceled), errors.Is(b.readErr, context.DeadlineExceeded),
+		core.AsError(b.readErr) != nil: // the caller may not send it any more (httpx.CheckedBody)
 		return b.readErr
 	}
 	return core.Wrap(core.ErrInvalid, "could not read the request body; please retry", b.readErr)

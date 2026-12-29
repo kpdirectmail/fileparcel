@@ -394,32 +394,30 @@ func (a *Writer) dirPath(parent, s string) string {
 }
 
 // renameDir gives the directory s under parent (whose path, origKey, is
-// taken) the first numbered name that nothing uses yet. An existing
-// directory of that name is not reused: it is another folder, and merging
-// the two would mix their contents.
+// taken) a numbered name that nothing uses yet (names.FindNumbered). An
+// existing directory of that name is not reused: it is another folder, and
+// merging the two would mix their contents.
 func (a *Writer) renameDir(parent, s, origKey string) string {
-	for n := 1; ; n++ {
-		cand := join(parent, names.Numbered(s, n, true))
-		k := strings.ToLower(cand)
-		if a.kinds[k] == 0 {
-			a.kinds[k] = kindRenamed
-			a.renamed[origKey] = cand
-			return cand
-		}
-	}
+	n, _ := names.FindNumbered(1, math.MaxInt32, func(n int) (bool, error) {
+		return a.kinds[strings.ToLower(join(parent, names.Numbered(s, n, true)))] == 0, nil
+	})
+	cand := join(parent, names.Numbered(s, n, true))
+	a.kinds[strings.ToLower(cand)] = kindRenamed
+	a.renamed[origKey] = cand
+	return cand
 }
 
 func (a *Writer) uniqueFile(parent, s string) string {
 	base := strings.ToLower(join(parent, s))
-	for n := a.numbered[base]; ; n++ {
-		cand := join(parent, names.Numbered(s, n, false))
-		k := strings.ToLower(cand)
-		if _, dirRenamed := a.renamed[k]; a.kinds[k] == 0 && !dirRenamed {
-			a.kinds[k] = kindFile
-			a.numbered[base] = n + 1
-			return cand
-		}
-	}
+	n, _ := names.FindNumbered(a.numbered[base], math.MaxInt32, func(n int) (bool, error) {
+		k := strings.ToLower(join(parent, names.Numbered(s, n, false)))
+		_, dirRenamed := a.renamed[k]
+		return a.kinds[k] == 0 && !dirRenamed, nil
+	})
+	cand := join(parent, names.Numbered(s, n, false))
+	a.kinds[strings.ToLower(cand)] = kindFile
+	a.numbered[base] = n + 1
+	return cand
 }
 
 func join(parent, s string) string {

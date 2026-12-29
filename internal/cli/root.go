@@ -78,6 +78,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -264,9 +265,32 @@ func dash(s string) string {
 
 // PrintJSON writes v as indented JSON.
 func PrintJSON(w io.Writer, v any) error {
-	enc := json.NewEncoder(w)
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
 	enc.SetIndent("", "  ")
-	return enc.Encode(v)
+	if err := enc.Encode(v); err != nil {
+		return err
+	}
+	_, err := io.WriteString(w, escapeControls(b.String()))
+	return err
+}
+
+// escapeControls writes the control characters that encoding/json leaves as
+// they are in strings (DEL and U+0080 to U+009F, among them CSI) as \u00xx:
+// the same JSON, but nothing a terminal acts on.
+func escapeControls(js string) string {
+	if !strings.ContainsFunc(js, isTermControl) {
+		return js
+	}
+	var b strings.Builder
+	for _, r := range js {
+		if isTermControl(r) {
+			fmt.Fprintf(&b, "\\u%04x", r)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // Execute runs the CLI and returns the process exit code. It sets umask 077

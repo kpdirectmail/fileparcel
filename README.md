@@ -48,11 +48,11 @@ FileParcel runs on Linux (64-bit PC, 64-bit ARM and ARMv7, including the Raspber
 macOS (Intel and Apple silicon); on Windows, use Docker Desktop or WSL 2.
 
 From the [latest release](https://github.com/kpdirectmail/fileparcel/releases/latest), download
-`fileparcel-v6.zip` and its checksum file `fileparcel-v6.zip.sha256` into one folder, then:
+`fileparcel-v7.zip` and its checksum file `fileparcel-v7.zip.sha256` into one folder, then:
 
 ```sh
-sha256sum -c fileparcel-v6.zip.sha256    # check the download (macOS: shasum -a 256 -c fileparcel-v6.zip.sha256)
-unzip fileparcel-v6.zip && cd fileparcel-v6
+sha256sum -c fileparcel-v7.zip.sha256    # check the download (macOS: shasum -a 256 -c fileparcel-v7.zip.sha256)
+unzip fileparcel-v7.zip && cd fileparcel-v7
 ./install.sh                             # asks a few questions; ./install.sh -y takes all the defaults
 ```
 

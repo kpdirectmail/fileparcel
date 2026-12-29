@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -314,6 +316,71 @@ func TestPolicyReloadOnSettingsChanged(t *testing.T) {
 	}
 	if s.Policy().Mode != core.AccessPrivate {
 		t.Fatal(s.Policy())
+	}
+}
+
+// A tailscaled that does not answer holds up an enumeration for seconds. A
+// deny list changed in the settings meanwhile used to wait for it: the change
+// was reported as applied while the denied client was still let in.
+func TestPolicyReloadDuringARefresh(t *testing.T) {
+	env, _ := testEnv(t)
+	client := netip.MustParseAddr("192.168.1.50")
+	set := func(changes map[string]json.RawMessage) {
+		t.Helper()
+		if _, err := env.Settings.Set(context.Background(), core.SystemPrincipal(core.ViaOffline), changes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(map[string]json.RawMessage{KeyAccessMode: json.RawMessage(`"private"`)})
+
+	// tailscaled's socket accepts connections and never answers.
+	sock := filepath.Join(shortTempDir(t), "ts.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Skip(err)
+	}
+	asked := make(chan struct{}, 16)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { c.Close() })
+			asked <- struct{}{}
+		}
+	}()
+	s := newTestService(t, env, &fakeSource{list: hostList()}, sock)
+	s.ts.tl.ReadTimeout = 50 * time.Millisecond // for the first refresh, in Start
+	s.ts.ttl, s.poll = 0, 20*time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() { cancel(); ln.Close() })
+	slow := *s.ts.tl
+	slow.ReadTimeout = 3 * time.Second // tslocal.DefaultReadTimeout
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.ts.mu.Lock()
+	s.ts.tl = &slow
+	s.ts.mu.Unlock()
+	for len(asked) > 0 {
+		<-asked
+	}
+	<-asked // a refresh of the loop waits for tailscaled
+	time.Sleep(100 * time.Millisecond)
+	for len(asked) > 0 {
+		<-asked
+	}
+	if !s.Allowed(client) {
+		t.Fatal("the client is refused before the change")
+	}
+	set(map[string]json.RawMessage{KeyDenyCIDRs: json.RawMessage(`["192.168.1.50"]`)})
+	start := time.Now()
+	for s.Allowed(client) {
+		if time.Since(start) > time.Second {
+			t.Fatal("the denied client is still allowed after 1 s")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

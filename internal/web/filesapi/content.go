@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,10 +25,10 @@ import (
 // httpx.ServeBlob: Range / multi-range / If-Range / If-None-Match, ETag =
 // the version id, Last-Modified, the inline allow-list and the sandbox
 // headers. Downloads are audited (file.download) once per download — not for
-// HEAD, conditional hits or follow-up Range requests of a media player. The
-// decision is made on the status http.ServeContent commits (auditOnSend),
-// not on the request headers, so no Range / If-Range spelling that still
-// delivers the whole file escapes the audit.
+// HEAD, conditional hits or follow-up Range requests of a media player
+// (httpx.Starts). The decision is made on the status http.ServeContent
+// commits (auditOnSend), not on the request headers, so no Range / If-Range
+// spelling that still delivers the file, or most of it, escapes the audit.
 func (h *handlers) content(w http.ResponseWriter, r *http.Request) {
 	f := h.files(w, r)
 	if f == nil {
@@ -43,7 +44,9 @@ func (h *handlers) content(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rd.Close()
 	if r.Method == http.MethodGet {
-		w = &auditOnSend{ResponseWriter: w, fire: func() { h.auditDownload(r, n, inline) }}
+		p := mw.Principal(r)
+		key := strings.Join([]string{p.UserID, p.SessionID, p.TokenID, n.ID, n.VersionID, strconv.FormatBool(inline)}, "|")
+		w = &auditOnSend{ResponseWriter: w, starts: &h.starts, key: key, fire: func() { h.auditDownload(r, n, inline) }}
 	}
 	httpx.ServeBlob(w, r, n.Name, n.MIME, n.UpdatedAt, n.VersionID, inline, rd)
 }
@@ -62,12 +65,14 @@ func (h *handlers) auditDownload(r *http.Request, n *core.Node, inline bool) {
 }
 
 // auditOnSend runs fire once, when http.ServeContent commits a status that
-// starts a download (deliversStart). ServeContent sets Content-Range and the
+// counts as a download (httpx.Starts). ServeContent sets Content-Range and the
 // multipart Content-Type before it calls WriteHeader, and answers 304, 412
 // and 416 through WriteHeader too, so the committed response — not the
 // request's Range / If-* headers — decides.
 type auditOnSend struct {
 	http.ResponseWriter
+	starts  *httpx.Starts
+	key     string
 	fire    func()
 	decided bool
 }
@@ -75,7 +80,7 @@ type auditOnSend struct {
 func (a *auditOnSend) WriteHeader(code int) {
 	if !a.decided {
 		a.decided = true
-		if deliversStart(code, a.Header()) {
+		if a.starts.Log(a.key, code, a.Header(), time.Now()) {
 			a.fire()
 		}
 	}
@@ -91,26 +96,6 @@ func (a *auditOnSend) Write(p []byte) (int, error) {
 
 // Unwrap lets http.ResponseController reach the underlying writer.
 func (a *auditOnSend) Unwrap() http.ResponseWriter { return a.ResponseWriter }
-
-// deliversStart reports whether a content response with status code and
-// headers h sends the file from its first byte: a 200 (the whole file, also
-// when a Range was ignored or an If-Range did not match), a 206 whose range
-// starts at byte 0, or a multipart/byteranges 206 (browsers and players never
-// ask for several ranges, so every one counts). A player's follow-up 206 for
-// a later range is part of the same view; 304, 412 and 416 send nothing.
-func deliversStart(code int, h http.Header) bool {
-	switch code {
-	case http.StatusOK:
-		return true
-	case http.StatusPartialContent:
-		if strings.HasPrefix(h.Get("Content-Range"), "bytes 0-") {
-			return true
-		}
-		mt, _, _ := strings.Cut(h.Get("Content-Type"), ";")
-		return strings.EqualFold(strings.TrimSpace(mt), "multipart/byteranges")
-	}
-	return false
-}
 
 // ---------- thumbnails ----------
 

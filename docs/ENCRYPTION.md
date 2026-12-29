@@ -216,6 +216,7 @@ The AAD binds each value to its row, so values cannot be moved between rows or c
 | `certs/ca/ca.key.enc` (PKCS#8 DER) | `file\|certs/ca/ca.key` |
 | `certs/ca/client-ca.key.enc` | `file\|certs/ca/client-ca.key` |
 | `certs/custom/key.pem.enc` | `file\|certs/custom/key.pem` |
+| `certs/custom/key.pem.next.enc` (only while the certificate is being replaced) | `file\|certs/custom/key.pem.next` |
 
 ### 6.1 Password-protected zip files
 

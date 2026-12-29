@@ -237,7 +237,9 @@ func lcNewInstaller(cmd *cobra.Command, interactive bool) *installer.Installer {
 	backup := func(ctx context.Context, h *home.Home, in core.BackupInput) (*core.Backup, error) {
 		return lcBackup(ctx, cmd, h, in)
 	}
-	in := installer.New(cmd.OutOrStdout(), cmd.ErrOrStderr(), lcPrompter{cmd: cmd, enabled: interactive},
+	// Plans and summaries show what installed.json says, which the service
+	// account of a system install can write.
+	in := installer.New(textWriter{cmd.OutOrStdout()}, textWriter{cmd.ErrOrStderr()}, lcPrompter{cmd: cmd, enabled: interactive},
 		installer.Hooks{InitHome: lcInitHome, Backup: backup})
 	in.JSON = G.JSON
 	return in

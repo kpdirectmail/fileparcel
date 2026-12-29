@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"fileparcel/internal/cli/clikit"
 	"fileparcel/internal/core"
 	"fileparcel/internal/names"
+	"fileparcel/internal/svc"
 )
 
 // partialSuffix marks an unfinished download next to its destination;
@@ -172,6 +174,21 @@ func localDest(dest, name string) (string, error) {
 // for, never a dot file (a new .bash_profile in the current directory).
 func suggestedName(name, ext string) bool {
 	return strings.HasSuffix(name, ext) && !strings.HasPrefix(name, ".") && !strings.ContainsAny(name, `/\`)
+}
+
+// checkDotFile refuses to save a file that was named by its id only as a dot
+// file nobody typed: whoever uploaded it chose the name, and a new
+// .bash_profile in the home directory runs at the next login.
+func checkDotFile(remote, name, local string) error {
+	if !strings.HasPrefix(name, ".") || strings.HasPrefix(path.Base(remote), ".") {
+		return nil
+	}
+	dest, err := localDest(local, name)
+	if err != nil || dest == local {
+		return err // the local name was given (or "-")
+	}
+	return &hintError{fmt.Errorf("the file is called %q, and programs read files that begin with a dot as their settings", name),
+		"name the local file to save it under, for example " + svc.ShellQuote("./"+strings.TrimLeft(name, "."))}
 }
 
 // checkDest refuses a destination that cannot be written, before anything is

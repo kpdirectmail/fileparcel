@@ -186,7 +186,13 @@ func (svc *Service) preflight(ctx context.Context, a core.UploadActor, b *core.U
 		case b.Conflict == core.ConflictFail:
 			return false, core.Errorf(core.ErrConflict, "“%s” already exists in this folder", e.relPath)
 		case b.Conflict == core.ConflictSkip:
-			e.skipped = true
+			// not for a name that a file declared earlier has taken (policyFor)
+			var twin bool
+			if err := svc.env.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM upload_files WHERE batch_id = ? AND rel_key = ? AND client_ref <> ? AND node_id = ?)`,
+				b.ID, names.Key(e.relPath), e.ref, t.id).Scan(&twin); err != nil {
+				return false, err
+			}
+			e.skipped = !twin
 		case b.Conflict == core.ConflictReplace && t.locked:
 			if err := check.open(t.id); err != nil {
 				return false, err

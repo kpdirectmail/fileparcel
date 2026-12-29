@@ -387,3 +387,61 @@ func TestConfigEditFollowsNoPlantedLink(t *testing.T) {
 		t.Errorf("not edited: %v\n%s", err, b)
 	}
 }
+
+// Before root opens the home itself, a symlink that its account may have
+// planted in the place of a directory or of the database is refused: SQLite
+// follows both, and creates a database in, or turns into one, what they
+// name. A link to something the account owns anyway (data/ moved to another
+// disk) is followed.
+func TestRootRefusesPlantedDatabaseLinks(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("links made by root are trusted")
+	}
+	lcIsolateHost(t)
+	lcFakeRoot(t, nil, false)
+	replace := func(t *testing.T, p, target string) {
+		t.Helper()
+		if err := os.RemoveAll(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"--offline", "config", "get", "server.name"}, {"db", "stats"}} {
+		t.Run(args[len(args)-1], func(t *testing.T) {
+			h, _ := lcInitTestHome(t)
+			args := append([]string{"--home", h.Dir()}, args...)
+			moved := filepath.Join(t.TempDir(), "data")
+			if err := os.Rename(h.DataDir(), moved); err != nil {
+				t.Fatal(err)
+			}
+			replace(t, h.DataDir(), moved)
+			if r := lcRun(t, "", args...); r.code != 0 {
+				t.Errorf("data/ on another disk: %+v", r)
+			}
+
+			replace(t, h.DataDir(), "/usr") // root's
+			if r := lcRun(t, "", args...); r.code == 0 {
+				t.Errorf("data/ planted: %+v", r)
+			}
+
+			replace(t, h.DataDir(), moved)
+			replace(t, h.DB(), "/etc/passwd")
+			if r := lcRun(t, "", args...); r.code == 0 || !strings.Contains(r.err, "sudo chown -h root "+h.DB()) {
+				t.Errorf("planted database: %+v", r)
+			}
+			victim := filepath.Join(t.TempDir(), "empty")
+			if err := os.WriteFile(victim, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			replace(t, h.DB(), filepath.Join(filepath.Dir(victim), "nologin"))
+			if r := lcRun(t, "", args...); r.code == 0 {
+				t.Errorf("planted link to a new file: %+v", r)
+			}
+			if left, _ := os.ReadDir(filepath.Dir(victim)); len(left) != 1 {
+				t.Errorf("root created files outside HOME: %v", left)
+			}
+		})
+	}
+}

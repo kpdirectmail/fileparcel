@@ -26,7 +26,8 @@ import (
 //
 // Filtering (per principal, DESIGN §6a; Principal.Can applies the role and,
 // for API tokens, the admin scope that server permissions need):
-//   - job.* — the creator's own jobs; holders of system.view ("Server
+//   - job.* — the creator's own jobs (API tokens need a files scope for the
+//     job of an upload); holders of system.view ("Server
 //     status") receive every job (the job list is theirs to see anyway, and
 //     system jobs have no user);
 //   - upload.* and share.accessed — only the events of the user they concern
@@ -150,9 +151,13 @@ func deliverable(p *core.Principal, e events.Event) bool {
 	case e.Topic == events.TopicKeysState:
 		return true
 	case strings.HasPrefix(e.Topic, "job."):
+		if own && !filesScope(p) { // the job of an upload names files
+			ev, ok := e.Data.(core.JobEvent)
+			own = ok && ev.Job != nil && ev.Job.Kind != core.JobUploadZip
+		}
 		return own || p.Can(core.CapSystemView)
 	case strings.HasPrefix(e.Topic, "upload."):
-		return own && (p.HasScope(core.ScopeFilesRead) || p.HasScope(core.ScopeFilesWrite))
+		return own && filesScope(p)
 	case e.Topic == events.TopicShareAccessed:
 		return own && p.HasScope(core.ScopeShares)
 	case e.Topic == events.TopicAuthzChanged:
@@ -163,6 +168,11 @@ func deliverable(p *core.Principal, e events.Event) bool {
 		return p.CanAny(caps...)
 	}
 	return false
+}
+
+// filesScope reports whether p may see files (API tokens may lack it).
+func filesScope(p *core.Principal) bool {
+	return p.HasScope(core.ScopeFilesRead) || p.HasScope(core.ScopeFilesWrite)
 }
 
 // authzEvent returns the payload of an authz.changed event.

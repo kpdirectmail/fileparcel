@@ -282,6 +282,32 @@ func TestTwinTakesNumberedName(t *testing.T) {
 	}
 }
 
+// TestTwinDeclaredLater: a declaration may come in chunks, and files may be
+// sent in between. A twin of a file that this upload has stored was "skipped",
+// as if the name had been taken before.
+func TestTwinDeclaredLater(t *testing.T) {
+	e := newStoreEnv(t)
+	alice, root := e.user("alice", 0)
+	e.file(alice, root, "old.txt", []byte("old"))
+	a := core.UploadActor{P: alice}
+	b, err := e.Uploads.CreateBatch(e.ctx, a, core.BatchInput{FolderID: root, Conflict: core.ConflictSkip,
+		Files: []core.UploadFileInput{{ClientRef: "1", RelPath: "a.txt", Size: 5}}})
+	e.must(err)
+	e.sendSmall(a, b.ID, "1", []byte("file1"))
+	st, err := e.Uploads.AddFiles(e.ctx, a, b.ID, []core.UploadFileInput{{ClientRef: "2", RelPath: "A.txt", Size: 5},
+		{ClientRef: "3", RelPath: "Old.txt", Size: 5}})
+	e.must(err)
+	if st[0].State != core.UploadPending || st[1].State != core.UploadSkipped {
+		t.Fatalf("declared %s and %s, want pending and skipped", st[0].State, st[1].State)
+	}
+	e.sendSmall(a, b.ID, "2", []byte("file2"))
+	_, err = e.Uploads.CompleteBatch(e.ctx, a, b.ID)
+	e.must(err)
+	if got, want := e.list(`SELECT name FROM nodes WHERE kind = 'file' AND trashed_at IS NULL`), "A (1).txt a.txt old.txt"; got != want {
+		t.Errorf("stored %q, want %q", got, want)
+	}
+}
+
 // TestDeleteDeeplyNested: deleting an account or a group takes its folders
 // along by cascade, which SQLite limits to 1000 levels: whoever nested their
 // folders deeper could not be deleted.

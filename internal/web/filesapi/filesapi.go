@@ -142,7 +142,8 @@ func Mount(api chi.Router, d *app.Deps) {
 
 // handlers holds the dependencies of the routes.
 type handlers struct {
-	d *app.Deps
+	d      *app.Deps
+	starts httpx.Starts // downloads that are in the audit log
 }
 
 // log returns the service logger (slog.Default outside a wired server).

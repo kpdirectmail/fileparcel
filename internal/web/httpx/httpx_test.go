@@ -11,11 +11,13 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"fileparcel/internal/core"
+	"fileparcel/internal/uploads"
 )
 
 func decodeErr(t *testing.T, rec *httptest.ResponseRecorder) ErrorDetail {
@@ -363,5 +365,61 @@ func TestErrorLogRedactsCredentials(t *testing.T) {
 				t.Errorf("%s: credential logged: %s", c.path, out)
 			}
 		}
+	}
+}
+
+// An upload declaration may have 8 MiB. One with too many entries must be
+// refused before they are built up in memory, whatever they look like.
+func TestDecodeDeclarationMemory(t *testing.T) {
+	const max = 8 << 20
+	check := func(name string, decode func() error) {
+		t.Helper()
+		var a, b runtime.MemStats
+		runtime.ReadMemStats(&a)
+		err := decode()
+		runtime.ReadMemStats(&b)
+		if n := (b.TotalAlloc - a.TotalAlloc) >> 20; n > 100 {
+			t.Errorf("%s took %d MB", name, n)
+		}
+		if e := core.AsError(err); e == nil || e.Code != core.ErrInvalid.Code {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for _, one := range []string{`{}`, `null`, `0`} {
+		list := "[" + one + strings.Repeat(","+one, (max-40)/(len(one)+1))
+		for _, end := range []string{"]", ""} {
+			check(one+" list"+end, func() error {
+				_, err := Decode[[]core.UploadFileInput](req(list+end, "application/json"), max)
+				return err
+			})
+			check(one+" batch"+end, func() error {
+				_, err := Decode[core.BatchInput](req(`{"files":[],"Files":`+list+end+`}`, "application/json"), max)
+				return err
+			})
+		}
+	}
+}
+
+func TestDecodeDeclarationLimit(t *testing.T) {
+	if maxDeclared != uploads.MaxFilesPerCall {
+		t.Fatalf("maxDeclared = %d, uploads.MaxFilesPerCall = %d", maxDeclared, uploads.MaxFilesPerCall)
+	}
+	entry := `{"client_ref":"a","rel_path":"d/[a], {b}.txt","size":3,"mtime":5,"kind":"file","mime":"text/plain"}`
+	for _, n := range []int{0, 1, maxDeclared, maxDeclared + 1} {
+		list := "[" + strings.TrimSuffix(strings.Repeat(entry+",", n), ",") + "]"
+		files, err := Decode[[]core.UploadFileInput](req(list, "application/json"), 8<<20)
+		in, berr := Decode[core.BatchInput](req(`{"folder_id":"x","files":`+list+`}`, "application/json"), 8<<20)
+		if n > maxDeclared {
+			if !errors.Is(err, core.ErrInvalid) || !errors.Is(berr, core.ErrInvalid) || core.AsError(berr).Field != "files" {
+				t.Errorf("%d entries: %v, %v", n, err, berr)
+			}
+			continue
+		}
+		if err != nil || berr != nil || len(files) != n || len(in.Files) != n || in.FolderID != "x" {
+			t.Errorf("%d entries: got %d (%v) and %d (%v)", n, len(files), err, len(in.Files), berr)
+		}
+	}
+	if _, err := Decode[core.BatchInput](req(`{"files":{}}`, "application/json"), 0); !errors.Is(err, core.ErrInvalid) || !strings.Contains(err.Error(), "JSON array") {
+		t.Errorf("not a list: %v", err)
 	}
 }

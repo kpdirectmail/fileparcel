@@ -382,6 +382,8 @@ var principals = map[string]*core.Principal{
 		ElevatedUntil: time.Now().Add(time.Hour)},
 	"mfa":      {UserID: "usr_alice", Username: "alice", Role: core.RoleAdmin, Via: core.ViaSession, AuthLevel: 1},
 	"token":    {UserID: "usr_admin", Username: "admin", Role: core.RoleAdmin, Via: core.ViaToken, AuthLevel: 2, Scopes: []string{core.ScopeFilesRead}},
+	"tokshare": {UserID: "usr_alice", Username: "alice", Role: core.RoleMember, Via: core.ViaToken, AuthLevel: 2, Scopes: []string{core.ScopeShares}},
+	"tokfiles": {UserID: "usr_alice", Username: "alice", Role: core.RoleMember, Via: core.ViaToken, AuthLevel: 2, Scopes: []string{core.ScopeFilesRead}},
 	"adminTok": {UserID: "usr_admin", Username: "admin", Role: core.RoleAdmin, Via: core.ViaToken, AuthLevel: 2, Scopes: []string{core.ScopeAdmin}},
 	"system":   core.SystemPrincipal(core.ViaSocket),
 }
