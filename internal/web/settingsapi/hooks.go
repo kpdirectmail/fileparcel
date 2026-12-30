@@ -1,10 +1,12 @@
 package settingsapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 
 	"fileparcel/internal/core"
+	"fileparcel/internal/netinfo"
 	"fileparcel/internal/web/mw"
 )
 
@@ -44,7 +46,27 @@ func runKeyChecks(views map[string]core.SettingView, keys []string, checks ...fu
 // listable reports whether GET /admin/settings shows v to the caller (capVisible, caps.go).
 func listable(p *core.Principal, v core.SettingView) bool { return capVisible(p, v) }
 
-// extraWarnings are appended to the PATCH /admin/settings warnings (ingressWarnings, managed.go).
-func (a *api) extraWarnings(changes map[string]json.RawMessage) []string {
-	return a.ingressWarnings(changes)
+// extraWarnings are appended to the PATCH /admin/settings warnings
+// (ingressWarnings, managed.go; proxyWarnings).
+func (a *api) extraWarnings(ctx context.Context, changes map[string]json.RawMessage) []string {
+	return append(a.ingressWarnings(changes), a.proxyWarnings(ctx, changes)...)
+}
+
+// proxyWarnings says at once what the doctor reports from now on when a
+// PATCH made every visitor a trusted proxy.
+func (a *api) proxyWarnings(ctx context.Context, changes map[string]json.RawMessage) []string {
+	if _, ok := changes["server.trusted_proxies"]; !ok || a.d == nil {
+		return nil
+	}
+	n, ok := a.d.Network.(exposureLister)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, e := range n.Exposures(ctx) {
+		if e.ID == netinfo.ExposureTrustedProxies {
+			out = append(out, e.Message+" "+e.Hint)
+		}
+	}
+	return out
 }

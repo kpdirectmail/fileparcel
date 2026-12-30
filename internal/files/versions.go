@@ -16,10 +16,12 @@ func (svc *Service) versionsKeep() int64 {
 }
 
 // pruneVersions deletes the oldest versions of nodeID beyond keep (never
-// the current version), releases their quota and queues their blobs.
+// the current version), releases their quota and queues their blobs. The
+// order is that of their rows (rowid): the clock may have been set back
+// between two versions.
 func (o *op) pruneVersions(spaceID, nodeID, currentID string, keep int64) error {
 	rows, err := o.q.QueryContext(o.ctx, `SELECT id, blob_id, size FROM file_versions WHERE node_id = ? AND id != ?
-		ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?`, nodeID, currentID, max(0, keep-1))
+		ORDER BY rowid DESC LIMIT -1 OFFSET ?`, nodeID, currentID, max(0, keep-1))
 	if err != nil {
 		return err
 	}
@@ -63,7 +65,7 @@ func (svc *Service) Versions(ctx context.Context, p *core.Principal, id string) 
 			v.created_at, COALESCE(v.created_by, ''), COALESCE(NULLIF(u.display_name, ''), u.username, ''),
 			COALESCE(v.zip_encryption, '')
 			FROM file_versions v LEFT JOIN users u ON u.id = v.created_by
-			WHERE v.node_id = ? ORDER BY v.created_at DESC, v.id DESC`, n.ID)
+			WHERE v.node_id = ? ORDER BY v.rowid DESC`, n.ID)
 		if err != nil {
 			return err
 		}

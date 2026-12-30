@@ -231,7 +231,7 @@ waits for its health check.`,
 			if err := m.Install(ctx, start); err != nil {
 				return err
 			}
-			rec.Kind, rec.UnitPath, rec.Boot, rec.Home = kind, m.RegistrationPath(), b, e.h.Dir()
+			rec.Kind, rec.UnitPath, rec.Boot, rec.Home = kind, m.RegistrationPath(), b, o.Home
 			rec.HTTPSPort, rec.HTTPPort = o.HTTPSPort, o.HTTPPort
 			if kind.System() {
 				rec.ServiceUser = o.User

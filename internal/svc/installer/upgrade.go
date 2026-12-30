@@ -86,7 +86,7 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 	}
 	same := sameFile(newBin, h.Binary())
 	var newInfo buildinfo.Info
-	if same {
+	if same && sameFile(in.Executable, newBin) {
 		newInfo = in.Build
 	} else {
 		// Run only the verified bytes (the file may have been replaced since
@@ -106,7 +106,16 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 	if !same && in.sameRelease(ctx, h, newBin, o.BinarySHA256, newInfo, cur) {
 		same = true
 	}
-	if same && !repair {
+	// The binary is in place, but the upgrade that installed it ended before
+	// VERSION, uninstall.sh, docs/ and the record followed (Ctrl-C, a full
+	// disk, a crash): the rest of its steps is done now.
+	unfinished := same && (firstWord(cur) != newInfo.Version || rec.Version != newInfo.Version)
+	lostLink, lostService := false, false
+	if !repair {
+		lostLink, lostService = in.lost(ctx, h, rec, o.Install)
+		unfinished = unfinished || same && (lostLink || lostService)
+	}
+	if same && !repair && !unfinished {
 		// Through the summary, so --json still prints JSON.
 		v := firstWord(cur)
 		if v == "" {
@@ -161,7 +170,7 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 	}
 
 	plan := &svc.Plan{Title: "FileParcel upgrade plan"}
-	if repair && same {
+	if same {
 		plan.Title = "FileParcel repair plan"
 	}
 	if o.DryRun {
@@ -242,7 +251,7 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 			return nil
 		}, h.Binary())
 	}
-	if repair && o.Install != nil && rec.Symlink != "" {
+	if lostLink || (repair && o.Install != nil && rec.Symlink != "") {
 		plan.Add("Link "+rec.Symlink+" -> "+h.Binary(), func(ctx context.Context) error {
 			_, err := svc.EnsureSymlink(rec.Symlink, h.Binary(), o.Force)
 			return err
@@ -266,9 +275,9 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 	if mgr != nil {
 		// Start it again when it was running (or is being registered now,
 		// unless --no-start); a deliberately stopped service stays stopped.
-		start := active || (repair && (o.Install == nil || !o.Install.NoStart))
+		start := active || ((repair || lostService) && (o.Install == nil || !o.Install.NoStart))
 		title := "Refresh the service registration"
-		if repair {
+		if repair || lostService {
 			title = "Register the " + rec.Kind.Describe()
 		}
 		if start {
@@ -316,7 +325,7 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 				}
 				return in.rollback(ctx, h, mgr, port, cur, pre, err)
 			})
-		} else if repair {
+		} else if repair || lostService {
 			plan.Note("The service is registered but not started (--no-start): start it with \"fileparcel service start\".")
 		} else {
 			plan.Note("The service was stopped and stays stopped: start it with \"fileparcel service start\".")
@@ -372,7 +381,7 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 		if mgr != nil {
 			rec.UnitPath = mgr.RegistrationPath()
 		}
-		if !same {
+		if !same || unfinished {
 			rec.UpgradedAt = in.now()
 		}
 		return in.writeRecord(h, rec)
@@ -595,6 +604,23 @@ func checkSHA256(p, want string) error {
 		return fmt.Errorf("%s changed after it was verified (expected SHA-256 %s, got %s)", p, want, got)
 	}
 	return nil
+}
+
+// lost reports whether the command link and the service registration that rec
+// names are gone, so that an upgrade makes them again; install (may be nil) can
+// refuse the link. The record of a system install can be written by the
+// service account: root makes only the default link again.
+func (in *Installer) lost(ctx context.Context, h *home.Home, rec *svc.Installed, install *InstallOptions) (link, service bool) {
+	if rec.Symlink != "" && (install == nil || !install.NoSymlink) && (!rec.Kind.System() || rec.Symlink == svc.DefaultSymlink(in.Host)) {
+		st, _ := svc.InspectSymlink(rec.Symlink, h.Binary())
+		link = st == svc.SymlinkMissing
+	}
+	mgr, err := in.managerFor(h, rec, rec.Boot)
+	if err != nil || mgr == nil {
+		return link, false
+	}
+	_, err = os.Lstat(mgr.RegistrationPath())
+	return link, errors.Is(err, fs.ErrNotExist)
 }
 
 // movedHome reports whether an install record written for the home at

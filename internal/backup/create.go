@@ -448,12 +448,13 @@ func (s *Service) writeArchive(ctx context.Context, hdr Header, name string, pla
 	// blobs that follow do not depend on it).
 	releaseKeys := s.holdKeyMaterial()
 	defer releaseKeys()
-	// A full backup copies the blobs its snapshot lists, so data
+	// A full backup copies the blobs its snapshot lists, so none of them may
+	// go from before the snapshot until the last one is in: data
 	// re-encryption (which deletes the old blob of every file it
-	// re-encrypts) pauses from before the snapshot until the last blob is in.
-	releaseBlobs := func() {}
+	// re-encrypts) pauses, and the files of deleted blobs stay until then.
+	blobsListed, releaseBlobs := func() {}, func() {}
 	if hdr.Scope == core.BackupFull {
-		releaseBlobs = s.holdBlobs()
+		blobsListed, releaseBlobs = s.holdBlobs()
 	}
 	defer releaseBlobs()
 	snap := filepath.Join(hm.TmpDir(""), "snapshot-"+hdr.BackupID+".db")
@@ -477,6 +478,7 @@ func (s *Service) writeArchive(ctx context.Context, hdr Header, name string, pla
 	if err := s.snapshot(ctx, snap); err != nil {
 		return nil, fmt.Errorf("database snapshot: %w", err)
 	}
+	blobsListed()
 	st, err := os.Stat(snap)
 	if err != nil {
 		return nil, err
@@ -740,13 +742,25 @@ func (s *Service) holdKeyMaterial() func() {
 // while a full backup copies the blobs (see keys.HoldBlobs).
 type blobHolder interface{ HoldBlobs() func() }
 
-// holdBlobs pauses data re-encryption until the returned func is called
-// (calling it twice is harmless).
-func (s *Service) holdBlobs() func() {
+// fileHolder is implemented by *blobstore.Service: it keeps the files of
+// deleted blobs meanwhile (see blobstore.HoldFiles).
+type fileHolder interface {
+	HoldFiles() (listed, release func())
+}
+
+// holdBlobs pauses data re-encryption and the deletion of blob files until
+// release is called; listed says that the snapshot is made, so that newer
+// blobs may go. (Calling them twice is harmless.)
+func (s *Service) holdBlobs() (listed, release func()) {
+	resume, free := func() {}, func() {}
 	if k, ok := s.env.Keys.(blobHolder); ok {
-		return k.HoldBlobs()
+		resume = k.HoldBlobs()
 	}
-	return func() {}
+	listed = func() {}
+	if b, ok := s.blobs.(fileHolder); ok {
+		listed, free = b.HoldFiles()
+	}
+	return listed, func() { resume(); free() }
 }
 
 type blobRef struct {

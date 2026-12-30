@@ -41,7 +41,7 @@ func SystemdUnit(o Options) ([]byte, error) {
 	line("[Service]")
 	line("Type=notify")
 	line("NotifyAccess=main")
-	line("ExecStart=" + systemdQuote(o.Binary) + " serve --home " + systemdQuote(o.Home))
+	line("ExecStart=" + systemdProgram(o.Binary) + " serve --home " + systemdQuote(o.Home))
 	line("Restart=always")
 	line("RestartSec=2")
 	line("TimeoutStopSec=40")
@@ -105,6 +105,17 @@ func systemdQuote(s string) string {
 	s = strings.ReplaceAll(s, `"`, `\"`)
 	s = strings.ReplaceAll(s, "$", "$$")
 	return `"` + systemdEscapeSpecifiers(s) + `"`
+}
+
+// systemdProgram quotes the program of ExecStart. systemd refuses a program
+// path with a quote or a backslash however it is escaped ("/home/pat/Pat's
+// files"), and does not turn "$$" back into "$" there; both are fine in the
+// arguments, so a shell runs such a program (exec keeps the main PID).
+func systemdProgram(p string) string {
+	if strings.ContainsAny(p, `'"\$`) {
+		return `/bin/sh -c 'exec "$$0" "$$@"' ` + systemdQuote(p)
+	}
+	return systemdQuote(p)
 }
 
 func systemdEscapeSpecifiers(s string) string { return strings.ReplaceAll(s, "%", "%%") }

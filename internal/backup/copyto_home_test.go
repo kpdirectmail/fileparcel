@@ -58,3 +58,30 @@ func TestCopyToOutsideHome(t *testing.T) {
 		t.Fatalf("copy outside: %s %v", dst, err)
 	}
 }
+
+// backups/ may be a link to another disk (docs/INSTALL.md): the backups are
+// not lost with the disk of the files then, and the doctor must not say so.
+func TestConfigTellsBackupsOnAnotherDisk(t *testing.T) {
+	te := newTestEnv(t)
+	c, err := te.svc.Config(context.Background())
+	if err != nil || c.OtherDisk {
+		t.Errorf("one disk: %+v, %v", c, err)
+	}
+	other, err := os.MkdirTemp("/dev/shm", "fp-test-")
+	if err != nil {
+		t.Skip("no second file system")
+	}
+	t.Cleanup(func() { os.RemoveAll(other) })
+	if sameDisk(other, te.h.BlobsDir()) {
+		t.Skip("the temporary folder is on /dev/shm")
+	}
+	if err := os.RemoveAll(te.h.BackupsDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, te.h.BackupsDir()); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := te.svc.Config(context.Background()); err != nil || !c.OtherDisk {
+		t.Errorf("another disk: %+v, %v", c, err)
+	}
+}

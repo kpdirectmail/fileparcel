@@ -3,6 +3,7 @@ package files
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -477,56 +478,56 @@ func (svc *Service) ListTrash(ctx context.Context, p *core.Principal, q core.Lis
 
 // EmptyTrash implements core.Files: purges every trash root of the spaces
 // where the actor may purge (their personal space; group spaces they
-// manage), in batches.
+// manage). What goes to the trash after it began stays there, and an item
+// that somebody else purges or restores meanwhile is left out.
 func (svc *Service) EmptyTrash(ctx context.Context, p *core.Principal) error {
-	for {
-		var batch []string
-		err := svc.read(ctx, p, func(o *op) error {
-			if err := o.checkScope(core.PermEdit); err != nil {
-				return err
-			}
-			cond, args := "", []any{}
-			if o.a.system {
-				cond = "1"
-			} else {
-				var mgr []string
-				for g, role := range o.a.groups {
-					if role == core.GroupRoleManager {
-						mgr = append(mgr, g)
-					}
-				}
-				cond = "(s.kind = 'user' AND s.owner_user_id = ?)"
-				args = append(args, o.a.userID)
-				if len(mgr) > 0 {
-					cond = "(" + cond + " OR (s.kind = 'group' AND s.group_id IN (" + placeholders(len(mgr)) + ")))"
-					args = append(args, anyArgs(mgr)...)
-				}
-			}
-			rows, err := o.q.QueryContext(o.ctx, `SELECT n.id FROM nodes n JOIN spaces s ON s.id = n.space_id
-				WHERE n.trash_root = 1 AND n.trashed_at IS NOT NULL AND `+cond+` LIMIT 100`, args...)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var id string
-				if err := rows.Scan(&id); err != nil {
-					return err
-				}
-				batch = append(batch, id)
-			}
-			return rows.Err()
-		})
-		if err != nil || len(batch) == 0 {
+	var roots []string
+	err := svc.read(ctx, p, func(o *op) error {
+		if err := o.checkScope(core.PermEdit); err != nil {
 			return err
 		}
-		if err := svc.Purge(ctx, p, batch); err != nil {
+		cond, args := "", []any{}
+		if o.a.system {
+			cond = "1"
+		} else {
+			var mgr []string
+			for g, role := range o.a.groups {
+				if role == core.GroupRoleManager {
+					mgr = append(mgr, g)
+				}
+			}
+			cond = "(s.kind = 'user' AND s.owner_user_id = ?)"
+			args = append(args, o.a.userID)
+			if len(mgr) > 0 {
+				cond = "(" + cond + " OR (s.kind = 'group' AND s.group_id IN (" + placeholders(len(mgr)) + ")))"
+				args = append(args, anyArgs(mgr)...)
+			}
+		}
+		rows, err := o.q.QueryContext(o.ctx, `SELECT n.id FROM nodes n JOIN spaces s ON s.id = n.space_id
+			WHERE n.trash_root = 1 AND n.trashed_at IS NOT NULL AND `+cond, args...)
+		if err != nil {
+			return err
+		}
+		return eachString(rows, func(id string) { roots = append(roots, id) })
+	})
+	if err != nil {
+		return err
+	}
+	purged := map[string]bool{}
+	for _, id := range roots {
+		if purged[id] {
+			continue
+		}
+		err := svc.purgeRoot(ctx, p, id, "user", purged)
+		// core.ErrInvalid: it is not in the trash any more.
+		if err != nil && !errors.Is(err, core.ErrNotFound) && !errors.Is(err, core.ErrInvalid) {
 			return err
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 	}
+	return nil
 }
 
 // purgeExpired purges trash roots older than the retention (job

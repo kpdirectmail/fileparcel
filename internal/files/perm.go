@@ -240,35 +240,16 @@ func (o *op) fillPerms(rows []*nodeRow) ([]*nodeRow, error) {
 		if o.a.grants == nil {
 			o.a.grants = map[string]core.Perm{}
 		}
-		for _, id := range need {
-			o.a.grants[id] = core.PermNone
-		}
+		best := map[string]core.Perm{} // on the node or a folder above it
 		if ok {
-			cond, args := o.grantCond("g")
-			q := `WITH RECURSIVE anc(start, id, parent_id) AS (
-					SELECT id, id, parent_id FROM nodes WHERE id IN (` + placeholders(len(need)) + `)
-					UNION ALL
-					SELECT anc.start, n.id, n.parent_id FROM nodes n JOIN anc ON n.id = anc.parent_id
-				)
-				SELECT anc.start, MAX(` + grantLevel + `)
-				FROM anc JOIN node_grants g ON g.node_id = anc.id WHERE ` + cond + ` GROUP BY anc.start`
-			rs, err := o.q.QueryContext(o.ctx, q, append(anyArgs(need), args...)...)
+			anc, err := o.ancestors(need)
 			if err != nil {
 				return nil, err
 			}
-			for rs.Next() {
-				var id string
-				var best int
-				if err := rs.Scan(&id, &best); err != nil {
-					rs.Close()
-					return nil, err
-				}
-				o.a.grants[id] = core.Perm(best)
-			}
-			rs.Close()
-			if err := rs.Err(); err != nil {
-				return nil, err
-			}
+			anc.down(func(id string, a ancestor) { best[id] = max(a.grant, best[a.parent]) })
+		}
+		for _, id := range need {
+			o.a.grants[id] = best[id]
 		}
 	}
 	out := rows[:0:0]

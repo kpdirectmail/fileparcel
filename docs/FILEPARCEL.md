@@ -1071,7 +1071,7 @@ Sensitive actions require that you confirmed your identity within the last `auth
 changing roles or deleting users, resetting others' passwords or 2FA, key and certificate operations,
 changing the network policy, turning Tailscale Funnel or Serve on or off (or changing them), restoring, deleting or
 downloading backups, changing settings in the *auth, network, tls, acme, tailscale, funnel, mtls, keys, backup, server,
-mdns* and *email* sections, adding an authenticator app or a passkey,
+mdns, email, audit* and *ratelimit* sections, adding an authenticator app or a passkey,
 removing your own second factor, changing your own e-mail address, creating admin-scope API tokens, and creating admin
 invitations or showing their links. The web app asks
 for your password, an authenticator code or a passkey when needed. The local CLI (admin socket) is always
@@ -1236,7 +1236,9 @@ names and IPs — protection against DNS-rebinding attacks from malicious web pa
 **Behind a reverse proxy.** FileParcel is designed to terminate TLS itself. If you nevertheless put it
 behind a proxy (Caddy, nginx, Traefik): proxy to `https://<server>:8443` (verify with the local CA), set
 `server.trusted_proxies` to the proxy's address so that `X-Forwarded-For` is honoured for the client IP,
-and set `server.public_url` to the external URL (used in links, invitations and for passkeys). That URL is
+and set `server.public_url` to the external URL (used in links, invitations and for passkeys). Never trust a
+range such as `0.0.0.0/0`: every visitor could then claim any address and pass the access policy and the
+limits for wrong passwords (`fileparcel doctor` warns). The public URL is
 scheme, host and port only: FileParcel is served from the root of its host, so give it a host name of its
 own on the proxy rather than a sub-path such as `/files`. The access
 policy then applies twice: to the proxy's own address when it connects (allow it; a proxy on the same
@@ -1765,6 +1767,9 @@ A backup is one encrypted file, `<HOME>/backups/fp-<install>-<date>-<scope>.fpba
 | `metadata` | a consistent snapshot of the database, `fileparcel.toml`, `keys/master.key` and `certs/` — everything except file contents | small (MB) |
 | `full` | the metadata plus every stored (already encrypted) file | the size of your data |
 
+A full backup holds every file as it was when the backup began. The space of what is deleted or replaced while it
+runs is therefore freed only when it has copied all files.
+
 The archive is `tar`, compressed with zstd and encrypted with [age](https://age-encryption.org):
 
 - **X25519 mode** (default): encrypted to one or more public keys (`backup.recipients`; the server's own
@@ -1791,7 +1796,8 @@ A backup is a standard age file; it can be inspected without FileParcel:
   all four values at 0 retention is off and no backup is pruned at all (except by the next rule). (The records of backups that
   failed are removed after a week either way; a failed backup that left a complete archive is kept.) The rules count
   only backups you can rely on: one that failed verification, whose file is gone or that was made when stored files were
-  missing on the disk never pushes out a good one.
+  missing on the disk never pushes out a good one. A backup dated in the future (the clock of the server was wrong) is
+  not counted, and stays until that date.
 - `backup.keep_full` limits how many full backups stay (0 = no limit of its own). A full backup holds every
   file, so on a small disk the rules above can ask for more than fits: with 3, only the 3 newest of the full
   backups they keep stay. Of those that you cannot rely on (see above), only the newest one stays besides them. Old

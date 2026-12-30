@@ -89,6 +89,7 @@ func TestRetentionCountsReliableBackups(t *testing.T) {
 		{"failed verification, limited", "verify", map[string]any{SettingKeepLast: 7, SettingKeepFull: 2}, "023"},
 		{"file gone, limited", "file", map[string]any{SettingKeepLast: 7, SettingKeepFull: 2}, "023"},
 		{"stored files missing, limited", "lost", map[string]any{SettingKeepLast: 7, SettingKeepFull: 1}, "02"},
+		{"made while the clock was ahead", "future", map[string]any{SettingKeepLast: 2, SettingKeepFull: 2}, "0123"},
 		{"all good", "", map[string]any{SettingKeepLast: 7, SettingKeepFull: 2}, "01"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -99,6 +100,7 @@ func TestRetentionCountsReliableBackups(t *testing.T) {
 			for i := range 6 {
 				name := "fp-test-" + id(i) + ".fpbak"
 				var verify, errText any
+				at := time.Now().Add(-time.Duration(i) * 7 * 24 * time.Hour)
 				poor := ""
 				if i < 2 {
 					poor = tt.poor
@@ -108,13 +110,15 @@ func TestRetentionCountsReliableBackups(t *testing.T) {
 					verify, errText = 0, verifyErrPrefix+"checksum mismatch"
 				case "lost":
 					errText = problems(3, "")
+				case "future":
+					at = at.AddDate(1, 0, 0)
 				}
 				if poor != "file" {
 					mustWrite(t, filepath.Join(te.h.BackupsDir(), name), []byte("x"))
 				}
 				if _, err := te.env.DB.Exec(ctx, `INSERT INTO backups (id, scope, state, file_name, encryption, "trigger", created_at, verify_ok, error)
 					VALUES (?, 'full', 'ready', ?, 'x25519', 'schedule', ?, ?, ?)`, id(i), name,
-					db.Ms(time.Now().Add(-time.Duration(i)*7*24*time.Hour)), verify, errText); err != nil {
+					db.Ms(at), verify, errText); err != nil {
 					t.Fatal(err)
 				}
 			}

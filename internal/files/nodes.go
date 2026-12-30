@@ -190,7 +190,10 @@ type nesting struct {
 }
 
 // nestingOf resolves the ancestor chains of list (one recursive query).
-// Unknown ids are simply absent from the result.
+// Unknown ids are simply absent from the result. The grants it reads on the
+// way are kept for the authorize of each item, which would walk up again —
+// except for the nested ones: restoring the outer item may move them out of
+// a folder with a grant before it is their turn.
 func (o *op) nestingOf(list []string) (*nesting, error) {
 	ns := &nesting{depth: make(map[string]int, len(list)), nested: map[string]bool{}}
 	if len(list) < 2 {
@@ -200,28 +203,31 @@ func (o *op) nestingOf(list []string) (*nesting, error) {
 	for _, id := range list {
 		in[id] = true
 	}
-	rows, err := o.q.QueryContext(o.ctx, `WITH RECURSIVE anc(start, id, parent_id, d) AS (
-			SELECT id, id, parent_id, 0 FROM nodes WHERE id IN (`+placeholders(len(list))+`)
-			UNION ALL
-			SELECT anc.start, n.id, n.parent_id, anc.d + 1 FROM nodes n JOIN anc ON n.id = anc.parent_id
-		)
-		SELECT start, id, d FROM anc`, anyArgs(list)...)
+	set, err := o.ancestors(list)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var start, id string
-		var d int
-		if err := rows.Scan(&start, &id, &d); err != nil {
-			return nil, err
+	below := map[string]bool{}     // inside one of list
+	best := map[string]core.Perm{} // grant on the node or a folder above it
+	set.down(func(id string, a ancestor) {
+		best[id] = max(a.grant, best[a.parent])
+		if a.parent == "" {
+			return // depth 0
 		}
-		ns.depth[start] = max(ns.depth[start], d)
-		if d > 0 && in[id] {
-			ns.nested[start] = true
+		ns.depth[id] = ns.depth[a.parent] + 1
+		if below[id] = below[a.parent] || in[a.parent]; below[id] && in[id] {
+			ns.nested[id] = true
+		}
+	})
+	if o.a.grants == nil {
+		o.a.grants = map[string]core.Perm{}
+	}
+	for _, id := range list {
+		if _, known := set[id]; known && !ns.nested[id] {
+			o.a.grants[id] = best[id]
 		}
 	}
-	return ns, rows.Err()
+	return ns, nil
 }
 
 // outermost drops the ids of list that lie inside the subtree of another
@@ -551,9 +557,9 @@ func (o *op) fillPaths(rows []*nodeRow) error {
 type ancestorSet map[string]ancestor
 
 type ancestor struct {
-	name    string
-	parent  string // "" for the root folder of a space
-	granted bool   // the actor has a grant on it
+	name   string
+	parent string    // "" for the root folder of a space
+	grant  core.Perm // the best grant the actor has on it itself
 }
 
 // ancestors loads the nodes of list and every folder above them. Each folder
@@ -567,7 +573,7 @@ func (o *op) ancestors(list []string) (ancestorSet, error) {
 			SELECT n.id, n.parent_id, n.name FROM nodes n JOIN anc ON n.id = anc.parent_id
 		)
 		SELECT anc.id, COALESCE(anc.parent_id, ''), anc.name,
-			EXISTS(SELECT 1 FROM node_grants g WHERE g.node_id = anc.id AND `+gcond+`)
+			COALESCE((SELECT MAX(`+grantLevel+`) FROM node_grants g WHERE g.node_id = anc.id AND `+gcond+`), 0)
 		FROM anc`, append(anyArgs(list), gargs...)...)
 	if err != nil {
 		return nil, err
@@ -577,12 +583,28 @@ func (o *op) ancestors(list []string) (ancestorSet, error) {
 	for rs.Next() {
 		var id string
 		var a ancestor
-		if err := rs.Scan(&id, &a.parent, &a.name, &a.granted); err != nil {
+		if err := rs.Scan(&id, &a.parent, &a.name, &a.grant); err != nil {
 			return nil, err
 		}
 		set[id] = a
 	}
 	return set, rs.Err()
+}
+
+// down calls f once for every node of the set, a folder before what is in it.
+func (set ancestorSet) down(f func(id string, a ancestor)) {
+	seen := make(map[string]bool, len(set))
+	for id := range set {
+		var chain []string
+		for a, ok := set[id]; ok && !seen[id]; a, ok = set[id] {
+			seen[id] = true
+			chain = append(chain, id)
+			id = a.parent
+		}
+		for _, id := range slices.Backward(chain) {
+			f(id, set[id])
+		}
+	}
 }
 
 // path returns the path of node id: from the space root when the whole space
@@ -599,7 +621,7 @@ func (set ancestorSet) path(id string, whole bool) string {
 		if a.parent != "" {
 			parts = append(parts, a.name)
 		}
-		if whole || a.granted {
+		if whole || a.grant > core.PermNone {
 			top = len(parts)
 		}
 		id = a.parent

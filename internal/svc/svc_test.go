@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"reflect"
@@ -172,6 +173,33 @@ func TestGoldenUnits(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// systemd must accept the unit of a home whose path has a quote, a backslash
+// or a dollar sign: it refuses the first two in the program path of
+// ExecStart, however escaped, and takes "$$" there literally.
+func TestSystemdUnitOddPaths(t *testing.T) {
+	analyze, _ := exec.LookPath("systemd-analyze")
+	for _, name := range []string{"Pat's files", `say "hi"`, `back\slash`, "a$b", "100% a b"} {
+		dir := filepath.Join(t.TempDir(), name)
+		must(t, os.MkdirAll(filepath.Join(dir, "bin"), 0o755))
+		bin := filepath.Join(dir, "bin", "fileparcel")
+		must(t, os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755))
+		unit, err := Render(Options{Kind: KindSystemdUser, Home: dir, Binary: bin})
+		must(t, err)
+		if name != "100% a b" && !bytes.Contains(unit, []byte("\nExecStart=/bin/sh -c 'exec \"$$0\" \"$$@\"' \"/")) {
+			t.Errorf("%s: systemd cannot run this program:\n%s", name, unit)
+		}
+		if analyze == "" {
+			continue
+		}
+		f := filepath.Join(t.TempDir(), UnitName)
+		must(t, os.WriteFile(f, unit, 0o644))
+		out, err := exec.Command(analyze, "--user", "--man=no", "verify", f).CombinedOutput()
+		if s := string(out); strings.Contains(s, "special characters") || strings.Contains(s, "not executable") {
+			t.Errorf("%s: systemd-analyze verify: %v\n%s", name, err, out)
+		}
 	}
 }
 
@@ -1206,6 +1234,19 @@ func TestSecureSystemHome(t *testing.T) {
 }
 
 // ---------- firewall ----------
+
+// Without a recorded network (a service registered by "service install") the
+// port cannot be opened by rule. No firewall kind may then answer with the
+// mDNS rule alone: doctor showed it as all there was to do, and the port
+// stayed closed.
+func TestHintsWithoutNetworks(t *testing.T) {
+	in := HintInput{HTTPSPort: 8443, HTTPPort: 8080, BuiltinMDNS: true}
+	for _, fw := range []string{FirewallUFW, FirewallFirewalld, FirewallNftables} {
+		if got := Hints(fw, in); len(got) != 0 {
+			t.Errorf("%s: %q", fw, got)
+		}
+	}
+}
 
 func TestDetectFirewalls(t *testing.T) {
 	old := readFile

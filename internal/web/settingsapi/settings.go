@@ -90,7 +90,7 @@ func (a *api) patchSettings(w http.ResponseWriter, r *http.Request) {
 	if res.RestartRequired == nil {
 		res.RestartRequired = []string{}
 	}
-	res.Warnings = append(a.certWarnings(changes), a.extraWarnings(changes)...)
+	res.Warnings = append(a.certWarnings(changes), a.extraWarnings(r.Context(), changes)...)
 	httpx.OK(w, res)
 }
 

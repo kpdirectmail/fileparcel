@@ -197,6 +197,9 @@ globalThis.localStorage = {
 
 globalThis.URLSearchParams = class URLSearchParams {
   list = [];
+  constructor(q = '') { for (const p of String(q).replace(/^\?/, '').split('&').filter(Boolean)) this.append(...p.split('=').map(decodeURIComponent)); }
+  get(k) { return this.list.find(([x]) => x === k)?.[1] ?? null; }
+  delete(k) { this.list = this.list.filter(([x]) => x !== k); }
   append(k, v) { this.list.push([k, String(v)]); }
   set(k, v) { this.list = this.list.filter(([x]) => x !== k); this.append(k, v); }
   toString() { return this.list.map((p) => p.map(encodeURIComponent).join('=')).join('&'); }
@@ -220,7 +223,7 @@ let answer = () => ({ status: 404 });
 /** The server: fn({method, path, csrf, body}) → {status, body} or a promise of it; a thrown error is a lost connection. */
 export function serve(fn) { answer = fn; }
 globalThis.fetch = async (path, init = {}) => {
-  const req = { method: init.method || 'GET', path: String(path), csrf: init.headers.get('X-FP-CSRF'), body: init.body ? JSON.parse(init.body) : undefined };
+  const req = { method: init.method || 'GET', path: String(path), csrf: init.headers?.get('X-FP-CSRF'), body: init.body ? JSON.parse(init.body) : undefined };
   requests.push(req);
   const { status = 200, body = {} } = await answer(req);
   const text = JSON.stringify(body);

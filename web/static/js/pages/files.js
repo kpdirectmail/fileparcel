@@ -70,6 +70,8 @@ export async function mount(root, ctx) {
   let space = null;
   let seq = 0;
   let complete = false;
+  let listed = false; // the whole folder was listed: a refresh that fails may leave what is on screen
+  let arrived = false; // ?preview= / ?select= were applied
   let pendingSelect = '';
   /** @type {{el: HTMLElement, destroy: () => void} | null} */
   let detailsView = null;
@@ -434,7 +436,10 @@ export async function mount(root, ctx) {
     /** @type {HTMLElement | null} */ (errorSlot.querySelector('input'))?.focus({ preventScroll: true });
   };
 
-  /** @param {boolean} keep */
+  /**
+   * @param {boolean} keep refresh the list on screen. A refresh that overtakes the first load (an upload into this
+   *   folder ends while it opens) takes its place: it applies the query and reports an error like it.
+   */
   async function loadChildren(keep) {
     if (!folder) return;
     const my = ++seq;
@@ -442,6 +447,7 @@ export async function mount(root, ctx) {
     if (!keep) {
       fv.setLoading();
       complete = false;
+      listed = false;
       countEl.textContent = '';
     }
     try {
@@ -473,6 +479,11 @@ export async function mount(root, ctx) {
       if (pendingSelect && items.some((n) => n.id === pendingSelect)) fv.select([pendingSelect], { focus: true });
       pendingSelect = '';
       scheduleDetails();
+      listed = true;
+      if (!arrived) {
+        arrived = true;
+        afterLoad();
+      }
     } catch (err) {
       if (err instanceof ApiError && err.aborted) return;
       if (my !== seq) return;
@@ -480,7 +491,7 @@ export async function mount(root, ctx) {
         folder = { ...folder, lock_open: false };
         renderHeader();
         showLocked(folder.id);
-      } else if (!keep) showError(err);
+      } else if (!listed) showError(err);
       else toast.error(err);
     }
   }
@@ -521,8 +532,6 @@ export async function mount(root, ctx) {
       }
       if (detailsPref.peek() && wideMq.matches) toggleDetails(true);
       await loadChildren(false);
-      if (signal.aborted) return;
-      afterLoad();
     } catch (err) {
       if (err instanceof ApiError && err.aborted) return;
       if (isLockedError(err) && id) {

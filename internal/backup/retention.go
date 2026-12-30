@@ -196,7 +196,8 @@ func (s *Service) Prune(ctx context.Context) (int, error) {
 	pol := s.policy()
 	byScope := map[string][]*core.Backup{}
 	var failed []*core.Backup
-	failCut := s.env.Now().Add(-failedRetention)
+	now := s.env.Now()
+	failCut := now.Add(-failedRetention)
 	rows, err := s.env.DB.Query(ctx, `SELECT `+backupCols+` FROM backups
 		WHERE (state = 'ready' AND "trigger" = 'schedule') OR (state = 'failed' AND created_at < ?)`,
 		db.Ms(failCut))
@@ -216,6 +217,13 @@ func (s *Service) Prune(ctx context.Context) (int, error) {
 				continue
 			}
 			failed = append(failed, b)
+			continue
+		}
+		if b.CreatedAt.After(now) {
+			// The clock was ahead when it was made, or it is behind now. It must
+			// not count as the newest, which would push out every backup made
+			// from now on, and its age is not known: it stays until its time.
+			s.log.Warn("backup: a backup is dated in the future; not pruned", "backup", b.ID, "created_at", b.CreatedAt)
 			continue
 		}
 		byScope[b.Scope] = append(byScope[b.Scope], b)

@@ -388,14 +388,16 @@ func TestDecodeDeclarationMemory(t *testing.T) {
 	for _, one := range []string{`{}`, `null`, `0`} {
 		list := "[" + one + strings.Repeat(","+one, (max-40)/(len(one)+1))
 		for _, end := range []string{"]", ""} {
-			check(one+" list"+end, func() error {
-				_, err := Decode[[]core.UploadFileInput](req(list+end, "application/json"), max)
-				return err
-			})
-			check(one+" batch"+end, func() error {
-				_, err := Decode[core.BatchInput](req(`{"files":[],"Files":`+list+end+`}`, "application/json"), max)
-				return err
-			})
+			for _, after := range []string{"", " x"} { // a decoder sees it only after the value
+				check(one+" list"+end+after, func() error {
+					_, err := Decode[[]core.UploadFileInput](req(list+end+after, "application/json"), max)
+					return err
+				})
+				check(one+" batch"+end+after, func() error {
+					_, err := Decode[core.BatchInput](req(`{"files":[],"Files":`+list+end+`}`+after, "application/json"), max)
+					return err
+				})
+			}
 		}
 	}
 }

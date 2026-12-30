@@ -82,6 +82,7 @@
 package usersapi
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -967,9 +968,23 @@ func (h *handlers) activity(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.TokenID != "" {
 		// As for /me/sessions: whoever finds a token must not learn where and
-		// with what its owner signs in.
+		// with what its owner signs in. The names of files need a files scope
+		// (for those with a link the shares scope will do), unless the token
+		// may read them in the audit log.
+		files := p.HasScope(core.ScopeFilesRead) || p.HasScope(core.ScopeFilesWrite) || p.Can(core.CapAuditView)
 		for i := range page.Items {
-			page.Items[i].IP, page.Items[i].UserAgent = "", ""
+			it := &page.Items[i]
+			it.IP, it.UserAgent = "", ""
+			switch it.TargetType {
+			case "node", "archive":
+				if !files {
+					it.TargetName, it.Details = "", json.RawMessage("{}")
+				}
+			case "share":
+				if !files && !p.HasScope(core.ScopeShares) {
+					it.TargetName, it.Details = "", json.RawMessage("{}")
+				}
+			}
 		}
 	}
 	httpx.OK(w, page)

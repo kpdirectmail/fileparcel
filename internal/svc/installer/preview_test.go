@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"fileparcel/internal/core"
 	"fileparcel/internal/home"
@@ -49,6 +51,51 @@ func TestUpgradeSameReleaseKeepsPrev(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(h.Binary()); string(b) != "new binary" || len(e.backup) != backups {
 		t.Fatalf("binary %q, backups %d → %d", b, backups, len(e.backup))
+	}
+}
+
+// An upgrade that ends after the health check (Ctrl-C, a full disk) has
+// installed the new binary, but VERSION, uninstall.sh, docs/ and the record are
+// still the old release's: running it again finishes them, instead of saying
+// that the old version is already installed.
+func TestUpgradeAgainFinishesInterruptedUpgrade(t *testing.T) {
+	e := newEnv(t, "linux", 1000)
+	h := installedHome(t, e)
+	newBin := filepath.Join(e.root, "release", "bin", "new-fileparcel")
+	must(t, os.WriteFile(newBin, []byte("new binary"), 0o755))
+	must(t, os.WriteFile(e.dir("release/uninstall.sh"), []byte("#!/bin/sh\n# v8\n"), 0o755))
+	o := UpgradeOptions{Home: h, Binary: newBin, SourceDir: e.dir("release"), Yes: true}
+	ctx, cancel := context.WithCancel(context.Background())
+	wait := e.in.HealthWait
+	e.in.HealthWait = func(context.Context, *home.Home, int, time.Duration) error { cancel(); return nil }
+	if err := e.in.Upgrade(ctx, o); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err %v", err)
+	}
+	if b, _ := os.ReadFile(h.Binary()); string(b) != "new binary" || !strings.HasPrefix(readVersion(h), "v7 ") {
+		t.Fatalf("the upgrade did not end after the health check: binary %q, VERSION %q", b, readVersion(h))
+	}
+	e.in.HealthWait = wait
+	e.out.Reset()
+	must(t, e.in.Upgrade(context.Background(), o))
+	if out := e.out.String(); strings.Contains(out, "already installed") || !strings.Contains(out, "upgraded from v7 to v8") {
+		t.Errorf("out %q", out)
+	}
+	if v := readVersion(h); !strings.HasPrefix(v, "v8 ") {
+		t.Errorf("VERSION %q", v)
+	}
+	if b, _ := os.ReadFile(h.UninstallScript()); !strings.Contains(string(b), "# v8") {
+		t.Errorf("uninstall.sh %q", b)
+	}
+	if rec, err := svc.ReadInstalled(h); err != nil || rec.Version != "v8" {
+		t.Errorf("record %+v, %v", rec, err)
+	}
+	if b, _ := os.ReadFile(h.PrevBinary()); string(b) != "old binary" || len(e.backup) != 1 {
+		t.Errorf("prev %q, %d backups", b, len(e.backup))
+	}
+	e.out.Reset()
+	must(t, e.in.Upgrade(context.Background(), o))
+	if !strings.Contains(e.out.String(), "FileParcel v8 is already installed") {
+		t.Errorf("a third time: %q", e.out.String())
 	}
 }
 

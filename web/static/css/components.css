@@ -324,9 +324,9 @@
   gap: var(--fp-space-3) var(--fp-space-4);
   margin-block-end: var(--fp-space-6);
 }
-.page-header-text { display: grid; gap: var(--fp-space-1); min-width: 0; }
+.page-header-text { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--fp-space-1); min-width: 0; }
 .page-title { outline: none; overflow-wrap: anywhere; }
-.page-subtitle { color: var(--fp-text-muted); font-size: var(--fp-text-sm); }
+.page-subtitle { color: var(--fp-text-muted); font-size: var(--fp-text-sm); overflow-wrap: anywhere; }
 .page-actions { display: flex; flex-wrap: wrap; gap: var(--fp-space-2); align-items: center; }
 @media (max-width: 639px) {
   .page-header { margin-block-end: var(--fp-space-4); }

@@ -26,9 +26,10 @@ import (
 
 // Exposure IDs reported by netinfo.
 const (
-	ExposureUserspace   = "tailscale.userspace"
-	ExposureShieldsUp   = "tailscale.shields_up"
-	ExposureCloudflared = "cloudflared"
+	ExposureUserspace      = "tailscale.userspace"
+	ExposureShieldsUp      = "tailscale.shields_up"
+	ExposureCloudflared    = "cloudflared"
+	ExposureTrustedProxies = "proxy.trusted_wide"
 )
 
 // Exposure scan limits.
@@ -59,8 +60,9 @@ type exposureCache struct {
 // Exposures implements the optional exposure listing of the network
 // service (GET /admin/network, doctor): Tailscale in userspace mode or
 // with shields up, a MagicDNS name that does not lead here on this machine
-// (tsdns.go), an old IPv6 prefix in the allow list (staleprefix.go), and a
-// Cloudflare Tunnel forwarding to FileParcel.
+// (tsdns.go), an old IPv6 prefix in the allow list (staleprefix.go), a
+// range of trusted proxies that covers the internet, and a Cloudflare Tunnel
+// forwarding to FileParcel.
 // Cached for a minute; each probe is bounded.
 func (s *Service) Exposures(ctx context.Context) []core.Exposure {
 	sn := s.current()
@@ -72,6 +74,9 @@ func (s *Service) Exposures(ctx context.Context) []core.Exposure {
 		found = append(found, *e)
 	}
 	trusted := s.settingStrings("server.trusted_proxies")
+	if e := wideProxies(trusted); e != nil {
+		found = append(found, *e)
+	}
 	key := fmt.Sprint(s.port, trusted)
 	s.expo.mu.Lock()
 	defer s.expo.mu.Unlock()
@@ -112,6 +117,30 @@ func tailscaleExposures(ts *core.TailscaleInfo) []core.Exposure {
 			Hint:    "sudo tailscale set --shields-up=false"})
 	}
 	return out
+}
+
+// wideProxies reports the entries of server.trusted_proxies that cover a
+// large part of the internet (0.0.0.0/0, ::/0, or halves of them). The
+// visitors themselves then count as proxies: mw.ResolveClientIP walks past
+// the address the real proxy saw to the one the visitor wrote into
+// X-Forwarded-For, and the access policy and the limits judge that one.
+// Private networks and the ranges of a provider are far smaller.
+func wideProxies(entries []string) *core.Exposure {
+	var wide []string
+	for _, e := range entries {
+		p, err := parseEntry(e)
+		if err == nil && (p.Addr().Is4() && p.Bits() < 8 || p.Overlaps(globalV6) && p.Bits() < 16) {
+			wide = append(wide, p.String())
+		}
+	}
+	if len(wide) == 0 {
+		return nil
+	}
+	return &core.Exposure{ID: ExposureTrustedProxies, Severity: "warn",
+		Message: "server.trusted_proxies has " + strings.Join(wide, ", ") + ", so every visitor counts as a trusted proxy and can claim " +
+			"any address (X-Forwarded-For): behind a proxy or tunnel the access policy does not hold, and the limits for wrong " +
+			"passwords and the addresses in the logs mean nothing.",
+		Hint: "Name only the address your proxy connects from, for example: fileparcel config set server.trusted_proxies 127.0.0.1"}
 }
 
 // loopbackTrusted reports whether server.trusted_proxies covers loopback:

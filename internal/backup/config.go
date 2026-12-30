@@ -48,6 +48,7 @@ func (s *Service) Config(ctx context.Context) (*core.BackupConfig, error) {
 	}
 	c.FullBytes, c.FreeBytes = s.fullSpace(ctx)
 	c.CopySameDisk = c.CopyTo != "" && sameDisk(c.CopyTo, s.env.Home.BackupsDir())
+	c.OtherDisk = !sameDisk(s.env.Home.BlobsDir(), s.env.Home.BackupsDir())
 	return c, nil
 }
 

@@ -155,7 +155,7 @@ export async function mount(root, ctx) {
 function accountHead(user) {
   return h('div', { class: 'profile-head' },
     avatarEl(user, 56),
-    h('div', { class: 'stack-sm gap-1' },
+    h('div', { class: 'stack-sm gap-1 break' },
       h('strong', { class: 'text-md', text: user.display_name || user.username || '' }),
       h('span', { class: 'muted text-sm' }, `@${user.username || ''}`, user.created_at ? ` · member since ${date(user.created_at)}` : ''),
       h('span', { class: 'cluster' }, roleBadge(user), user.mfa_enabled ? badge({ text: '2FA on', kind: 'success', icon: 'shield-check' }) : null),

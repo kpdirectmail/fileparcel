@@ -37,7 +37,15 @@ const maxNumberedDirs = 10_000
 // taken is a live node holding a name.
 type taken struct {
 	id, name, kind string
-	locked         bool // covered by a password lock, its own or a folder's
+	locked         bool   // covered by a password lock, its own or a folder's
+	path           string // names.Key of where it is below the destination (set by target)
+}
+
+// folderRef is the folder that an uploaded path leads to (zero: it does not
+// exist yet).
+type folderRef struct {
+	id   string
+	path string // as in taken, with a "/" after every name
 }
 
 // nameCheck resolves declared paths against the destination folder the way
@@ -46,12 +54,12 @@ type nameCheck struct {
 	ctx  context.Context
 	q    querier
 	root string
-	dirs map[string]string     // rel folder path → folder id ("" = does not exist yet)
+	dirs map[string]folderRef  // by rel folder path
 	open func(id string) error // fails when the locked node id is not open for the uploader
 }
 
 func (svc *Service) newNameCheck(ctx context.Context, a core.UploadActor, root string) *nameCheck {
-	return &nameCheck{ctx: ctx, q: svc.env.DB.Reader(), root: root, dirs: map[string]string{}, open: func(id string) error {
+	return &nameCheck{ctx: ctx, q: svc.env.DB.Reader(), root: root, dirs: map[string]folderRef{}, open: func(id string) error {
 		_, err := svc.files.Authorize(ctx, a.P, id, core.PermEdit)
 		return err
 	}}
@@ -72,27 +80,27 @@ func (c *nameCheck) child(parentID, key string) (*taken, error) {
 }
 
 // folder returns the folder that the path segs (below the destination)
-// resolves to, or "" when it does not exist yet. As files.CommitFile
-// creates missing folders, a file holding a folder's name moves the folder
-// to "name (1)", "name (2)", … (names.FindNumbered, as there).
-func (c *nameCheck) folder(segs []string) (string, error) {
+// resolves to. As files.CommitFile creates missing folders, a file holding
+// a folder's name moves the folder to "name (1)", "name (2)", …
+// (names.FindNumbered, as there).
+func (c *nameCheck) folder(segs []string) (folderRef, error) {
 	if len(segs) == 0 {
-		return c.root, nil
+		return folderRef{id: c.root}, nil
 	}
 	k := strings.Join(segs, "/")
-	if id, ok := c.dirs[k]; ok {
-		return id, nil
+	if d, ok := c.dirs[k]; ok {
+		return d, nil
 	}
 	parent, err := c.folder(segs[:len(segs)-1])
 	if err != nil {
-		return "", err
+		return folderRef{}, err
 	}
-	id := ""
-	if parent != "" {
+	var out folderRef
+	if parent.id != "" {
 		name := segs[len(segs)-1]
 		var dir *taken // nil: created at commit
 		n, err := names.FindNumbered(0, maxNumberedDirs, func(n int) (bool, error) {
-			t, err := c.child(parent, names.Key(names.Numbered(name, n, true)))
+			t, err := c.child(parent.id, names.Key(names.Numbered(name, n, true)))
 			if err != nil || t != nil && t.kind != core.KindFolder {
 				return false, err
 			}
@@ -100,29 +108,34 @@ func (c *nameCheck) folder(segs []string) (string, error) {
 			return true, nil
 		})
 		if err != nil {
-			return "", err
+			return folderRef{}, err
 		}
 		if n >= 0 && dir != nil {
 			if dir.locked {
 				if err := c.open(dir.id); err != nil {
-					return "", err
+					return folderRef{}, err
 				}
 			}
-			id = dir.id
+			out = folderRef{id: dir.id, path: parent.path + names.Key(dir.name) + "/"}
 		}
 	}
-	c.dirs[k] = id
-	return id, nil
+	c.dirs[k] = out
+	return out, nil
 }
 
 // target returns the node that holds relPath now (nil when none).
 func (c *nameCheck) target(relPath string) (*taken, error) {
 	segs := strings.Split(relPath, "/")
 	dir, err := c.folder(segs[:len(segs)-1])
-	if err != nil || dir == "" {
+	if err != nil || dir.id == "" {
 		return nil, err
 	}
-	return c.child(dir, names.Key(segs[len(segs)-1]))
+	key := names.Key(segs[len(segs)-1])
+	t, err := c.child(dir.id, key)
+	if t != nil {
+		t.path = dir.path + key
+	}
+	return t, err
 }
 
 // preflight applies the declaration-time checks above to the entries of
@@ -187,9 +200,8 @@ func (svc *Service) preflight(ctx context.Context, a core.UploadActor, b *core.U
 			return false, core.Errorf(core.ErrConflict, "“%s” already exists in this folder", e.relPath)
 		case b.Conflict == core.ConflictSkip:
 			// not for a name that a file declared earlier has taken (policyFor)
-			var twin bool
-			if err := svc.env.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM upload_files WHERE batch_id = ? AND rel_key = ? AND client_ref <> ? AND node_id = ?)`,
-				b.ID, names.Key(e.relPath), e.ref, t.id).Scan(&twin); err != nil {
+			twin, err := svc.storedTwin(ctx, b.ID, e.ref, t)
+			if err != nil {
 				return false, err
 			}
 			e.skipped = !twin

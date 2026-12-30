@@ -897,7 +897,7 @@ export function quotaField(o) {
       return;
     }
     const n = parseSize(input.value);
-    input.setCustomValidity(n === null ? 'Enter a size such as 50 GB.' : Number.isNaN(n) || n <= 0 ? 'Use a number with an optional unit (KB, MB, GB, TB).' : '');
+    input.setCustomValidity(n === null ? 'Enter a size such as 50 GB.' : Number.isNaN(n) || n <= 0 ? 'Use a number such as 1000 or 1.5 with an optional unit (KB, MB, GB, TB).' : '');
   };
   input.addEventListener('input', validate);
   size.el.dataset.touched = initial === 'custom' ? '1' : '';
@@ -1337,12 +1337,13 @@ export function infiniteScroll(sentinel, loadMore) {
 }
 
 /**
- * Parse a size like "10 GB", "500m", "1.5t" into bytes (binary units). Empty → null; invalid → NaN.
+ * Parse a size like "10 GB", "500m", "1.5t" into bytes (binary units). Empty → null; invalid → NaN. A comma is a
+ * decimal point ("1,5 GB"), except before three digits, where it may as well separate the thousands ("1,000 GB").
  * @param {string} s
  * @returns {number | null}
  */
 export function parseSize(s) {
-  const v = String(s || '').trim().toLowerCase().replace(/,/g, '.');
+  const v = String(s || '').trim().toLowerCase().replace(/,(?!\d{3}(?!\d))/g, '.');
   if (!v) return null;
   const m = /^(\d+(?:\.\d+)?)\s*([kmgtp]?)(?:i?b)?$/.exec(v);
   if (!m) return Number.NaN;

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -17,7 +16,6 @@ import (
 	"fileparcel/internal/core"
 	"fileparcel/internal/db"
 	"fileparcel/internal/ids"
-	"fileparcel/internal/names"
 )
 
 // Lock keys.
@@ -708,40 +706,76 @@ func (svc *Service) commitNode(ctx context.Context, a core.UploadActor, b *core.
 
 // policyFor returns the conflict policy for one file of batch b. "Replace"
 // and "skip" are about what was in the folder before. Two files of the same
-// upload can have the same name here as well (Makefile and makefile, from a
-// disk that tells them apart): once one of them is stored, the other gets a
-// name of its own instead of replacing it or being left out. So does a
-// "makefile (1)" when such a twin was stored under that name. Files with a
-// twin are stored one after the other; unlock ends that.
+// upload can lead to the same place here (storedTwin): once one of them is
+// stored, the other gets a name of its own instead of replacing it or being
+// left out. The files of such an upload are therefore stored one after the
+// other; unlock ends that.
 func (svc *Service) policyFor(ctx context.Context, b *core.UploadBatch, f *fileRow) (c core.ConflictPolicy, unlock func(), err error) {
 	unlock = func() {}
 	if b.Conflict != core.ConflictReplace && b.Conflict != core.ConflictSkip {
 		return b.Conflict, unlock, nil
 	}
-	const twin = `SELECT EXISTS(SELECT 1 FROM upload_files o WHERE o.batch_id = ? AND o.id <> ? AND o.kind = 'file' AND o.rel_key IN (?, ?)`
-	const stored = ` AND o.state = 'committed' AND (o.rel_key = ? OR EXISTS(SELECT 1 FROM nodes n WHERE n.id = o.node_id AND n.name_key = ?))`
-	key := names.Key(f.RelPath)
-	args := []any{b.ID, f.ID, key, numberedPath.ReplaceAllString(key, "$1$2")}
-	var has bool
-	if err := svc.env.DB.QueryRow(ctx, twin+`)`, args...).Scan(&has); err != nil || !has {
-		return b.Conflict, unlock, err
-	}
 	if unlock, err = svc.locks.Lock(ctx, "n:"+b.ID); err != nil {
 		return "", nil, err
 	}
-	if err := svc.env.DB.QueryRow(ctx, twin+stored+`)`, append(args, key, path.Base(key))...).Scan(&has); err != nil {
+	check := svc.newNameCheck(ctx, core.UploadActor{}, b.FolderID)
+	check.open = func(string) error { return nil } // CommitFile refuses a locked folder
+	t, err := check.target(f.RelPath)
+	twin := false
+	if err == nil && t != nil {
+		twin, err = svc.storedTwin(ctx, b.ID, f.ClientRef, t)
+	}
+	if err != nil {
 		unlock()
 		return "", nil, err
 	}
-	if has {
+	if twin {
 		return core.ConflictRename, unlock, nil
 	}
 	return b.Conflict, unlock, nil
 }
 
-// numberedPath matches a path that ends in a name made by names.Numbered;
-// $1$2 is the path with the name it was made from.
-var numberedPath = regexp.MustCompile(`^(.*[^/]) \([0-9]+\)(\.[^./]*)?$`)
+// storedTwin reports whether t, which holds the name that the file ref of a
+// batch is about to take, is where another file of the same batch was stored.
+// The disk an upload comes from can tell names apart that are one here
+// (Makefile and makefile); the second of them is stored as "makefile (1)",
+// which a third file can be called. And where a file holds the name of the
+// folder "docs", both "docs/a" and "docs (1)/a" lead to "docs (1)/a".
+func (svc *Service) storedTwin(ctx context.Context, batchID, ref string, t *taken) (bool, error) {
+	from := cameFrom(t.path)
+	args := append([]any{batchID, ref, t.id}, from...)
+	var has bool
+	err := svc.env.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM upload_files WHERE batch_id = ? AND client_ref <> ? AND node_id = ?
+		AND kind = 'file' AND state = 'committed' AND rel_key IN (?`+strings.Repeat(", ?", len(from)-1)+`))`, args...).Scan(&has)
+	return has, err
+}
+
+// numberedName matches a name made by names.Numbered; $1$2 is the name it
+// was made from.
+var numberedName = regexp.MustCompile(`^(.+) \([0-9]+\)(\.[^.]*)?$`)
+
+// cameFrom returns the paths (names.Key) that an upload can have stored at
+// path: itself, and those with some of its numbers left out.
+func cameFrom(path string) []any {
+	out := []string{""}
+	for i, name := range strings.Split(path, "/") {
+		plain := numberedName.ReplaceAllString(name, "$1$2")
+		for j := range out {
+			if i > 0 {
+				out[j] += "/"
+			}
+			if plain != name && len(out) < 64 { // enough for six numbered names
+				out = append(out, out[j]+plain)
+			}
+			out[j] += name
+		}
+	}
+	args := make([]any, len(out))
+	for i, p := range out {
+		args[i] = p
+	}
+	return args
+}
 
 // forgetDigests drops the part digests of the committed files that match cond
 // and are now protected by a password lock: a digest identifies known

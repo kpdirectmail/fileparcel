@@ -3,6 +3,8 @@ package files
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -382,6 +384,42 @@ func TestRestoreFallbackNeedsEditOnRoot(t *testing.T) {
 	}
 	if res, err := e.svc.Restore(e.ctx, mem.Principal, []string{y.ID}); err != nil || res[0].ParentID != groot {
 		t.Fatalf("member restore to the group root: %+v %v", res, err)
+	}
+}
+
+// TestVersionsKeepClockSetBack: a version saved while the clock was ahead
+// counted as the newest one once the clock was right again, so the version
+// before the current one was deleted and an older one kept.
+func TestVersionsKeepClockSetBack(t *testing.T) {
+	e := newEnv(t)
+	u := e.user("u", core.RoleMember)
+	e.settings.set(settingVersionsKeep, int64(2))
+	var id string
+	for i, step := range []time.Duration{-2 * time.Hour, time.Minute, time.Minute} {
+		n, err := e.svc.CommitFile(e.ctx, u.Principal, u.rootID, "doc.txt", e.blobs.put(t, fmt.Appendf(nil, "%d", i+1)),
+			core.FileMeta{}, core.ConflictReplace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id = n.ID
+		e.clock.Advance(step)
+	}
+	vs, err := e.svc.Versions(e.ctx, u.Principal, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, v := range vs {
+		_, r, err := e.svc.Open(e.ctx, u.Principal, id, v.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(r)
+		r.Close()
+		got = append(got, string(b))
+	}
+	if !slices.Equal(got, []string{"3", "2"}) {
+		t.Errorf("kept versions %v, want [3 2]", got)
 	}
 }
 
@@ -875,5 +913,54 @@ func TestPurgeRejectsTheWholeCall(t *testing.T) {
 	}
 	if e.audit.count(core.ActFilePurge) != 0 {
 		t.Fatal("the refused call purged and audited something")
+	}
+}
+
+// TestEmptyTrashWhileItChanges: emptying the trash stopped with "not found"
+// (or "not in the trash") when somebody else purged or restored an item of it
+// meanwhile, and also deleted for good what went to the trash after it began.
+func TestEmptyTrashWhileItChanges(t *testing.T) {
+	e := newEnv(t)
+	u := e.user("u", core.RoleMember)
+	var ids []string
+	for i := range 6 {
+		ids = append(ids, e.file(u, u.rootID, "f"+strconv.Itoa(i), strconv.Itoa(i)).ID)
+	}
+	late := e.file(u, u.rootID, "late", "late").ID
+	if err := e.svc.Trash(e.ctx, u.Principal, ids); err != nil {
+		t.Fatal(err)
+	}
+	restored := ""
+	e.blobs.onDelete = func(string) { // the first item is gone
+		e.blobs.onDelete = nil
+		var left []string
+		for _, id := range ids {
+			if n, err := e.svc.GetSys(e.ctx, id); err == nil {
+				left = append(left, n.ID)
+			}
+		}
+		restored = left[1]
+		if _, err := e.svc.Restore(e.ctx, u.Principal, left[1:2]); err != nil {
+			t.Error(err)
+		}
+		if err := e.svc.Purge(e.ctx, u.Principal, left[2:3]); err != nil {
+			t.Error(err)
+		}
+		if err := e.svc.Trash(e.ctx, u.Principal, []string{late}); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := e.svc.EmptyTrash(e.ctx, u.Principal); err != nil {
+		t.Errorf("empty the trash: %v", err)
+	}
+	if n, err := e.svc.Get(e.ctx, u.Principal, restored); err != nil || n.TrashedAt != nil {
+		t.Errorf("restored item: %+v, %v", n, err)
+	}
+	page, err := e.svc.ListTrash(e.ctx, u.Principal, core.ListQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := nodeNames(page.Items); !slices.Equal(got, []string{"late"}) {
+		t.Errorf("in the trash: %v, want only what came later", got)
 	}
 }

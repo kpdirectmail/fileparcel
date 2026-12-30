@@ -10,6 +10,7 @@ they look for are inside the first screenful of the virtualized list.
 from __future__ import annotations
 
 import re
+import secrets
 
 import pytest
 from conftest import (
@@ -18,6 +19,7 @@ from conftest import (
     api_storage_state,
     assert_no_overflow,
     assert_tap_targets,
+    cookie_state,
     long_press,
     shot,
 )
@@ -323,3 +325,32 @@ def test_sheets_ignore_toolbar_viewport_loss(new_page, server, sample_state, req
     share.get_by_role("button", name="Done").click()
     expect(share).to_be_hidden()
     watch.assert_clean()
+
+
+def test_320px_long_names(new_page, server):
+    """Names, titles and descriptions without a space wrap: no page scrolls sideways, inside or as a whole."""
+    admin = server.client()
+    admin.login(server.admin, server.admin_password, server.admin_totp, server.clock)
+    admin.elevate(server.admin_password)
+    name, password = "l" + "o" * 24 + secrets.token_hex(3), "Ui-" + secrets.token_hex(12)
+    admin.ok("POST", "/api/v1/admin/users", {"username": name, "password": password, "role": "member",
+                                             "display_name": "W" * 60, "email": "a" * 60 + "@" + "b" * 60 + ".example"})
+    group = admin.ok("POST", "/api/v1/admin/groups", {"name": "G" * 50 + secrets.token_hex(4), "description": "D" * 400})
+    me = server.client()
+    me.login(name, password)
+    node = me.upload_small(me.root_id(), "n" * 180 + ".txt", b"x")
+    share = me.ok("POST", "/api/v1/shares", {"kind": "link", "node_id": node, "title": "T" * 100, "message": "M" * 500})
+    url = share["url"]
+    for state, route in ((cookie_state(server, me), "/settings/profile"),
+                         (None, url[url.index("/s/"):]),
+                         (cookie_state(server, admin), f"/admin/groups/{group['id']}")):
+        kw = {"storage_state": state} if state else {}
+        page, watch = new_page(profile="Pixel 7", viewport={"width": 320, "height": 640}, **kw)
+        page.goto(route)
+        page.wait_for_load_state("networkidle")
+        expect(page.locator("h1").first).to_be_visible()
+        assert_no_overflow(page)
+        wide = page.evaluate("() => [...document.querySelectorAll('main, .card')].filter((e) => e.scrollWidth > e.clientWidth + 2)"
+                             ".map((e) => `${e.className} ${e.scrollWidth} > ${e.clientWidth}`)")
+        assert not wide, f"{route}: {wide}"
+        watch.assert_clean()

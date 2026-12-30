@@ -48,7 +48,7 @@ const SECTIONS = /** @type {[string, string, string][]} */ ([
 const MANAGED_ELSEWHERE = new Set(['network.access_mode', 'network.allow_cidrs', 'network.deny_cidrs']);
 
 /** Sections whose changes require step-up (§9.3; settingsapi.SensitiveSections). */
-const SENSITIVE = new Set(['auth', 'network', 'tls', 'acme', 'mtls', 'keys', 'backup', 'server', 'mdns', 'email', 'tailscale', 'funnel']);
+const SENSITIVE = new Set(['auth', 'network', 'tls', 'acme', 'mtls', 'keys', 'backup', 'server', 'mdns', 'email', 'tailscale', 'funnel', 'audit', 'ratelimit']);
 
 /**
  * Extra panel shown above the form of a section.

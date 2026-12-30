@@ -13,8 +13,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // repoRoot walks up from the test's directory to the module root.
@@ -451,6 +453,41 @@ func TestUninstallFallbackPurgeNamesForeignFiles(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(disk, "ab", "blob")); err != nil {
 			t.Errorf("followed the link: %v", err)
 		}
+	}
+}
+
+// A server started by hand is stopped before the home goes, also where ps is
+// BusyBox's (Alpine), which has no -p.
+func TestUninstallFallbackStopsHandServer(t *testing.T) {
+	linuxNonRoot(t)
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("no sleep")
+	}
+	if sleep, err = filepath.EvalSymlinks(sleep); err != nil || filepath.Base(sleep) != "sleep" {
+		t.Skip("sleep is not a program of its own")
+	}
+	u := newUninstallEnv(t)
+	dir := filepath.Join(u.root, "fp")
+	u.install(t, dir, dir)
+	write(t, filepath.Join(u.root, "stubs", "ps"), "#!/bin/sh\necho \"ps: invalid option -- 'p'\" >&2\nexit 1\n", 0o755)
+	prog, err := os.ReadFile(sleep)
+	must(t, err)
+	write(t, filepath.Join(u.root, "fileparcel"), string(prog), 0o755)
+	server := exec.Command(filepath.Join(u.root, "fileparcel"), "60")
+	must(t, server.Start())
+	ended := make(chan struct{})
+	go func() { _ = server.Wait(); close(ended) }()
+	defer func() { _ = server.Process.Kill(); <-ended }()
+	write(t, filepath.Join(dir, "run", "fileparcel.pid"), strconv.Itoa(server.Process.Pid)+"\n", 0o600)
+	_, errOut, code := run(t, u.root, u.env, filepath.Join(repoRoot(t), "uninstall.sh"), "--dir", dir, "--purge", "-y")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Errorf("the home was deleted under the running server:\n%s", errOut)
 	}
 }
 

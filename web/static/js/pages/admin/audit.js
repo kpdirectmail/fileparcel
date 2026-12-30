@@ -132,6 +132,7 @@ export async function mount(root, ctx) {
   };
 
   const apply = () => {
+    if (ctx.signal.aborted) return; // a debounced call after the user left: the address is no longer ours
     const f = filters();
     const params = new URLSearchParams();
     for (const [k, v] of Object.entries(f)) if (v) params.set(k, v);

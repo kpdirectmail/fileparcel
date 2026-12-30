@@ -3,6 +3,64 @@
 What changed in each version, newest first. To upgrade, see
 [Upgrade to a new version](docs/INSTALL.md#upgrade-to-a-new-version).
 
+## v8 (2026-12-30)
+
+A third review, right after v7: of the changes in v7 themselves, and of accounts, storage, backups, the web pages and the installer.
+Nobody could get in without signing in, but one fix of v7 could be got around, and a full backup could lack old versions of files.
+About 25 faults are fixed. **Please upgrade, above all when you give people links to upload files, or rely on full backups.** Your
+files, accounts and settings stay as they are, and the database is not changed.
+
+### Read this before you upgrade
+
+- **Make a new full backup after the upgrade** if files were replaced or deleted for good while the last one was running. It may list
+  such a file without its content (see "Fixed: files and backups").
+- Changing the settings for the audit log and for the request limits now asks you to confirm your identity, like the other settings
+  that matter for security. A script that changes them with an API token needs an elevated token.
+
+### Fixed: security
+
+- **One message could still use up the memory of the server.** v7 counts long upload lists before it reads them, but a list with a
+  few more characters after its end was not counted.
+- **A stolen administrator session could shorten the audit log** and lift the limits for wrong passwords without the password.
+- Trusting every address as a reverse proxy (`server.trusted_proxies = 0.0.0.0/0`) was accepted without a word, although strangers
+  behind a proxy can then claim any address and pass the access policy. FileParcel now warns when you set it, in
+  `fileparcel doctor`, in `fileparcel network` and in Admin → Network & VPN.
+- An API token without the right for files could read the names of its owner's files in the list of activities.
+- Very deeply nested folders could still slow down the server for everybody when they were shared, or when many items in them were
+  moved or deleted at once.
+
+### Fixed: files and backups
+
+- **A full backup could lack the content of a file** that was replaced or deleted for good while the backup was running. The backup
+  counted as good. The space of such files is now freed when the backup has copied them.
+- **Emptying the trash could delete more than was in it**: what somebody else put there at that moment was gone for good as well. It
+  could also stop half-way.
+- **After the clock of the server was wrong**, the wrong old version of a file could be deleted, and each new full backup could be
+  deleted right after it was made.
+- When a file has the name of a folder that you upload, files of that upload could replace each other or be left out. With *skip*, a
+  file with a name like `a (1).txt` could be left out, too.
+- `fileparcel doctor` said that the backups are on the same disk as the files, although `backups/` was a link to another one.
+
+### Fixed: web pages
+
+- Canceling one file of an upload while the connection was down could make the whole upload fail.
+- A folder could stay on "loading", or say that an item is gone, when something changed while it was opened.
+- A quota of "1,000 GB" was saved as 1 GB. Such a number is now refused with a hint.
+- On phones, the page of a link, the profile and the page of a group scrolled sideways when a name or description was long and had
+  no spaces.
+- The page for certificates from the internet refused domains such as `….xn--p1ai`. The name of a pasted screenshot had the wrong
+  time. Leaving the audit log while searching left its address in the address bar.
+
+### Fixed: installation and upgrade
+
+- **An upgrade that was interrupted near its end could not be finished**: running it again said that there was nothing to do. It now
+  does the missing steps, and also restores a lost `fileparcel` command or service, as the guide always said.
+- In a folder with a quote, a backslash or a `$` in its name, the service never started, and `install.sh` could call a good download
+  damaged.
+- After `fileparcel service install` in a home below a symbolic link, the service could not be stopped, upgraded or removed.
+- `uninstall.sh --purge` on Alpine Linux could delete the folder under a running server.
+- The advice for the firewall firewalld could leave out the port.
+
 ## v7 (2026-12-30)
 
 A second security release, right after v6. The changes of v6 were reviewed by fresh eyes, and so were the parts that v6 hardly touched:

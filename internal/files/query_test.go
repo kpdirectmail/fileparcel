@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"fileparcel/internal/core"
+	"fileparcel/internal/db"
+	"fileparcel/internal/ids"
 )
 
 func (e *testEnv) search(p *user, q core.SearchQuery) []string {
@@ -659,5 +662,192 @@ func TestSearchPathsShareFolders(t *testing.T) {
 				t.Errorf("%s: path %q", tt.u.Username, n.Path)
 			}
 		}
+	}
+}
+
+// Reading each folder once is also what the permissions of a list and a batch
+// need: somebody who sees a very deep folder through a grant waited seconds
+// for it, and moving a page of it to the trash held up every other write.
+func TestDeepFoldersSharedAndInBatches(t *testing.T) {
+	e := newEnv(t)
+	anna, ben := e.user("anna", core.RoleMember), e.user("ben", core.RoleMember)
+	cur, shared := anna.rootID, ""
+	for i := range 2000 {
+		if cur = e.mkdir(anna, cur, "d").ID; i == 0 {
+			shared = cur
+		}
+	}
+	var hits []string
+	for i := range 500 {
+		hits = append(hits, e.mkdir(anna, cur, fmt.Sprintf("needle%d", i)).ID)
+	}
+	e.grant(anna, shared, core.SubjectUser, ben.UserID, core.GrantViewer)
+	e.grant(anna, hits[7], core.SubjectUser, ben.UserID, core.GrantEditor)
+	timed := func(f func() error) time.Duration {
+		t.Helper()
+		start := time.Now()
+		if err := f(); err != nil {
+			t.Fatal(err)
+		}
+		return time.Since(start)
+	}
+	page := core.PageReq{Limit: 500}
+	own := timed(func() error { // the owner needs no grant
+		_, err := e.svc.Search(e.ctx, anna.Principal, core.SearchQuery{Q: "needle", PageReq: page})
+		return err
+	})
+	limit := 5*own + 300*time.Millisecond
+	if d := timed(func() error {
+		l, err := e.svc.List(e.ctx, ben.Principal, cur, core.ListQuery{PageReq: page})
+		for _, n := range l.Items {
+			if want := map[bool]core.Perm{false: core.PermView, true: core.PermEdit}[n.ID == hits[7]]; n.Perm != want {
+				t.Errorf("%s: %v, want %v", n.Name, n.Perm, want)
+			}
+		}
+		if err == nil && len(l.Items) != len(hits) {
+			t.Errorf("%d items, want %d", len(l.Items), len(hits))
+		}
+		return err
+	}); d > limit {
+		t.Errorf("listing a shared folder took %v (the search of its owner: %v)", d, own)
+	}
+	// An editor through a grant far above: one walk for the batch, not one each.
+	e.grant(anna, shared, core.SubjectUser, ben.UserID, core.GrantEditor)
+	trash := func(u *user) time.Duration {
+		return timed(func() error { return e.svc.Trash(e.ctx, u.Principal, hits) })
+	}
+	restore := func(u *user) time.Duration {
+		return timed(func() error { _, err := e.svc.Restore(e.ctx, u.Principal, hits); return err })
+	}
+	ownTrash, ownRestore := trash(anna), restore(anna)
+	if ownTrash > limit {
+		t.Errorf("moving %d folders to the trash took %v (the search: %v)", len(hits), ownTrash, own)
+	}
+	if d := trash(ben); d > 5*ownTrash+300*time.Millisecond {
+		t.Errorf("an editor moving %d folders to the trash took %v (the owner: %v)", len(hits), d, ownTrash)
+	}
+	if d := restore(ben); d > 5*ownRestore+300*time.Millisecond {
+		t.Errorf("an editor restoring %d folders took %v (the owner: %v)", len(hits), d, ownRestore)
+	}
+	// The folder around them is in the batch, too: it takes them along.
+	if err := e.svc.Trash(e.ctx, anna.Principal, append(hits, cur)); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := e.svc.ListTrash(e.ctx, anna.Principal, core.ListQuery{PageReq: page}); err != nil || len(l.Items) != 1 || l.Items[0].ID != cur {
+		t.Errorf("in the trash: %d items, %v", len(l.Items), err)
+	}
+}
+
+// Lists and batches read the grants of many items at once (ancestorSet.down);
+// the answers have to be those of the walk up from each item (grantPerm).
+func TestGrantsInBatchesAsAlone(t *testing.T) {
+	e := newEnv(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	rnd := rand.New(rand.NewPCG(7, 8))
+	anna, ben, guest := e.user("anna", core.RoleMember), e.user("ben", core.RoleMember), e.user("gus", core.RoleGuest)
+	team, _, teamRoot := e.group("team")
+	friends, _, _ := e.group("friends")
+	e.member(friends, ben, core.GroupRoleMember)
+	parent := map[string]string{anna.rootID: "", teamRoot: ""}
+	all := []string{anna.rootID, teamRoot}
+	owner := e.user("owner", core.RoleMember)
+	e.member(team, owner, core.GroupRoleManager)
+	for i := range 150 {
+		up := all[rnd.IntN(len(all))]
+		if rnd.IntN(3) > 0 { // rather deep than wide
+			up = all[len(all)-1-rnd.IntN(min(len(all), 4))]
+		}
+		by := anna
+		top := up
+		for parent[top] != "" {
+			top = parent[top]
+		}
+		if top == teamRoot {
+			by = owner
+		}
+		n := e.mkdir(by, up, fmt.Sprint("d", i))
+		parent[n.ID] = up
+		all = append(all, n.ID)
+	}
+	roles := []string{core.GrantViewer, core.GrantEditor, core.GrantManager}
+	for range 60 {
+		subj, id := core.SubjectUser, []string{ben.UserID, guest.UserID}[rnd.IntN(2)]
+		if rnd.IntN(4) == 0 {
+			subj, id = core.SubjectGroup, friends
+		}
+		var expires any
+		switch rnd.IntN(4) {
+		case 0:
+			expires = db.Ms(e.clock.Now().Add(-time.Minute)) // over
+		case 1:
+			expires = db.Ms(e.clock.Now().Add(time.Hour))
+		}
+		if _, err := e.db.Exec(e.ctx, `INSERT OR IGNORE INTO node_grants (id, node_id, subject_type, subject_id, role, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, 0)`,
+			ids.New(ids.PrefixGrant), all[rnd.IntN(len(all))], subj, id, roles[rnd.IntN(3)], expires); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inside := func(id, top string) bool {
+		for id = parent[id]; id != ""; id = parent[id] {
+			if id == top {
+				return true
+			}
+		}
+		return false
+	}
+	seen := map[core.Perm]int{}
+	for _, u := range []*user{anna, ben, guest, owner} {
+		alone := map[string]core.Perm{}
+		for _, id := range all {
+			must(e.svc.read(e.ctx, u.Principal, func(o *op) (err error) { alone[id], err = o.grantPerm(id); return err }))
+			seen[alone[id]]++
+		}
+		for range 150 {
+			list := make([]string, 0, 12)
+			for _, i := range rnd.Perm(len(all))[:2+rnd.IntN(10)] {
+				list = append(list, all[i])
+			}
+			must(e.svc.read(e.ctx, u.Principal, func(o *op) error {
+				ns, err := o.nestingOf(list)
+				if err != nil {
+					return err
+				}
+				for _, id := range list {
+					nested := slices.ContainsFunc(list, func(top string) bool { return inside(id, top) })
+					got, kept := o.a.grants[id]
+					if ns.nested[id] != nested || kept == nested || kept && got != alone[id] {
+						t.Fatalf("batch: nested %v (want %v), grant %v kept %v (want %v)", ns.nested[id], nested, got, kept, alone[id])
+					}
+				}
+				return nil
+			}))
+			must(e.svc.read(e.ctx, u.Principal, func(o *op) error {
+				var rows []*nodeRow
+				for _, id := range list {
+					r, err := o.loadNode(id)
+					if err != nil {
+						return err
+					}
+					rows = append(rows, r)
+				}
+				if _, err := o.fillPerms(rows); err != nil {
+					return err
+				}
+				for _, r := range rows {
+					if want := max(alone[r.ID], o.a.spacePerm(r.spaceKind, r.spaceOwner, r.spaceGroup)); r.Perm != want {
+						t.Fatalf("list: %v, want %v", r.Perm, want)
+					}
+				}
+				return nil
+			}))
+		}
+	}
+	if len(seen) != 4 {
+		t.Fatalf("the grants do not cover every permission: %v", seen)
 	}
 }

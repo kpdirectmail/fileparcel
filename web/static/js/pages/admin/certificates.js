@@ -413,7 +413,7 @@ export async function mount(root, ctx) {
       onSubmit: async (v) => {
         const list = String(v.domains).split(/[\s,]+/).map((d) => d.trim().toLowerCase()).filter(Boolean);
         if (!list.length) throw new ApiError(422, 'invalid', 'Enter at least one domain name.', 'domains');
-        const badName = list.find((d) => !/^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(d));
+        const badName = list.find((d) => !/^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{0,58}[a-z0-9])$/.test(d));
         if (badName) throw new ApiError(422, 'invalid', `“${badName}” is not a valid domain name.`, 'domains');
         if (list.some((d) => d.endsWith('.local'))) throw new ApiError(422, 'invalid', '.local names cannot get public certificates.', 'domains');
         let ca = String(v.ca);

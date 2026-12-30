@@ -1929,6 +1929,8 @@ Recovery codes (low entropy) are stored as `MAC("recovery", user_id, normalized_
   a running backup"*) while a full backup holds the blobs — from before its database snapshot until the last blob is copied — since
   deleting an old blob the snapshot lists would leave the archive without that file; each blob, from the copy to the deletion of
   the old one, runs under that hold.
+  For the same reason a full backup holds the files of all blobs (`blobstore.HoldFiles`): one that is deleted meanwhile — an old version
+  beyond `storage.versions_keep`, a purged file — is only marked `deleting`, and its file goes when the last blob is in the archive.
 - **Mutual exclusion with a running backup.** `backup.create` snapshots the database and copies `keys/` and `certs/` under a read
   hold on the key material; while it holds it, `RotateMaster()` and `RotateKEK("field")` fail fast with `ErrConflict` (409,
   *"a backup is copying the key material right now; start the rotation again when it has finished"*). The hold is released as soon
@@ -2356,8 +2358,9 @@ counts per /64).
   for others, MFA reset, key operations, certificate/CA changes, network policy, turning Tailscale Funnel or Serve on or
   off, changing or re-applying them (`PUT /admin/network/funnel`, `PUT /admin/network/serve`,
   `POST /admin/network/tailscale/reapply`), backup restore/delete/download, settings in sections
-  `auth|network|tls|acme|tailscale|funnel|mtls|keys|backup|server|mdns|email` (`server.name`/`mdns.name` name the certificate and the default passkey
-  domain; the `email` relay receives the stored `smtp.password`; `tailscale` and `funnel` decide what tailscaled serves),
+  `auth|network|tls|acme|tailscale|funnel|mtls|keys|backup|server|mdns|email|audit|ratelimit` (`server.name`/`mdns.name` name the certificate and the default passkey
+  domain; the `email` relay receives the stored `smtp.password`; `tailscale` and `funnel` decide what tailscaled serves;
+  `audit` says how long the record is kept, `ratelimit` how fast a stolen session can guess the password of step-up),
   disabling own 2FA, adding a second factor (authenticator app, passkey — both satisfy step-up, and a passkey signs in on its own,
   so a hijacked session must not add its own; users who still have to enroll elevate with the password), changing one's own
   e-mail address (where the security alerts go; the previous address gets an `email_changed` alert — on `PATCH /me/profile`
@@ -2433,8 +2436,8 @@ built-in role or a bad `reassign_to`); Cap(groups.manage):
 Cap(groups.manage) `PUT /admin/workspace {access: {<role>: none|view|edit|manage|""}}` (`Workspace`). (F) `GET /groups` (mine; effective) ·
 `GET /users/lookup?q=` (for share/grant pickers; without `q` the first 50 accounts by name; returns id, username, display_name; needs users.lookup or
 users.view, else 403 `your role cannot search the user directory`) · `GET /roles` (custom roles as `RoleRef`, for the
-same pickers and with the same check) · `GET /activity` (own events;
-`?action=&outcome=&since=&until=&target_type=&target_id=`).
+same pickers and with the same check) · `GET /activity` (own events; to an API token without addresses, and without
+the names of files unless it has a files scope; `?action=&outcome=&since=&until=&target_type=&target_id=`).
 
 **filesapi (D)** (F) — `GET /spaces` · `GET /nodes/{id}` · `GET /nodes/{id}/children?cursor&limit&sort=name|size|updated|kind&desc` ·
 `GET /nodes/{id}/breadcrumbs` · `POST /nodes/{id}/folders {name}` · `PATCH /nodes/{id} {name}` · `POST /nodes/move {ids,dest,conflict}` ·
@@ -2532,7 +2535,8 @@ handlers in-process and gets state `stopped`.
 (F) `GET /network/urls` · `GET /qr.svg?data=<≤512 chars>`.
 
 **opsapi (H)** — Cap(backups.run): `GET/POST /admin/backups` · `GET /admin/backups/{id}` · `POST /admin/backups/{id}/verify` ·
-`GET /admin/backups/config` (+ `full_bytes`, `free_bytes`: about what the next full backup takes, and what is free). (Adm, E) `DELETE /admin/backups/{id}` ·
+`GET /admin/backups/config` (+ `full_bytes`, `free_bytes`: about what the next full backup takes, and what is free;
+`copy_same_disk`, `other_disk`: whether the copies lie on the disk of the backups, and the backups on another one than the files). (Adm, E) `DELETE /admin/backups/{id}` ·
 `GET /admin/backups/{id}/download` · `POST /admin/backups/import` (streaming body up to 1 TiB) · `POST /admin/backups/{id}/restore` ·
 `PUT /admin/backups/config` · `POST /admin/backups/identity` (returns identity once) ·
 `POST /admin/backups/identity/export` (returns the stored identity again).
@@ -2787,7 +2791,9 @@ address: the provider assigned another prefix since the installation, and the ol
 come from an interface: a /64, or the length of a current global prefix; never single addresses, wider ranges or denied ones. A /64
 elsewhere that is allowed on purpose cannot be told apart, which the hint says. The hint has the `network allow remove` command and,
 when `DefaultAllowlist` would add a current prefix the policy does not admit, the `network allow add` command; the list is never
-changed automatically), `cloudflared` — while a `cloudflared` process runs or its service is
+changed automatically), `proxy.trusted_wide` (warn: `server.trusted_proxies` has an IPv4 range shorter than /8 or a public IPv6 range
+shorter than /16, such as `0.0.0.0/0`: every visitor counts as a proxy and names their own address in `X-Forwarded-For`; the answer of
+the `PATCH /admin/settings` that sets it says so too), `cloudflared` — while a `cloudflared` process runs or its service is
 registered, its `config.yml` (`~/.cloudflared`, `/etc/cloudflared`, `/usr/local/etc/cloudflared`, and on Linux the `--config` file
 of each running cloudflared; ≤ 256 KiB, line scan of `service:` and the legacy `url:`) and, on Linux, `--url` of its command line are
 matched as http(s) URLs whose port is the HTTPS port (default 80/443 by scheme) and whose host is this machine — localhost,
@@ -3680,7 +3686,9 @@ on `ingress.changed`, `network.changed` or `mdns.changed`:
    repaired: service account and ownership (system installs), symlink and service registration are set up from the install options
    (the symlink checked as in step 4 before anything changes; `--no-start` registers without starting). The same release again
    (identical bytes, or the same version and commit per `VERSION`; never `dev`) is "already installed": no backup, no swap, so
-   `bin/fileparcel.prev` keeps the previous version. An older release (vN < installed vM) is refused unless `--force` (the database
+   `bin/fileparcel.prev` keeps the previous version. A recorded symlink or service registration that is gone is made again as
+   recorded, and what an interrupted upgrade left out after the swap (`VERSION`, `uninstall.sh`, `docs/`, the record) is done, also
+   with the same release. An older release (vN < installed vM) is refused unless `--force` (the database
    may already carry a schema it refuses) and then warned about. `--dry-run` turns the refusals "a server started by hand uses the
    home" and "older release" into `Blocked:` notes of the printed plan.
 3. Fresh: create layout (§3 modes), copy binary + `uninstall.sh` + `docs/` + `VERSION`, run `init` logic in-process (MK, DB, keyring,
@@ -3721,6 +3729,8 @@ LimitNOFILE=65536
 [Install]
 WantedBy=default.target
 ```
+systemd refuses a program path with a quote or a backslash and takes `$$` in it literally: for a `<HOME>` with `'`, `"`, `\` or `$`
+the unit has `ExecStart=/bin/sh -c 'exec "$$0" "$$@"' "<HOME>/bin/fileparcel" serve --home "<HOME>"`.
 Set `XDG_RUNTIME_DIR=/run/user/$UID` (and `DBUS_SESSION_BUS_ADDRESS`) when invoked without a login session.
 The user manager makes the `link` itself, in the configuration directory of its own environment: the registration is looked for
 there (from `systemctl --user show -p UnitPath`; `~/.config/systemd/user` when it cannot be asked), never under the CLI's

@@ -27,13 +27,13 @@
   color: var(--fp-accent-kraft-text);
 }
 .share-hero-icon .icon { width: 28px; height: 28px; stroke-width: 1.75; }
-.share-hero-text { display: grid; gap: var(--fp-space-1); min-width: 0; }
+.share-hero-text { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--fp-space-1); min-width: 0; }
 .share-hero-text h1 { font-size: var(--fp-text-xl); overflow-wrap: anywhere; outline: none; }
-.share-meta { display: flex; flex-wrap: wrap; gap: 2px var(--fp-space-2); color: var(--fp-text-muted); font-size: var(--fp-text-sm); }
+.share-meta { display: flex; flex-wrap: wrap; gap: 2px var(--fp-space-2); color: var(--fp-text-muted); font-size: var(--fp-text-sm); overflow-wrap: anywhere; }
 .share-meta strong { color: var(--fp-text); }
 /* Each separator rides with the entry it precedes (one flex item), so a wrap never leaves a dangling "·"
    at the end of a line; the margin reproduces the gap the container used to put after the separator. */
-.share-meta-item { min-width: 0; }
+.share-meta > * { min-width: 0; }
 .share-meta-sep { color: var(--fp-text-subtle); margin-inline-end: var(--fp-space-2); }
 .share-hero-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--fp-space-2); }
 @media (min-width: 720px) {

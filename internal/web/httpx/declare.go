@@ -16,16 +16,19 @@ const maxDeclared = 5000
 // Decode builds them: "{}," is 3 bytes and becomes a struct of 88, so a body
 // of 8 MiB, which every visitor with an upload link may send, took more than
 // 1 GB of memory until the uploads service refused it. v is what Decode
-// decodes data into; whatever else is wrong with data is left to it.
+// decodes data into; whatever else is wrong with data is left to it. It has to
+// read data as Decode does, only up to the end of the first value:
+// json.Unmarshal would refuse what follows it instead of counting.
 func checkDeclared(v any, data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
 	var err error
 	switch v.(type) {
 	case *core.BatchInput:
-		err = json.Unmarshal(data, &struct {
+		err = dec.Decode(&struct {
 			Files entryCount `json:"files"`
 		}{})
 	case *[]core.UploadFileInput:
-		err = json.Unmarshal(data, new(entryCount))
+		err = dec.Decode(new(entryCount))
 	}
 	if e := core.AsError(err); e != nil {
 		return e

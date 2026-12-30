@@ -50,6 +50,7 @@ type Service struct {
 	partLocks keyedMutex // "<id>/<n>": serialises writes of the same part
 	blobLocks keyedMutex // "<id>": WritePart (shared) vs parted Commit (exclusive)
 	active    sync.Map   // blob id → struct{}: open streaming writers (GC skips them)
+	hold      fileHold
 
 	// gcFloor is the minimum age GC applies to staging/ready/orphan blobs,
 	// whatever minAge the caller passes (protects in-flight writes).
@@ -244,6 +245,7 @@ func (s *Service) newBlob(ctx context.Context, size int64) (id string, idRaw, de
 	if size >= 0 {
 		rowSize, stored = size, sql.NullInt64{Int64: StoredSize(size), Valid: true}
 	}
+	s.hold.created(id)
 	_, err = s.env.DB.Exec(ctx, `INSERT INTO blobs (id, state, size, stored_size, cipher, seg_log2, kek_id, wrapped_dek, parts_done, created_at)
 		VALUES (?, 'staging', ?, ?, ?, ?, ?, ?, 0, ?)`, id, rowSize, stored, int64(c), segLog2, kekID, wrapped, db.Ms(created))
 	if err != nil {
@@ -286,6 +288,77 @@ func diskErr(err error) error {
 		return core.Wrap(core.ErrQuota, "not enough free disk space", err)
 	}
 	return fmt.Errorf("blobstore: %w", err)
+}
+
+// fileHold is the state of HoldFiles.
+type fileHold struct {
+	mu     sync.Mutex
+	n      int                 // open holds
+	listed int                 // those of them that have listed their blobs
+	new    map[string]struct{} // blobs created since the last of them did
+	kept   map[string]struct{} // blobs marked deleting that wait until all have ended
+}
+
+// created notes that no open hold has blob id on its list.
+func (h *fileHold) created(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.n > 0 && h.listed == h.n {
+		h.new[id] = struct{}{}
+	}
+}
+
+// keep reports whether the file of blob id, which is marked deleting, has to
+// stay for now; the release of the last hold deletes it.
+func (h *fileHold) keep(id string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, isNew := h.new[id]; h.n == 0 || isNew {
+		return false
+	}
+	h.kept[id] = struct{}{}
+	return true
+}
+
+// HoldFiles keeps the files of the blobs until release is called: what is
+// deleted meanwhile is only marked so, and goes then. The caller calls listed
+// when it knows the blobs it needs; those created later are not kept. A full
+// backup holds the files from before its database snapshot until the last
+// blob is in the archive; the content that a file had in the snapshot would
+// otherwise be missing if it was replaced in between. Both funcs may be
+// called more than once.
+func (s *Service) HoldFiles() (listed, release func()) {
+	h := &s.hold
+	h.mu.Lock()
+	h.n++
+	h.new = map[string]struct{}{}
+	if h.kept == nil {
+		h.kept = map[string]struct{}{}
+	}
+	h.mu.Unlock()
+	listed = sync.OnceFunc(func() {
+		h.mu.Lock()
+		h.listed++
+		h.mu.Unlock()
+	})
+	release = sync.OnceFunc(func() {
+		listed()
+		h.mu.Lock()
+		h.listed--
+		var kept map[string]struct{}
+		if h.n--; h.n == 0 {
+			kept, h.new, h.kept = h.kept, nil, nil
+		}
+		h.mu.Unlock()
+		for id := range kept {
+			_, rel, _ := blobPaths(id)
+			if _, _, err := s.finishDelete(context.Background(), id, rel); err != nil {
+				s.log.Warn("deleting what a backup kept failed; the next GC does it", "err", err)
+				return
+			}
+		}
+	})
+	return listed, release
 }
 
 // remove deletes a blob: mark it deleting (only if its state is one of
@@ -332,8 +405,12 @@ func (s *Service) remove(ctx context.Context, id string, from ...string) (bool, 
 	return s.finishDelete(ctx, id, rel)
 }
 
-// finishDelete removes the file of a blob in state deleting, then its row.
+// finishDelete removes the file of a blob in state deleting, then its row
+// (later while HoldFiles keeps it).
 func (s *Service) finishDelete(ctx context.Context, id, rel string) (bool, int64, error) {
+	if s.hold.keep(id) {
+		return false, 0, nil
+	}
 	var freed int64
 	if st, err := s.root.Stat(rel); err == nil {
 		freed = st.Size()

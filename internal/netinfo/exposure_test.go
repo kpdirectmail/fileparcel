@@ -147,6 +147,40 @@ func TestServiceExposures(t *testing.T) {
 	}
 }
 
+// A trusted range that covers the internet makes every visitor a trusted
+// proxy, whose own X-Forwarded-For is believed.
+func TestTrustedProxiesTooWide(t *testing.T) {
+	env, _ := testEnv(t)
+	s := newTestService(t, env, &fakeSource{list: hostList()}, "")
+	s.cloudflared = nil
+	ctx := context.Background()
+	for list, want := range map[string]string{
+		`["0.0.0.0/0"]`:                      "0.0.0.0/0",
+		`["10.0.0.1","::/0"]`:                "::/0",
+		`["0.0.0.0/1","128.0.0.0/1"]`:        "0.0.0.0/1, 128.0.0.0/1",
+		`["::ffff:0:0/96"]`:                  "0.0.0.0/0",
+		`["2000::/3"]`:                       "2000::/3",
+		`[]`:                                 "",
+		`["127.0.0.1","::1"]`:                "",
+		`["10.0.0.0/8","fc00::/7"]`:          "", // the private networks
+		`["104.16.0.0/13","2606:4700::/32"]`: "", // the servers of a provider
+	} {
+		if _, err := env.Settings.Set(ctx, nil, map[string]json.RawMessage{"server.trusted_proxies": json.RawMessage(list)}); err != nil {
+			t.Fatal(list, err)
+		}
+		e := s.Exposures(ctx)
+		if want == "" {
+			if len(e) != 0 {
+				t.Errorf("%s: %+v", list, e)
+			}
+			continue
+		}
+		if len(e) != 1 || e[0].ID != ExposureTrustedProxies || e[0].Severity != "warn" || !strings.Contains(e[0].Message, " "+want+",") || e[0].Hint == "" {
+			t.Errorf("%s: %+v", list, e)
+		}
+	}
+}
+
 func TestProbeHelpers(t *testing.T) {
 	dir := t.TempDir()
 	mk := func(p, content string) {

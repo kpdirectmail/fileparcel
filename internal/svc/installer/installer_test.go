@@ -639,7 +639,7 @@ func TestUpgrade(t *testing.T) {
 
 	// The same binary again: nothing to do.
 	e.out.Reset()
-	e.in.Executable = h.Binary()
+	e.in.Executable, e.in.Build = h.Binary(), buildinfo.Info{Version: "v8", Commit: "def5678", Date: "2026-10-01"}
 	must(t, e.in.Upgrade(context.Background(), UpgradeOptions{Home: h, Binary: h.Binary(), Yes: true}))
 	if !strings.Contains(e.out.String(), "FileParcel v8 is already installed in "+h.Dir()+"; nothing to upgrade") {
 		t.Fatalf("out %q", e.out.String())
@@ -1072,6 +1072,39 @@ func TestInstallRepairOptions(t *testing.T) {
 			}
 			if rec, _ := svc.ReadInstalled(h); rec != nil {
 				t.Fatalf("record written: %+v", rec)
+			}
+		})
+	}
+}
+
+// The installer and an upgrade make a command link and a service registration
+// again that were there and are gone (INSTALL.md "What happens during an
+// upgrade"), with a new release and with the installed one.
+func TestUpgradeRestoresLostLinkAndService(t *testing.T) {
+	for _, sameBinary := range []bool{false, true} {
+		t.Run(fmt.Sprint("same binary ", sameBinary), func(t *testing.T) {
+			e := newEnv(t, "linux", 1000)
+			must(t, e.in.Install(context.Background(), InstallOptions{Dir: e.dir("fp"), Yes: true, Boot: ptr(false)}))
+			h := mustHome(t, e.dir("fp"))
+			link := filepath.Join(e.host.HomeDir, ".local", "bin", "fileparcel")
+			must(t, os.Remove(link)) // the registration was never made: `systemctl link` is faked
+			if sameBinary {
+				e.in.Executable = h.Binary()
+			} else {
+				must(t, os.WriteFile(h.Binary(), []byte("old binary"), 0o755))
+			}
+			e.runner.calls = nil
+			e.out.Reset()
+			must(t, e.in.Install(context.Background(), InstallOptions{Dir: e.dir("fp"), Yes: true}))
+			if st, _ := svc.InspectSymlink(link, h.Binary()); st != svc.SymlinkOurs {
+				t.Errorf("command link not restored:\n%s", e.out.String())
+			}
+			cmds := e.runner.joined()
+			if !strings.Contains(cmds, "systemctl --user link ") || !strings.Contains(cmds, "systemctl --user restart fileparcel.service") {
+				t.Errorf("service not registered and started:\n%s", cmds)
+			}
+			if rec, _ := svc.ReadInstalled(h); rec.Boot || rec.Symlink != link || strings.Contains(cmds, "--user enable") {
+				t.Errorf("the installation's choices changed: %+v\n%s", rec, cmds)
 			}
 		})
 	}

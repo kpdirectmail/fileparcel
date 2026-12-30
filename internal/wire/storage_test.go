@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -300,11 +301,94 @@ func TestTwinDeclaredLater(t *testing.T) {
 	if st[0].State != core.UploadPending || st[1].State != core.UploadSkipped {
 		t.Fatalf("declared %s and %s, want pending and skipped", st[0].State, st[1].State)
 	}
-	e.sendSmall(a, b.ID, "2", []byte("file2"))
+	e.sendSmall(a, b.ID, "2", []byte("file2")) // stored as "A (1).txt"
+	st, err = e.Uploads.AddFiles(e.ctx, a, b.ID, []core.UploadFileInput{{ClientRef: "4", RelPath: "a (1).txt", Size: 5}})
+	e.must(err)
+	if st[0].State != core.UploadPending {
+		t.Fatalf("declared %s, want pending", st[0].State)
+	}
+	e.sendSmall(a, b.ID, "4", []byte("file4"))
 	_, err = e.Uploads.CompleteBatch(e.ctx, a, b.ID)
 	e.must(err)
-	if got, want := e.list(`SELECT name FROM nodes WHERE kind = 'file' AND trashed_at IS NULL`), "A (1).txt a.txt old.txt"; got != want {
+	if got, want := e.list(`SELECT name FROM nodes WHERE kind = 'file' AND trashed_at IS NULL`), "A (1).txt a (1) (1).txt a.txt old.txt"; got != want {
 		t.Errorf("stored %q, want %q", got, want)
+	}
+}
+
+// TestTwinByDisplacedFolder: a file holds the name of the uploaded folder
+// "docs", so that one becomes "docs (1)" here, where the upload has a folder
+// of its own. Files with the same name in both replaced each other, or the
+// second was left out as if it had been here already.
+func TestTwinByDisplacedFolder(t *testing.T) {
+	paths := []string{"docs/a.txt", "docs (1)/a.txt"}
+	send := func(e *storeEnv, a core.UploadActor, root string, policy core.ConflictPolicy, order []int, later bool) {
+		e.t.Helper()
+		var files []core.UploadFileInput
+		for _, i := range order {
+			files = append(files, core.UploadFileInput{ClientRef: fmt.Sprint(i), RelPath: paths[i], Size: 5})
+		}
+		first := files
+		if later {
+			first = files[:1]
+		}
+		b, err := e.Uploads.CreateBatch(e.ctx, a, core.BatchInput{FolderID: root, Conflict: policy, Files: first})
+		e.must(err)
+		for n, f := range files {
+			if later && n == 1 {
+				st, err := e.Uploads.AddFiles(e.ctx, a, b.ID, files[1:])
+				e.must(err)
+				if st[0].State != core.UploadPending {
+					e.t.Fatalf("%s declared %s", f.RelPath, st[0].State)
+				}
+			}
+			e.sendSmall(a, b.ID, f.ClientRef, []byte("file"+f.ClientRef))
+		}
+		_, err = e.Uploads.CompleteBatch(e.ctx, a, b.ID)
+		e.must(err)
+	}
+	stored := func(e *storeEnv, p *core.Principal) string {
+		e.t.Helper()
+		page, err := e.Files.Search(e.ctx, p, core.SearchQuery{Q: "a"})
+		e.must(err)
+		var got []string
+		for _, n := range page.Items {
+			if n.Kind != core.KindFile {
+				continue
+			}
+			_, r, err := e.Files.Open(e.ctx, p, n.ID, "")
+			e.must(err)
+			data, err := io.ReadAll(r)
+			r.Close()
+			e.must(err)
+			got = append(got, string(data))
+		}
+		slices.Sort(got)
+		return strings.Join(got, " ")
+	}
+	for _, policy := range []core.ConflictPolicy{core.ConflictReplace, core.ConflictSkip} {
+		for _, order := range [][]int{{0, 1}, {1, 0}} {
+			for _, later := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s %v later=%v", policy, order, later), func(t *testing.T) {
+					e := newStoreEnv(t)
+					alice, root := e.user("alice", 0)
+					e.file(alice, root, "docs", []byte("a file"))
+					a := core.UploadActor{P: alice}
+					send(e, a, root, policy, order, later)
+					if got, want := stored(e, alice), "file0 file1"; got != want {
+						t.Errorf("stored %q, want %q", got, want)
+					}
+					if policy != core.ConflictReplace {
+						return
+					}
+					// The same upload again: the first one finds its content
+					// there and stores nothing.
+					send(e, a, root, policy, order, later)
+					if got := stored(e, alice); !strings.Contains(got, "file0") || !strings.Contains(got, "file1") {
+						t.Errorf("sent again: stored %q", got)
+					}
+				})
+			}
+		}
 	}
 }
 

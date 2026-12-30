@@ -362,9 +362,9 @@ export class Item {
     this.state = 'canceled';
     this.paused = false;
     this.batch.engine.changed();
-    if (this.id && this.batch.id) {
-      try { await call(this.batch, 'DELETE', `/uploads/${encodeURIComponent(this.id)}`); } catch { /* best effort */ }
-    }
+    const gone = this.id && this.batch.id ? this.batch.abortFile(this) : null;
+    this.batch.checkFinished(); // the last file: the whole upload goes, without waiting for this one
+    await gone;
     this.batch.checkFinished();
   }
 
@@ -439,6 +439,8 @@ export class Batch {
     this.declaring = false;
     /** the DELETE of the server batch was sent (cancel) */
     this.abortSent = false;
+    /** canceled files the server still counts as open (abortFile) */
+    this.aborting = 0;
     /** 'failed' for a reason that may pass (a server hiccup, the session, the quota): the panel offers a retry */
     this.retryable = false;
     /** resumeSaved() found the saved batch unusable (finished, expired, gone): nothing to resume any more */
@@ -541,7 +543,7 @@ export class Batch {
     for (const st of states) {
       const it = byRef.get(st.client_ref);
       if (!it || it.kind !== 'file' || it.state !== 'canceled' || !it.id || st.state === 'aborted') continue;
-      try { await call(this, 'DELETE', `/uploads/${encodeURIComponent(it.id)}`); } catch { /* best effort */ }
+      await this.abortFile(it);
     }
   }
 
@@ -658,6 +660,19 @@ export class Batch {
     this.engine.changed();
   }
 
+  /**
+   * Take a canceled file out of the server's batch, which it refuses to complete before (checkFinished() waits).
+   * @param {Item} it
+   */
+  async abortFile(it) {
+    this.aborting += 1;
+    try {
+      await callRetry(this, 'DELETE', `/uploads/${encodeURIComponent(it.id)}`, undefined);
+    } catch { /* best effort */ } finally {
+      this.aborting -= 1;
+    }
+  }
+
   /** Skip failed/missing files and finish with the rest. */
   async skipFailed() {
     const list = this.items.filter((it) => it.state === 'failed' || it.state === 'missing');
@@ -681,6 +696,7 @@ export class Batch {
       this.cancel();
       return;
     }
+    if (this.aborting) return; // cancel() checks again
     this.finish();
   }
 

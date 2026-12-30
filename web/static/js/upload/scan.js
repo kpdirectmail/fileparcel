@@ -250,7 +250,10 @@ export function entriesFromDataTransfer(dt, onProgress) {
  * @returns {File[]}
  */
 export function renamePasted(files) {
-  const stamp = new Date().toISOString().slice(0, 19).replace('T', ' ').replace(/:/g, '.');
+  const d = new Date();
+  /** @param {number} n */
+  const p = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}.${p(d.getMinutes())}.${p(d.getSeconds())}`;
   return files.map((f, i) => {
     if (!/^image\.(png|jpe?g|gif|webp)$/i.test(f.name)) return f;
     const ext = f.name.split('.').pop();

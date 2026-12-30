@@ -199,6 +199,7 @@ export function nodeListPage(root, ctx, spec) {
   /** @type {import('../core/nodes.js').Space[]} */
   let spaceList = [];
   let seq = 0;
+  let listed = false; // the list on screen is complete: a refresh that fails may leave it
   /** @type {(() => void)[]} */
   const cleanups = [];
 
@@ -287,6 +288,7 @@ export function nodeListPage(root, ctx, spec) {
     if (!keep) {
       errorSlot.replaceChildren();
       fv.setLoading();
+      listed = false;
     }
     /** @param {Node[]} all @param {boolean} more @param {boolean} keepCursor */
     const show = (all, more, keepCursor) => {
@@ -311,11 +313,13 @@ export function nodeListPage(root, ctx, spec) {
       } while (cursor && spec.loadAll !== false && all.length < 20000);
       errorSlot.replaceChildren();
       if (keep) show(all, !!cursor, true);
+      listed = true;
     } catch (err) {
       if (err instanceof ApiError && err.aborted) return;
       if (my !== seq) return;
-      // A failed background refresh keeps the list (and the selection) that is on screen.
-      if (keep) {
+      // A failed background refresh keeps the list (and the selection) that is on screen, unless it overtook the
+      // first load: then there is none.
+      if (listed) {
         toast.error(err);
         return;
       }

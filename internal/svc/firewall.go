@@ -283,7 +283,7 @@ func hints(fw string, in HintInput, removal bool) []string {
 			// with "no zone"; its traffic goes to the default zone.
 			out = append(out, fmt.Sprintf(`zone=$(firewall-cmd --get-zone-of-interface=%s 2>/dev/null) || zone=$(firewall-cmd --get-default-zone); sudo firewall-cmd --permanent --zone="$zone" --add-port=%d/tcp`, i, in.HTTPSPort))
 		}
-		if in.BuiltinMDNS {
+		if in.BuiltinMDNS && (removal || len(out) > 0) { // never alone: the name is of no use without the port
 			out = append(out, "sudo firewall-cmd --permanent --add-service=mdns")
 		}
 		if len(out) > 0 {

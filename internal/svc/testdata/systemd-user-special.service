@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=notify
 NotifyAccess=main
-ExecStart="/home/a b/100%%$$x\"q/bin/fileparcel" serve --home "/home/a b/100%%$$x\"q"
+ExecStart=/bin/sh -c 'exec "$$0" "$$@"' "/home/a b/100%%$$x\"q/bin/fileparcel" serve --home "/home/a b/100%%$$x\"q"
 Restart=always
 RestartSec=2
 TimeoutStopSec=40

@@ -114,6 +114,7 @@ type fakeAudit struct {
 	mu      sync.Mutex
 	query   *core.AuditQuery
 	entries []core.AuditEntry
+	rows    []core.AuditRecord // Query's answer; nil: one sign-in of the actor
 }
 
 func (f *fakeAudit) Record(_ context.Context, e core.AuditEntry) {
@@ -133,6 +134,9 @@ func (f *fakeAudit) Query(_ context.Context, q core.AuditQuery) (core.Page[core.
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.query = &q
+	if f.rows != nil {
+		return core.NewPage(slices.Clone(f.rows), ""), nil
+	}
 	return core.NewPage([]core.AuditRecord{{Seq: 1, Action: core.ActAuthLogin, ActorID: q.ActorID}}, ""), nil
 }
 

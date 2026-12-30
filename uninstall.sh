@@ -505,8 +505,9 @@ esac
 pidf="$FP_HOME/run/fileparcel.pid"
 if [ -f "$pidf" ]; then
     pid=$(tr -cd '0-9' <"$pidf" 2>/dev/null || true)
+    # /proc first: BusyBox ps has no -p
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null &&
-        ps -p "$pid" -o comm= 2>/dev/null | grep -q fileparcel; then
+        { cat "/proc/$pid/comm" 2>/dev/null || ps -p "$pid" -o comm= 2>/dev/null; } | grep -q fileparcel; then
         say "Stopping the running server (pid $pid)"
         kill -TERM "$pid" 2>/dev/null || true
         i=0

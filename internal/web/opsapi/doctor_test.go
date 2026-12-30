@@ -693,15 +693,18 @@ func TestDoctorBackupSecondCopy(t *testing.T) {
 		what     string
 		copyTo   string
 		sameDisk bool
+		moved    bool // backups/ is on another disk than the files
 		items    []core.Backup
 		want     bool
 	}{
-		{"no copy", "", false, made, true},
-		{"a copy on the same disk", "/home/anna/copies", true, made, true},
-		{"a copy on another disk", "/mnt/usb", false, made, false},
-		{"no backup yet", "", false, nil, false},
+		{"no copy", "", false, false, made, true},
+		{"a copy on the same disk", "/home/anna/copies", true, false, made, true},
+		{"a copy on another disk", "/mnt/usb", false, false, made, false},
+		{"the backups on another disk", "", false, true, made, false},
+		{"no backup yet", "", false, false, nil, false},
 	} {
 		te.backups.config.CopyTo, te.backups.config.CopySameDisk, te.backups.items = tt.copyTo, tt.sameDisk, tt.items
+		te.backups.config.OtherDisk = tt.moved
 		c := te.doctor("").find("backup.copy")
 		if (c != nil) != tt.want || c != nil && (c.Status != CheckInfo || c.Hint == "" || c.Link == "") {
 			t.Errorf("%s: %+v", tt.what, c)

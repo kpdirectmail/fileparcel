@@ -170,7 +170,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	te := &testEnv{audit: &fakeAudit{}, mdns: &fakeMDNS{}, now: time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)}
 	te.bus = events.New()
 	env := &core.Env{
-		Config: config.Default("test"), Bus: te.bus,
+		Config: config.Default(config.NewInstallID()), Bus: te.bus,
 		Clock: core.ClockFunc(func() time.Time { return te.now }),
 		Log:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Keys:  fakeKeys{}, Audit: te.audit,
@@ -903,12 +903,12 @@ func TestMissingServices(t *testing.T) {
 }
 
 func TestSensitive(t *testing.T) {
-	for _, s := range []string{"auth", "network", "tls", "acme", "mtls", "keys", "backup", "server", "mdns", "email", "tailscale", "funnel"} {
+	for _, s := range []string{"auth", "network", "tls", "acme", "mtls", "keys", "backup", "server", "mdns", "email", "tailscale", "funnel", "audit", "ratelimit"} {
 		if !Sensitive(s) {
 			t.Errorf("%s should be sensitive", s)
 		}
 	}
-	for _, s := range []string{"general", "storage", "sharing", "audit", "ratelimit", ""} {
+	for _, s := range []string{"general", "storage", "sharing", ""} {
 		if Sensitive(s) {
 			t.Errorf("%s should not be sensitive", s)
 		}
@@ -1024,5 +1024,27 @@ func TestPatchSettingsWarnsAboutUncoveredNames(t *testing.T) {
 	}
 	if len(res.Warnings) != 0 {
 		t.Fatalf("unexpected warnings %v", res.Warnings)
+	}
+}
+
+// With 0.0.0.0/0 in server.trusted_proxies every visitor names their own
+// address (X-Forwarded-For). It is accepted, but no longer without a word.
+func TestPatchSettingsWarnsAboutTrustingEveryProxy(t *testing.T) {
+	te := newTestEnv(t)
+	for list, want := range map[string]int{"0.0.0.0/0": 1, "127.0.0.1": 0} {
+		var res core.SettingsResult
+		body := map[string]any{"server.trusted_proxies": []string{list}}
+		if r := te.do(t, te.admin(true), http.MethodPatch, "/api/v1/admin/settings", body, &res); r.status != http.StatusOK {
+			t.Fatalf("patch: %d %s", r.status, r.body)
+		}
+		if len(res.Warnings) != want || want == 1 && !strings.Contains(res.Warnings[0], list) {
+			t.Errorf("%s: warnings %v", list, res.Warnings)
+		}
+	}
+	// Another setting does not repeat it.
+	var res core.SettingsResult
+	te.do(t, te.admin(true), http.MethodPatch, "/api/v1/admin/settings", map[string]any{"server.trusted_proxies": []string{"0.0.0.0/0"}}, nil)
+	if r := te.do(t, te.admin(true), http.MethodPatch, "/api/v1/admin/settings", map[string]any{"log.level": "debug"}, &res); r.status != http.StatusOK || len(res.Warnings) != 0 {
+		t.Errorf("log.level: %d %v", r.status, res.Warnings)
 	}
 }

@@ -82,9 +82,12 @@ const maxSettingsBody = 256 << 10
 // (mdns.name is a certificate name and, like server.name, the default
 // passkey domain); "email" (the SMTP relay the stored smtp.password is sent
 // to, and which security notifications go out); "tailscale" (the publicly
-// trusted certificate FileParcel serves); and "funnel" (how tailscaled
-// reaches FileParcel for Tailscale Funnel and Serve).
-var SensitiveSections = []string{"auth", "network", "tls", "acme", "mtls", "keys", "backup", "server", "mdns", "email", "tailscale", "funnel"}
+// trusted certificate FileParcel serves); "funnel" (how tailscaled
+// reaches FileParcel for Tailscale Funnel and Serve); "audit" (how long the
+// record of what somebody did is kept); and "ratelimit" (what keeps a stolen
+// session from guessing the password that step-up asks for).
+var SensitiveSections = []string{"auth", "network", "tls", "acme", "mtls", "keys", "backup", "server", "mdns", "email", "tailscale", "funnel",
+	"audit", "ratelimit"}
 
 // Sensitive reports whether changing a setting of section needs elevation.
 func Sensitive(section string) bool { return slices.Contains(SensitiveSections, section) }

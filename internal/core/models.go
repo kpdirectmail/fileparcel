@@ -1158,6 +1158,9 @@ type BackupConfig struct {
 	// CopySameDisk reports that CopyTo lies on the disk of the backups, so
 	// the copies are lost together with them (output only).
 	CopySameDisk bool `json:"copy_same_disk,omitempty"`
+	// OtherDisk reports that the backups themselves lie on another disk than
+	// the stored files: backups/ or data/ was moved (output only).
+	OtherDisk bool `json:"other_disk,omitempty"`
 	// IdentityRecipient is the public key of the stored backup identity,
 	// which every x25519 backup is encrypted to besides Recipients (output
 	// only; "" while no identity is stored or the keys are locked).
