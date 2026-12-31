@@ -354,7 +354,7 @@ func (r *resolver) teamRoot(ctx context.Context, group string) (string, error) {
 	if len(avail) > 0 {
 		msg += " (available: " + strings.Join(avail, ", ") + ")"
 	}
-	return "", core.Errorf(core.ErrNotFound, "%s", msg)
+	return "", &missingPathError{core.Errorf(core.ErrNotFound, "%s", msg), "/" + teamName}
 }
 
 // sharedTeamRoot finds "/Team/<group>" among the folders shared with the
@@ -477,6 +477,15 @@ func (r *resolver) child(ctx context.Context, folderID, name string) (*core.Node
 	return nil, nil
 }
 
+// missingPathError is the not-found error of a remote path; parent is the
+// folder above its first missing part, which the hint names.
+type missingPathError struct {
+	error
+	parent string
+}
+
+func (e *missingPathError) Unwrap() error { return e.error }
+
 // resolve resolves a remote path to a node or a virtual folder. Missing
 // entries are core.ErrNotFound errors naming the path.
 func (r *resolver) resolve(ctx context.Context, raw string) (*target, error) {
@@ -541,9 +550,9 @@ func (r *resolver) resolveParsed(ctx context.Context, p remotePath) (*target, er
 			return nil, err
 		}
 		if next == nil {
-			sub := p
-			sub.Segs = p.Segs[:i+1]
-			return nil, core.Errorf(core.ErrNotFound, "%s: no such file or folder", sub)
+			sub, parent := p, p
+			sub.Segs, parent.Segs = p.Segs[:i+1], p.Segs[:i]
+			return nil, &missingPathError{core.Errorf(core.ErrNotFound, "%s: no such file or folder", sub), parent.String()}
 		}
 		cur = next
 	}

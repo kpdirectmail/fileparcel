@@ -161,8 +161,8 @@ func (svc *Service) ensureCustomLoaded() {
 var errNoKeys = errors.New("certs: keys service unavailable")
 
 // errKeyMismatch reports a sealed CA key that does not belong to the CA
-// certificate on disk (e.g. a regeneration interrupted between writing the
-// new key and the new certificate). Signing with it would produce
+// certificate on disk (e.g. a regeneration that an older version was
+// stopped in, between writing the new key and the new certificate). Signing with it would produce
 // certificates nobody can verify, so issuing refuses.
 func errKeyMismatch(which string) error {
 	return core.Errorf(core.ErrCorrupt, "the %s private key does not match its certificate; regenerate the CA", which)

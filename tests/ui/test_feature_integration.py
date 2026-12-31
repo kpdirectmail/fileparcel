@@ -88,6 +88,11 @@ def weaken_switches(card):
             card.get_by_role("switch", name="Require two-factor sign-in over Funnel"))
 
 
+def settle(page):
+    """Firefox and WebKit report scripts that the next page cuts off as errors."""
+    page.wait_for_load_state("networkidle")
+
+
 def test_netops_sees_network_only(funnel_server, funnel_page, v4, request):
     page, watch = funnel_page(storage_state=v4.netops.state)
     refused: list[str] = []
@@ -95,6 +100,7 @@ def test_netops_sees_network_only(funnel_server, funnel_page, v4, request):
     page.goto("/admin")
     expect(admin_group(page).get_by_role("link")).to_have_text(NETOPS_AREAS)
 
+    settle(page)
     page.goto("/admin/network")
     card = page.locator("#funnel")
     expect(card.get_by_text("Internet access (Tailscale Funnel)")).to_be_visible()
@@ -112,12 +118,13 @@ def test_netops_sees_network_only(funnel_server, funnel_page, v4, request):
     shot(page, request, "netops-funnel")
 
     # The settings sections of network.manage, nothing else.
+    settle(page)
     page.goto("/admin/settings/funnel")
     expect(page.locator("code", has_text="funnel.backend_port")).to_be_visible()
     for route in OTHER_ADMIN_ROUTES:
+        settle(page)
         page.goto(route)
         expect(page.get_by_role("heading", name=FORBIDDEN_HEADING)).to_be_visible()
-    page.wait_for_load_state("networkidle")
     assert not refused, f"the pages of netops asked for what the role does not include: {refused}"
     watch.assert_clean()
 

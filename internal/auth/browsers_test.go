@@ -116,7 +116,11 @@ func TestKnownBrowserSignsInDuringAnAttack(t *testing.T) {
 			a.Spend()
 		}
 	}
-	for name, browser := range map[string]string{"no cookie": "", "eve's browser": theirs.Browser, "made up": "x" + mine[1:], "junk": "junk"} {
+	madeUp := "x" + mine[1:]
+	if madeUp == mine { // one token in 62 starts with an x
+		madeUp = "y" + mine[1:]
+	}
+	for name, browser := range map[string]string{"no cookie": "", "eve's browser": theirs.Browser, "made up": madeUp, "junk": "junk"} {
 		if _, err := funnelLoginFrom(e, 200, "ben", pw, browser); !isCode(err, core.ErrUnauthorized) {
 			t.Fatalf("%s got past the limit: %v", name, err)
 		}

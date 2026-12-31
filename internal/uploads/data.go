@@ -135,7 +135,9 @@ func (svc *Service) PutPart(ctx context.Context, a core.UploadActor, uploadID st
 	return svc.env.DB.Tx(ctx, func(tx *sql.Tx) error {
 		var bstate, fstate string
 		if err := tx.QueryRowContext(ctx, `SELECT b.state, f.state FROM upload_files f
-			JOIN upload_batches b ON b.id = f.batch_id WHERE f.id = ?`, f.ID).Scan(&bstate, &fstate); err != nil {
+			JOIN upload_batches b ON b.id = f.batch_id WHERE f.id = ?`, f.ID).Scan(&bstate, &fstate); db.IsNoRows(err) {
+			return core.NotFoundf("upload not found") // it went away with its folder or link meanwhile
+		} else if err != nil {
 			return err
 		}
 		if bstate != core.BatchOpen {
@@ -740,11 +742,17 @@ func (svc *Service) policyFor(ctx context.Context, b *core.UploadBatch, f *fileR
 // The disk an upload comes from can tell names apart that are one here
 // (Makefile and makefile); the second of them is stored as "makefile (1)",
 // which a third file can be called. And where a file holds the name of the
-// folder "docs", both "docs/a" and "docs (1)/a" lead to "docs (1)/a".
+// folder "docs", both "docs/a" and "docs (1)/a" lead to "docs (1)/a". A folder
+// that came since the upload began is a twin as well (BUILD and build/).
 func (svc *Service) storedTwin(ctx context.Context, batchID, ref string, t *taken) (bool, error) {
+	var has bool
+	if t.kind == core.KindFolder {
+		err := svc.env.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM nodes n JOIN upload_batches b ON b.id = ?
+			WHERE n.id = ? AND n.created_at > b.created_at)`, batchID, t.id).Scan(&has)
+		return has, err
+	}
 	from := cameFrom(t.path)
 	args := append([]any{batchID, ref, t.id}, from...)
-	var has bool
 	err := svc.env.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM upload_files WHERE batch_id = ? AND client_ref <> ? AND node_id = ?
 		AND kind = 'file' AND state = 'committed' AND rel_key IN (?`+strings.Repeat(", ?", len(from)-1)+`))`, args...).Scan(&has)
 	return has, err

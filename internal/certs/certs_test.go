@@ -1289,3 +1289,74 @@ func allZero(b []byte) bool {
 	}
 	return true
 }
+
+// TestInterruptedCAChange stops the replacement of a CA before and after its
+// certificate is written. The key was replaced first, so that a failure or a
+// power cut in between left a CA that could not sign any more: after the next
+// change of a name, every device had to trust a new one.
+func TestInterruptedCAChange(t *testing.T) {
+	ctx := context.Background()
+	te := newTestEnv(t)
+	te.addUser(t, aliceID, "alice", "active")
+	svc := te.initService(t)
+	works := func(when string) {
+		t.Helper()
+		svc = te.service(t) // a restart
+		if err := svc.RenewLocal(ctx, true); err != nil {
+			t.Errorf("%s: renew: %v", when, err)
+		}
+		if _, _, err := svc.IssueClient(ctx, nil, core.ClientCertInput{UserID: aliceID, Password: "s3cret-pass"}); err != nil {
+			t.Errorf("%s: client certificate: %v", when, err)
+		}
+	}
+	works("at first") // makes the client CA
+	regenerate := map[string]func() error{
+		fileCACert:       func() error { _, err := svc.createCA(ctx, true); return err },
+		fileClientCACert: func() error { _, err := svc.createClientCA(ctx); return err },
+	}
+	for crt, f := range map[string]struct{ rel, aad string }{fileCACert: {fileCAKey, aadCAKey}, fileClientCACert: {fileClientCAKey, aadClientCAKey}} {
+		// The certificate cannot be written.
+		path := svc.path(crt)
+		if err := errors.Join(os.Rename(path, path+".old"), os.MkdirAll(filepath.Join(path, "x"), 0o700)); err != nil {
+			t.Fatal(err)
+		}
+		if err := regenerate[crt](); err == nil {
+			t.Fatalf("%s: no error", crt)
+		}
+		if err := errors.Join(os.RemoveAll(path), os.Rename(path+".old", path)); err != nil {
+			t.Fatal(err)
+		}
+		works(crt + " not written")
+		// It is written, but the key is still the staged one.
+		old, err := svc.openSealedKey(f.rel, f.aad)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := regenerate[crt](); err != nil {
+			t.Fatal(err)
+		}
+		key, err := svc.openSealedKey(f.rel, f.aad)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(svc.sealKeyFile(f.rel, f.aad, old), svc.sealKeyFile(stagedKey(f.rel), f.aad+".next", key)); err != nil {
+			t.Fatal(err)
+		}
+		works(crt + " without its key in place")
+		// The next change may be interrupted, too.
+		if err := errors.Join(os.Rename(path, path+".old"), os.MkdirAll(filepath.Join(path, "x"), 0o700)); err != nil {
+			t.Fatal(err)
+		}
+		_ = regenerate[crt]()
+		if err := errors.Join(os.RemoveAll(path), os.Rename(path+".old", path)); err != nil {
+			t.Fatal(err)
+		}
+		if err := regenerate[crt](); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(svc.path(stagedKey(f.rel))); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: the staged key is left (%v)", crt, err)
+		}
+		works(crt + " replaced again")
+	}
+}

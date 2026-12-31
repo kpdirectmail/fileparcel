@@ -761,6 +761,17 @@ func TestPartialDownloadIsLogged(t *testing.T) {
 	if n := f.Int(`SELECT COUNT(*) FROM share_access_log WHERE share_id = ? AND action = ?`, s.ID, core.AccessDownload); n != 1 {
 		t.Errorf("download after a preview: %d rows", n)
 	}
+	// Nor does an answer that the database refused, as on a full disk.
+	s, tok = f.share(f.alice, core.ShareInput{NodeID: tr.docs})
+	f.Exec(`CREATE TRIGGER t_full BEFORE UPDATE ON shares BEGIN SELECT RAISE(ABORT, 'full'); END`)
+	if r := f.do(req{method: "GET", path: "/s/" + tok + "/dl/" + tr.readme}); r.StatusCode != 500 {
+		t.Fatalf("a download that cannot be counted: %d", r.StatusCode)
+	}
+	f.Exec(`DROP TRIGGER t_full`)
+	f.do(req{method: "GET", path: "/s/" + tok + "/dl/" + tr.readme, hdr: map[string]string{"Range": "bytes=1-"}})
+	if n := f.Int(`SELECT COUNT(*) FROM share_access_log WHERE share_id = ? AND action = ?`, s.ID, core.AccessDownload); n != 1 {
+		t.Errorf("download after a refused one: %d rows", n)
+	}
 }
 
 // TestNoBytesNoDownload pins that a response which transfers nothing is
@@ -1211,17 +1222,18 @@ func TestBatchReadOneAtATime(t *testing.T) {
 
 // TestLargeDeclarationsTakeTurns: visitors may send declarations of 8 MiB and
 // keep the end back for hours; 64 at once held more than 500 MB. Ordinary ones
-// do not wait for them.
+// do not wait for them. One visitor gets half of the places.
 func TestLargeDeclarationsTakeTurns(t *testing.T) {
+	const places = maxLargeDecl / 2
 	f := setup(t)
 	_, tok := f.share(f.alice, core.ShareInput{Kind: core.ShareRequest, NodeID: f.Mkdir(f.root, "Inbox")})
 	path := "/s/" + tok + "/api/upload-batches"
 	large := `{"files":[]` + strings.Repeat(" ", httpx.DefaultMaxBody)
-	answers := make(chan int, maxLargeDecl+1)
+	answers := make(chan int, places+1)
 	var ends []*io.PipeWriter
 	// with "Expect: 100-continue" nothing is sent before the server reads
 	client := &http.Client{Transport: &http.Transport{ExpectContinueTimeout: time.Minute}}
-	for range maxLargeDecl + 1 {
+	for range places + 1 {
 		rd, wr := io.Pipe()
 		ends = append(ends, wr)
 		rq, err := http.NewRequest(http.MethodPost, f.srv.URL+path, rd)
@@ -1240,13 +1252,13 @@ func TestLargeDeclarationsTakeTurns(t *testing.T) {
 			r.Body.Close()
 			answers <- r.StatusCode
 		}()
-		if len(ends) <= maxLargeDecl {
+		if len(ends) <= places {
 			if _, err := io.WriteString(wr, large); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
-	go func() { _, _ = io.WriteString(ends[maxLargeDecl], large+"}") }()
+	go func() { _, _ = io.WriteString(ends[places], large+"}") }()
 	select {
 	case code := <-answers:
 		t.Errorf("one more large declaration did not wait: %d", code)
@@ -1256,7 +1268,7 @@ func TestLargeDeclarationsTakeTurns(t *testing.T) {
 	if r := f.do(req{method: "POST", path: path, json: core.BatchInput{}}); r.StatusCode != 201 {
 		t.Errorf("an ordinary declaration meanwhile: %d %s", r.StatusCode, r.body)
 	}
-	for _, wr := range ends[:maxLargeDecl] {
+	for _, wr := range ends[:places] {
 		_, _ = io.WriteString(wr, "}")
 	}
 	for range ends {

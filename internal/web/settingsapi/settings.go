@@ -3,13 +3,20 @@ package settingsapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/go-chi/chi/v5"
 
+	"fileparcel/internal/config"
 	"fileparcel/internal/core"
 	"fileparcel/internal/web/httpx"
 	"fileparcel/internal/web/mw"
@@ -39,10 +46,11 @@ func (a *api) listSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 // patchSettings is PATCH /admin/settings {key: value, …}. Keys of sensitive
-// sections need elevation; access-policy keys go through the lockout guard
-// and passkey-related keys through the passkey guard (?force=1 overrides
-// both). Validation, persistence, audit and the settings.changed event are
-// the store's job (core.Settings.Set).
+// sections need elevation; access-policy keys go through the lockout guard,
+// passkey-related keys through the passkey guard, mtls.mode through the
+// client certificate guard, server.bind and the ports through the listen guard
+// (?force=1 overrides them). Validation, persistence, audit and the
+// settings.changed event are the store's job (core.Settings.Set).
 func (a *api) patchSettings(w http.ResponseWriter, r *http.Request) {
 	st := a.settings(w, r)
 	if st == nil {
@@ -76,6 +84,14 @@ func (a *api) patchSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.passkeyGuard(r, changes); err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	if err := a.clientCertGuard(r, changes); err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	if err := a.bindGuard(r, changes); err != nil {
 		httpx.Error(w, r, err)
 		return
 	}
@@ -175,6 +191,10 @@ func (a *api) resetSetting(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := a.passkeyGuard(r, def); err != nil {
+			httpx.Error(w, r, err)
+			return
+		}
+		if err := a.bindGuard(r, def); err != nil {
 			httpx.Error(w, r, err)
 			return
 		}
@@ -278,6 +298,93 @@ func (a *api) passkeyGuard(r *http.Request, changes map[string]json.RawMessage) 
 	return &core.Error{Code: core.ErrConflict.Code, Status: core.ErrConflict.Status, Field: field,
 		Message: fmt.Sprintf("%d account(s) have no second factor other than a passkey and %s; "+
 			"ask them to add an authenticator app first, or confirm the change to make it anyway", n, effect)}
+}
+
+// clientCertGuard refuses to require client certificates while there is none
+// the server would accept: every browser, the caller's own included, would be
+// refused from the next request on, and only the local CLI could undo it.
+// ?force=1 confirms, like the other guards.
+func (a *api) clientCertGuard(r *http.Request, changes map[string]json.RawMessage) error {
+	raw, ok := changes[keyMTLSMode]
+	if !ok || forced(r) || a.d == nil || a.d.Env == nil || a.d.Settings == nil || a.d.Certs == nil {
+		return nil
+	}
+	var mode string
+	if json.Unmarshal(raw, &mode) != nil || mode != mtlsRequired || a.d.Settings.String(keyMTLSMode) == mtlsRequired {
+		return nil
+	}
+	c, ok := a.d.Certs.(interface {
+		UsableClientCerts(context.Context) (int, error)
+	})
+	if !ok {
+		return nil
+	}
+	n, err := c.UsableClientCerts(r.Context())
+	if err != nil || n > 0 {
+		return err
+	}
+	return &core.Error{Code: core.ErrConflict.Code, Status: core.ErrConflict.Status, Field: keyMTLSMode,
+		Message: "nobody has a valid client certificate yet, so every device would be shut out, this one included; " +
+			"issue certificates and install them first, or confirm the change to make it anyway"}
+}
+
+// bindGuard refuses a listen address that this computer does not have and a
+// port that another program uses or that this server may not open: the next
+// start would fail on it, and the server would be gone for everybody who is
+// not at the machine. ?force=1 confirms (an interface that comes later).
+func (a *api) bindGuard(r *http.Request, changes map[string]json.RawMessage) error {
+	if forced(r) || a.d == nil || a.d.Env == nil || a.d.Settings == nil {
+		return nil
+	}
+	refuse := func(key, format string, args ...any) error {
+		return &core.Error{Code: core.ErrConflict.Code, Status: core.ErrConflict.Status, Field: key,
+			Message: fmt.Sprintf(format, args...) + ", so the server would not start again; check the value, or confirm the change to make it anyway"}
+	}
+	// Values that do not parse are left to the store's validation, which says
+	// what is wrong with them.
+	binds := a.d.Settings.Strings(keyBind)
+	if raw, ok := changes[keyBind]; ok {
+		if binds = nil; json.Unmarshal(raw, &binds) != nil || config.CheckBindList(binds) != nil {
+			return nil
+		}
+		for _, b := range binds {
+			if ip, err := netip.ParseAddr(b); err != nil || ip.IsUnspecified() {
+				continue
+			}
+			if err := probeListen(b, 0); errors.Is(err, syscall.EADDRNOTAVAIL) {
+				return refuse(keyBind, "this computer has no address %s now", b)
+			}
+		}
+	}
+	// The ports this server has now, or will have after a restart, are its own.
+	own := []int64{a.d.Settings.Int(keyHTTPSPort), a.d.Settings.Int(keyHTTPPort)}
+	if c := a.d.Env.Config; c != nil {
+		own = append(own, int64(c.Server.HTTPSPort), int64(c.Server.HTTPPort))
+	}
+	for _, key := range []string{keyHTTPSPort, keyHTTPPort} {
+		var port int64
+		if raw, ok := changes[key]; !ok || json.Unmarshal(raw, &port) != nil || port < 1 || port > 65535 || slices.Contains(own, port) {
+			continue
+		}
+		for _, b := range binds {
+			switch err := probeListen(b, port); {
+			case errors.Is(err, syscall.EADDRINUSE):
+				return refuse(key, "another program on this computer uses port %d", port)
+			case errors.Is(err, syscall.EACCES):
+				return refuse(key, "FileParcel may not open port %d (ports below 1024 need root or CAP_NET_BIND_SERVICE)", port)
+			}
+		}
+	}
+	return nil
+}
+
+// probeListen listens on bind:port for a moment and returns the error of it.
+func probeListen(bind string, port int64) error {
+	ln, err := net.Listen("tcp", net.JoinHostPort(bind, strconv.FormatInt(port, 10)))
+	if err != nil {
+		return err
+	}
+	return ln.Close()
 }
 
 // rpIDChange reports whether changes move the passkey domain (the WebAuthn

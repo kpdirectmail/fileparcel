@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 
 	"fileparcel/internal/core"
 	"fileparcel/internal/netinfo"
@@ -47,9 +48,28 @@ func runKeyChecks(views map[string]core.SettingView, keys []string, checks ...fu
 func listable(p *core.Principal, v core.SettingView) bool { return capVisible(p, v) }
 
 // extraWarnings are appended to the PATCH /admin/settings warnings
-// (ingressWarnings, managed.go; proxyWarnings).
+// (ingressWarnings, managed.go; proxyWarnings, backupWarnings).
 func (a *api) extraWarnings(ctx context.Context, changes map[string]json.RawMessage) []string {
-	return append(a.ingressWarnings(changes), a.proxyWarnings(ctx, changes)...)
+	return slices.Concat(a.ingressWarnings(changes), a.proxyWarnings(ctx, changes), a.backupWarnings(changes))
+}
+
+// backupWarnings says at once that every backup fails from now on when a
+// PATCH left passphrase encryption without a passphrase. The two are set one
+// after the other here, so it is no error (PUT /admin/backups/config, which
+// takes both, refuses it).
+func (a *api) backupWarnings(changes map[string]json.RawMessage) []string {
+	_, mode := changes[keyBackupEncryption]
+	_, pass := changes[keyBackupPassphrase]
+	if !mode && !pass || a.d == nil || a.d.Env == nil || a.d.Settings == nil ||
+		a.d.Settings.String(keyBackupEncryption) != core.BackupPassphrase {
+		return nil
+	}
+	// Raw masks a secret; an empty one stays empty.
+	if raw, err := a.d.Settings.Raw(keyBackupPassphrase); err != nil || string(raw) != `""` {
+		return nil
+	}
+	return []string{"backups are to be encrypted with a passphrase, but none is set: every backup fails until " +
+		keyBackupPassphrase + " is set"}
 }
 
 // proxyWarnings says at once what the doctor reports from now on when a

@@ -973,6 +973,12 @@ func (svc *Service) Revoke(ctx context.Context, p *core.Principal, id string) er
 		}
 	}
 	return svc.env.DB.Tx(ctx, func(tx *sql.Tx) error {
+		// A .zip that is being made from what a visitor has sent becomes an
+		// upload of the owner's: gone with the link, it would lose the files
+		// and leave their data on the disk, counted by nobody.
+		if _, err := tx.ExecContext(ctx, `UPDATE upload_batches SET share_id = NULL WHERE share_id = ? AND state = 'finalizing'`, id); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `DELETE FROM shares WHERE id = ?`, id)
 		if err != nil {
 			return err

@@ -13,7 +13,7 @@
  * call is offered as "Clear" whenever a value is stored (`is_set`). Env-overridden keys are read-only, and so are
  * managed keys (`managed`: another route owns them, e.g. Tailscale Funnel's on the Network page, which is linked).
  * A change a server guard refuses with 409 conflict (turning auth.passkeys off, or moving the passkey domain, while
- * accounts rely on a passkey alone) is explained in a confirmation and, when confirmed, sent again with ?force=1.
+ * accounts rely on a passkey alone; mtls.mode required while nobody has a client certificate) is explained in a confirmation and, when confirmed, sent again with ?force=1.
  * @module components/settings-form
  */
 import { h, icon } from '../core/dom.js';

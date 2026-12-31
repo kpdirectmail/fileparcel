@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -110,8 +111,7 @@ func newCAShowCmd() *cobra.Command {
 					if err != nil {
 						return err
 					}
-					_, err = cmd.OutOrStdout().Write(data)
-					return err
+					return copyText(cmd.OutOrStdout(), bytes.NewReader(data))
 				}
 				var st core.CertStatus
 				if err := c.Do(ctx, http.MethodGet, api("/admin/certs"), nil, &st); err != nil {
@@ -200,8 +200,7 @@ https://<server>/trust.`,
 					dest = name
 				}
 				if dest == "" || dest == "-" {
-					_, err := cmd.OutOrStdout().Write(data)
-					return err
+					return copyText(cmd.OutOrStdout(), bytes.NewReader(data))
 				}
 				if fi, err := os.Stat(dest); err == nil && fi.IsDir() {
 					dest = filepath.Join(dest, name)

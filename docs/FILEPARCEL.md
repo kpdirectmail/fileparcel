@@ -1639,8 +1639,9 @@ device:
 4. Revoke a lost device's certificate: `fileparcel client-cert revoke <id|serial>` (effective
    immediately).
 
-Test with one device in `optional` mode before switching to `required`, and keep a certificate on the
-admin's devices — the server's local CLI always keeps working.
+While nobody has a valid certificate, `required` would shut every device out, so the form asks for confirmation
+first (on the command line, add `--force`). Test with one device in `optional` mode before switching to `required`,
+and keep a certificate on the admin's devices — the server's local CLI always keeps working.
 
 ---
 
@@ -2103,7 +2104,7 @@ gomemlimit_mb = 0              # 0 = auto (min(1 GiB, 25% RAM))
 | `server.name` | `fileparcel` | DNS label for `<name>.local`, the local CA name and the default passkey domain. Lowercase letters, digits and `-`. Renaming orphans existing passkeys. |
 | `server.https_port` | `8443` | HTTPS port. Ports below 1024 need root or `CAP_NET_BIND_SERVICE`. *Restart.* |
 | `server.http_port` | `8080` | Plain-HTTP port that only redirects to HTTPS and answers ACME HTTP-01 challenges; `0` disables it. *Restart.* |
-| `server.bind` | `["::"]` | Listen addresses. `::` listens on every interface (IPv4 and IPv6); the access policy does the filtering. `::` and `0.0.0.0` each cover every address, so list them alone: the admin pages and `config set` refuse a list that repeats an address or adds one next to them, and such entries in the file or an environment override are ignored with a warning. *Restart.* |
+| `server.bind` | `["::"]` | Listen addresses. `::` listens on every interface (IPv4 and IPv6); the access policy does the filtering. `::` and `0.0.0.0` each cover every address, so list them alone: the admin pages and `config set` refuse a list that repeats an address or adds one next to them, and such entries in the file or an environment override are ignored with a warning. An address this computer does not have needs a confirmation (`--force`): the server cannot start with it. *Restart.* |
 | `server.same_port_redirect` | `true` | Answer plain-HTTP requests that arrive on the HTTPS port with a redirect to HTTPS. *`config edit` only.* |
 | `server.public_url` | `""` | Canonical external URL (reverse proxy, own domain) used in links, invitations and for passkeys. Scheme, host and port only, such as `https://files.example.com` or `https://files.example.com:9443/`: a user name or password (it would be in every link you send), a path (the web app is served from the root of its host), a query, a fragment or a port outside 1-65535 is refused, by `config set` and the admin pages as well as at start. Passkeys and the offline app need `https://`. *Restart.* |
 | `server.trusted_proxies` | `[]` | Addresses/CIDRs whose `X-Forwarded-For` header is trusted for the client IP. |

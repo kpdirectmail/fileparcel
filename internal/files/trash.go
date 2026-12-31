@@ -214,7 +214,7 @@ func (svc *Service) Purge(ctx context.Context, p *core.Principal, idList []strin
 		if purged[id] {
 			continue
 		}
-		if err := svc.purgeRoot(ctx, p, id, "user", purged); err != nil {
+		if err := svc.purgeRoot(ctx, p, id, "user", 0, purged); err != nil {
 			return err
 		}
 	}
@@ -225,8 +225,10 @@ func (svc *Service) Purge(ctx context.Context, p *core.Principal, idList []strin
 // transaction per chunk, and records the ids it deleted in purged: a later
 // id of the same call that lived inside this subtree is then skipped
 // instead of answered with 404. The permission is re-checked for every
-// chunk, and only ids of a committed chunk reach purged.
-func (svc *Service) purgeRoot(ctx context.Context, p *core.Principal, id, reason string, purged map[string]bool) error {
+// chunk, and only ids of a committed chunk reach purged. With trashedAt (ms;
+// 0 = whenever) it has to be the trash root that went to the trash then, not
+// one that was restored and trashed again since, on its own or in a folder.
+func (svc *Service) purgeRoot(ctx context.Context, p *core.Principal, id, reason string, trashedAt int64, purged map[string]bool) error {
 	for {
 		var ids []string
 		var done bool
@@ -241,7 +243,7 @@ func (svc *Service) purgeRoot(ctx context.Context, p *core.Principal, id, reason
 			if n.Perm < need {
 				return forbiddenf("deleting %s permanently needs %s permission", o.name(n), need)
 			}
-			if n.TrashedAt == nil {
+			if n.TrashedAt == nil || trashedAt != 0 && (!n.TrashRoot || n.TrashedAt.UnixMilli() != trashedAt) {
 				return core.Invalid("ids", o.name(n)+" is not in the trash")
 			}
 			ids, done, err = o.purgeChunk(n, reason)
@@ -347,7 +349,8 @@ func (o *op) purgeChunk(n *nodeRow, reason string) (deleted []string, done bool,
 		args := anyArgs(ids)
 		ph := placeholders(k)
 		// The quota these nodes hold and the blobs to check afterwards —
-		// read before the delete cascades their file_versions away.
+		// read before the delete cascades their file_versions away, and the
+		// unfinished uploads into them.
 		usage, err := o.q.QueryContext(o.ctx, `SELECT n.space_id, COALESCE(SUM(v.size), 0) FROM nodes n
 			JOIN file_versions v ON v.node_id = n.id WHERE n.id IN (`+ph+`) GROUP BY n.space_id`, args...)
 		if err != nil {
@@ -367,8 +370,10 @@ func (o *op) purgeChunk(n *nodeRow, reason string) (deleted []string, done bool,
 			return deleted, false, err
 		}
 		blobs, err := o.q.QueryContext(o.ctx, `SELECT v.blob_id FROM file_versions v WHERE v.node_id IN (`+ph+`)
-			UNION SELECT n.thumb_blob_id FROM nodes n WHERE n.id IN (`+ph+`) AND n.thumb_blob_id IS NOT NULL`,
-			append(append([]any{}, args...), args...)...)
+			UNION SELECT n.thumb_blob_id FROM nodes n WHERE n.id IN (`+ph+`) AND n.thumb_blob_id IS NOT NULL
+			UNION SELECT f.blob_id FROM upload_files f JOIN upload_batches b ON b.id = f.batch_id
+			WHERE b.folder_id IN (`+ph+`) AND f.blob_id IS NOT NULL`,
+			slices.Concat(args, args, args)...)
 		if err != nil {
 			return deleted, false, err
 		}
@@ -482,6 +487,7 @@ func (svc *Service) ListTrash(ctx context.Context, p *core.Principal, q core.Lis
 // that somebody else purges or restores meanwhile is left out.
 func (svc *Service) EmptyTrash(ctx context.Context, p *core.Principal) error {
 	var roots []string
+	trashed := map[string]int64{} // when, in ms
 	err := svc.read(ctx, p, func(o *op) error {
 		if err := o.checkScope(core.PermEdit); err != nil {
 			return err
@@ -503,12 +509,22 @@ func (svc *Service) EmptyTrash(ctx context.Context, p *core.Principal) error {
 				args = append(args, anyArgs(mgr)...)
 			}
 		}
-		rows, err := o.q.QueryContext(o.ctx, `SELECT n.id FROM nodes n JOIN spaces s ON s.id = n.space_id
+		rows, err := o.q.QueryContext(o.ctx, `SELECT n.id, n.trashed_at FROM nodes n JOIN spaces s ON s.id = n.space_id
 			WHERE n.trash_root = 1 AND n.trashed_at IS NOT NULL AND `+cond, args...)
 		if err != nil {
 			return err
 		}
-		return eachString(rows, func(id string) { roots = append(roots, id) })
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			var at int64
+			if err := rows.Scan(&id, &at); err != nil {
+				return err
+			}
+			roots = append(roots, id)
+			trashed[id] = at
+		}
+		return rows.Err()
 	})
 	if err != nil {
 		return err
@@ -518,7 +534,7 @@ func (svc *Service) EmptyTrash(ctx context.Context, p *core.Principal) error {
 		if purged[id] {
 			continue
 		}
-		err := svc.purgeRoot(ctx, p, id, "user", purged)
+		err := svc.purgeRoot(ctx, p, id, "user", trashed[id], purged)
 		// core.ErrInvalid: it is not in the trash any more.
 		if err != nil && !errors.Is(err, core.ErrNotFound) && !errors.Is(err, core.ErrInvalid) {
 			return err

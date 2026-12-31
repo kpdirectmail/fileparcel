@@ -117,7 +117,7 @@ def test_navigation_closes_the_preview(new_page, server, sample_state):
     expect(page.locator("dialog.pv")).to_be_visible()
     _palette_to(page, "Trash")
     page.wait_for_url(re.compile(r"/trash$"))
-    expect(page.get_by_role("heading", name="Trash")).to_be_visible()
+    expect(page.get_by_role("heading", name="Trash", exact=True)).to_be_visible()
     assert page.locator("dialog[open]").count() == 0, "the preview stayed open over the new page"
     # nothing inert in front of the page any more
     top = page.evaluate("() => (document.elementFromPoint(innerWidth / 2, innerHeight / 2) || {}).className || ''")

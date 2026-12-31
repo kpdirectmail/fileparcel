@@ -249,12 +249,9 @@ func (svc *Service) IssueClient(ctx context.Context, by *core.Principal, in core
 	if err != nil {
 		return nil, nil, err
 	}
-	caKey, err := svc.openSealedKey(fileClientCAKey, aadClientCAKey)
+	caKey, err := svc.openCAKey(ca, fileClientCAKey, aadClientCAKey, "client CA")
 	if err != nil {
 		return nil, nil, err
-	}
-	if !publicKeysEqual(ca.PublicKey, caKey.Public()) {
-		return nil, nil, errKeyMismatch("client CA")
 	}
 	key, err := newKey()
 	if err != nil {
@@ -542,6 +539,21 @@ func (svc *Service) CheckClient(ctx context.Context, cs *tls.ConnectionState) (*
 	}
 	svc.clients.put(fp, *cc, now, gen)
 	return cc, nil
+}
+
+// UsableClientCerts counts the client certificates CheckClient accepts right
+// now: not revoked, not expired, of an active account.
+func (svc *Service) UsableClientCerts(ctx context.Context) (int, error) {
+	if svc.snapshot().clientCA == nil {
+		return 0, nil
+	}
+	var n int
+	err := svc.env.DB.QueryRow(ctx, `SELECT COUNT(*) FROM client_certs c JOIN users u ON u.id = c.user_id
+		WHERE c.revoked_at IS NULL AND c.not_after > ? AND u.status = ?`, db.Ms(svc.env.Now()), core.UserActive).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("certs: count client certificates: %w", err)
+	}
+	return n, nil
 }
 
 // encodeCursor / decodeCursor implement opaque base64url JSON cursors (the

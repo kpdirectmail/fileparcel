@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -834,6 +835,43 @@ func TestZipInterruptedKeepsData(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got, _ := f.zipNames(f.aliceRoot, b.ZipName); strings.Join(got, ",") != "a.txt,b.txt" {
+		t.Fatalf("zip entries %v", got)
+	}
+}
+
+// fullDisk is a blob store on a full disk.
+type fullDisk struct{ core.BlobStore }
+
+func (fullDisk) Create(context.Context) (core.BlobWriter, error) {
+	return nil, core.Wrap(core.ErrQuota, "not enough free disk space", syscall.ENOSPC)
+}
+
+// TestZipOnAFullDiskKeepsData: a disk that is full for a moment failed the zip
+// and deleted all that had been uploaded for it.
+func TestZipOnAFullDiskKeepsData(t *testing.T) {
+	f := setup(t)
+	f.Jobs.Manual = true
+	a := f.actor(f.alice)
+	b := f.batch(a, core.BatchInput{FolderID: f.aliceRoot, Mode: core.UploadModeZip,
+		Files: []core.UploadFileInput{{ClientRef: "a", RelPath: "a.txt", Size: 1}}})
+	f.small(a, b.ID, "a", []byte("a"))
+	fin := f.complete(a, b.ID)
+	blobs := f.svc.blobs
+	f.svc.blobs = fullDisk{blobs}
+	if err := f.Jobs.Run(fin.JobID); !errors.Is(err, syscall.ENOSPC) {
+		t.Fatalf("job: %v", err)
+	}
+	if st := f.batchState(b.ID); st != core.BatchFinalizing || f.Blobs.Count() != 1 {
+		t.Fatalf("state %s, %d blobs", st, f.Blobs.Count())
+	}
+	f.svc.blobs = blobs // there is space again
+	if _, err := f.svc.ExpireStale(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Jobs.Run(f.Str(`SELECT job_id FROM upload_batches WHERE id = ?`, b.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.zipNames(f.aliceRoot, b.ZipName); strings.Join(got, ",") != "a.txt" {
 		t.Fatalf("zip entries %v", got)
 	}
 }

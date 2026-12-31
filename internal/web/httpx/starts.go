@@ -58,3 +58,11 @@ func (s *Starts) Log(key string, code int, h http.Header, now time.Time) bool {
 	s.at[key] = now
 	return true
 }
+
+// Forget takes back what Log noted for key, after the answer was refused and
+// nothing was logged: a later range of the file has to be then.
+func (s *Starts) Forget(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.at, key)
+}

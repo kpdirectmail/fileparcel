@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"fileparcel/internal/core"
 	"fileparcel/internal/db"
@@ -35,7 +37,7 @@ func (s *Service) Import(ctx context.Context, by *core.Principal, r io.Reader) (
 		return nil, core.Invalid("file", "not a FileParcel backup (an age-encrypted .fpbak file is expected)")
 	}
 	id := ids.New(ids.PrefixBackup)
-	partial := filepath.Join(hm.BackupsDir(), ".import-"+id+".partial")
+	partial := filepath.Join(hm.BackupsDir(), importPrefix+id+partialSuffix)
 	f, err := os.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return nil, err
@@ -103,49 +105,78 @@ func (s *Service) Import(ctx context.Context, by *core.Principal, r io.Reader) (
 	} else {
 		note = "imported; no identity or passphrase is configured to check it"
 	}
-	// Two imports of the same archive (or a backup made meanwhile) compute
-	// the same name: choosing a free one and claiming it (the file appears
-	// under it; a backup claims its name with its row) must not interleave,
-	// or both would pick the same name and the second rename would silently
-	// replace the first file, leaving two rows for one file.
-	s.nameMu.Lock()
-	name, err := s.uniqueFileName(ctx, inst, createdAt, scope)
-	final := filepath.Join(hm.BackupsDir(), name)
-	if err == nil {
-		err = os.Rename(partial, final)
-	}
-	s.nameMu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	ok = true
-	syncDir(hm.BackupsDir())
-
 	var byID string
 	if by != nil {
 		byID = by.UserID
 		ctx = core.WithPrincipal(ctx, by)
 	}
-	err = s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO backups (id, scope, state, file_name, size, sha256, encryption,
-			app_version, schema_version, note, "trigger", created_by, created_at, finished_at)
-			VALUES (?, ?, 'ready', ?, ?, ?, ?, ?, ?, ?, 'import', ?, ?, ?)`,
-			id, scope, name, size, sum, hi.encryption(), db.NullString(appVersion), schema, note,
-			db.NullString(byID), db.Ms(createdAt), db.Ms(now)); err != nil {
-			return err
-		}
-		if s.env.Audit != nil {
-			return s.env.Audit.RecordTx(ctx, tx, core.AuditEntry{Action: core.ActBackupImport, TargetType: "backup",
-				TargetID: id, TargetName: name, Details: map[string]any{"size": size, "scope": scope}})
-		}
-		return nil
-	})
+	// Two imports of the same archive (or a backup made meanwhile) compute
+	// the same name: choosing a free one and claiming it with the row must not
+	// interleave, or both would pick the same name and the second rename would
+	// silently replace the first file, leaving two rows for one file. The file
+	// gets its name after the row: a crash in between is settled at the next
+	// start (recoverImport), while a file without a row would stay unseen.
+	s.nameMu.Lock()
+	name, err := s.uniqueFileName(ctx, inst, createdAt, scope)
+	if err == nil {
+		err = s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO backups (id, scope, state, file_name, size, sha256, encryption,
+				app_version, schema_version, note, "trigger", created_by, created_at, finished_at)
+				VALUES (?, ?, 'ready', ?, ?, ?, ?, ?, ?, ?, 'import', ?, ?, ?)`,
+				id, scope, name, size, sum, hi.encryption(), db.NullString(appVersion), schema, note,
+				db.NullString(byID), db.Ms(createdAt), db.Ms(now)); err != nil {
+				return err
+			}
+			if s.env.Audit != nil {
+				return s.env.Audit.RecordTx(ctx, tx, core.AuditEntry{Action: core.ActBackupImport, TargetType: "backup",
+					TargetID: id, TargetName: name, Details: map[string]any{"size": size, "scope": scope}})
+			}
+			return nil
+		})
+	}
+	s.nameMu.Unlock()
 	if err != nil {
-		os.Remove(final)
 		return nil, fmt.Errorf("backup: import: %w", err)
 	}
+	if err := os.Rename(partial, filepath.Join(hm.BackupsDir(), name)); err != nil {
+		if _, derr := s.env.DB.Exec(context.WithoutCancel(ctx), `DELETE FROM backups WHERE id = ?`, id); derr != nil {
+			s.log.Error("backup: removing the record of a failed import failed", "backup", id, "err", derr)
+		}
+		return nil, err
+	}
+	ok = true
+	syncDir(hm.BackupsDir())
 	s.log.Info("backup imported", "backup", id, "file", name, "size", size)
 	return s.Get(ctx, id)
+}
+
+// The name of an import that is not complete is importPrefix + id + partialSuffix.
+const (
+	importPrefix  = ".import-"
+	partialSuffix = ".partial"
+)
+
+// recoverImport gives the partial file name of an import that was recorded, but
+// not renamed before a crash, its name. It reports whether the file is in use.
+func (s *Service) recoverImport(ctx context.Context, name string) bool {
+	id, ok := strings.CutPrefix(strings.TrimSuffix(name, partialSuffix), importPrefix)
+	if !ok {
+		return false
+	}
+	b, err := s.Get(ctx, id)
+	if errors.Is(err, core.ErrNotFound) {
+		return false
+	}
+	dir := s.env.Home.BackupsDir()
+	if err == nil {
+		err = os.Rename(filepath.Join(dir, name), filepath.Join(dir, b.FileName))
+	}
+	if err != nil {
+		s.log.Warn("backup: completing an interrupted import failed", "backup", id, "err", err)
+		return true
+	}
+	s.log.Info("backup: completed an interrupted import", "backup", id, "file", b.FileName)
+	return true
 }
 
 // checkHeaderIdents reads the archive header of path with identities.

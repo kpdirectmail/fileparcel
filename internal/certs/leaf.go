@@ -349,12 +349,9 @@ func (svc *Service) issueLeaf(ctx context.Context, ca *x509.Certificate) (*tls.C
 	if svc.env.Keys == nil || svc.env.Keys.State() != core.KeyStateUnlocked {
 		return nil, core.ErrKeysLocked
 	}
-	caKey, err := svc.openSealedKey(fileCAKey, aadCAKey)
+	caKey, err := svc.openCAKey(ca, fileCAKey, aadCAKey, "local CA")
 	if err != nil {
 		return nil, err
-	}
-	if !publicKeysEqual(ca.PublicKey, caKey.Public()) {
-		return nil, errKeyMismatch("local CA")
 	}
 	sans, dropped := svc.desiredSANs(ca)
 	svc.warnUncovered(dropped)

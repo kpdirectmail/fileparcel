@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -252,6 +253,119 @@ func TestTwinNamesInOneUpload(t *testing.T) {
 				t.Errorf("stored %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestFileNamedLikeUploadedFolder: a disk that tells BUILD and build/ apart
+// can hold both in one folder. Sent after a file of the folder, BUILD was left
+// out as if it had been here already ("skip"), or failed ("replace").
+func TestFileNamedLikeUploadedFolder(t *testing.T) {
+	for _, tt := range []struct {
+		policy core.ConflictPolicy
+		before bool // the folder build exists already
+		want   string
+	}{
+		{core.ConflictReplace, false, "BUILD (1) out.txt"},
+		{core.ConflictSkip, false, "BUILD (1) out.txt"},
+		{core.ConflictSkip, true, "out.txt"},
+	} {
+		for _, later := range []bool{false, true} { // BUILD is declared when the folder is there
+			t.Run(fmt.Sprintf("%s before=%v later=%v", tt.policy, tt.before, later), func(t *testing.T) {
+				e := newStoreEnv(t)
+				alice, root := e.user("alice", 0)
+				if tt.before {
+					id := e.mkdir(alice, root, "build")
+					_, err := e.DB.Exec(e.ctx, `UPDATE nodes SET created_at = created_at - 1000 WHERE id = ?`, id)
+					e.must(err)
+				}
+				files := []core.UploadFileInput{{ClientRef: "1", RelPath: "build/out.txt", Size: 5}, {ClientRef: "2", RelPath: "BUILD", Size: 5}}
+				n := 2
+				if later {
+					n = 1
+				}
+				a := core.UploadActor{P: alice}
+				b, err := e.Uploads.CreateBatch(e.ctx, a, core.BatchInput{FolderID: root, Conflict: tt.policy, Files: files[:n]})
+				e.must(err)
+				_, err = e.DB.Exec(e.ctx, `UPDATE upload_batches SET created_at = created_at - 10`) // the folder comes later
+				e.must(err)
+				e.sendSmall(a, b.ID, "1", []byte("file1"))
+				state := b.Files[n-1].State
+				if later {
+					st, err := e.Uploads.AddFiles(e.ctx, a, b.ID, files[1:])
+					e.must(err)
+					state = st[0].State
+				}
+				if state == core.UploadPending {
+					e.sendSmall(a, b.ID, "2", []byte("file2"))
+				}
+				_, err = e.Uploads.CompleteBatch(e.ctx, a, b.ID)
+				e.must(err)
+				if got := e.list(`SELECT name FROM nodes WHERE kind = 'file' AND trashed_at IS NULL`); got != tt.want {
+					t.Errorf("stored %q, want %q", got, tt.want)
+				}
+			})
+		}
+	}
+}
+
+// TestUploadsOfAnyNamesAreStored: whatever names the files and folders of an
+// upload into an empty folder have, in whatever order they arrive and are
+// declared, each file is stored: none replaces another one or is left out.
+func TestUploadsOfAnyNamesAreStored(t *testing.T) {
+	names := []string{"a", "A", "a (1)", "A (1)", "a (2)", "a (1) (1)"} // easily one name, or the number of one
+	e := newStoreEnv(t)
+	rnd := rand.New(rand.NewPCG(9, 9))
+	for run := range 200 {
+		p, root := e.user(fmt.Sprint("user", run), 0)
+		a := core.UploadActor{P: p}
+		// What a disk that tells upper and lower case apart can hold.
+		isDir, isFile := map[string]bool{}, map[string]bool{}
+		var files []core.UploadFileInput
+		for range 2 + rnd.IntN(5) {
+			path, dir := names[rnd.IntN(len(names))], ""
+			if rnd.IntN(2) == 0 {
+				dir = path
+				path += "/" + names[rnd.IntN(len(names))]
+			}
+			if isFile[dir] || isFile[path] || isDir[path] {
+				continue
+			}
+			isFile[path], isDir[dir] = true, true
+			files = append(files, core.UploadFileInput{ClientRef: fmt.Sprint(len(files)), RelPath: path, Size: 1})
+		}
+		policy := []core.ConflictPolicy{core.ConflictReplace, core.ConflictSkip, core.ConflictRename}[rnd.IntN(3)]
+		first := 1 + rnd.IntN(len(files)) // the others are declared later
+		b, err := e.Uploads.CreateBatch(e.ctx, a, core.BatchInput{FolderID: root, Conflict: policy, Files: files[:first]})
+		e.must(err)
+		_, err = e.DB.Exec(e.ctx, `UPDATE upload_batches SET created_at = created_at - 10 WHERE id = ?`, b.ID)
+		e.must(err)
+		var sent []string
+		send := func(states []core.UploadFileState) {
+			for _, i := range rnd.Perm(len(states)) {
+				f := states[i]
+				sent = append(sent, f.RelPath+" "+f.State)
+				if f.State != core.UploadPending {
+					continue
+				}
+				data := []byte(f.ClientRef)
+				sum := sha256.Sum256(data)
+				if _, err := e.Uploads.PutSmall(e.ctx, a, b.ID, f.ClientRef, bytes.NewReader(data), 1, sum[:]); err != nil {
+					t.Errorf("%s of %q: %v", policy, sent, err)
+				}
+			}
+		}
+		send(b.Files)
+		if first < len(files) {
+			more, err := e.Uploads.AddFiles(e.ctx, a, b.ID, files[first:])
+			e.must(err)
+			send(more)
+		}
+		// Every content is the only version of a file of its own.
+		got := e.list(`SELECT v.node_id FROM file_versions v JOIN nodes n ON n.id = v.node_id AND n.version_id = v.id
+			JOIN spaces s ON s.id = n.space_id WHERE s.owner_user_id = ?`, p.UserID)
+		if n := len(strings.Fields(got)); n != len(files) {
+			t.Errorf("%s of %q: %d of %d files stored", policy, sent, n, len(files))
+		}
 	}
 }
 

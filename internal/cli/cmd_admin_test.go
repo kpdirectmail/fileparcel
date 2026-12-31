@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"io"
 	"math/big"
 	"net/http"
 	"os"
@@ -803,8 +804,26 @@ func TestJobsAuditKeysCommands(t *testing.T) {
 	if got, _ := os.ReadFile(dest); string(got) != "seq,action\n1,auth.login\n" {
 		t.Fatalf("export content %q", got)
 	}
+	if res := f.run(t, "", "audit", "export", "-o", dest, "--force", "--json"); res.code != 0 || res.stderr != "" ||
+		!strings.Contains(res.stdout, `"bytes": 24`) || !json.Valid([]byte(res.stdout)) {
+		t.Fatalf("export with --json: %+v", res)
+	}
 	if res := f.run(t, "", "audit", "export", "-o", dest); res.code != ExitFailure {
 		t.Fatalf("export over an existing file: %+v", res)
+	}
+	// Anybody can put a user name into the log by trying to sign in with it:
+	// on a terminal it must not act; a file or a pipe gets the bytes as sent.
+	hostile := "seq,actor_name\n1,\x1b]0;owned\x07mallory\u009b2J\xff\n2,Zoë"
+	f.handle("GET", "/api/v1/admin/audit/export", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(hostile)) })
+	if res := f.run(t, "", "audit", "export"); res.code != 0 || res.stdout != hostile {
+		t.Fatalf("export to a pipe: %+v", res)
+	}
+	old := onTerminal
+	onTerminal = func(io.Writer) bool { return true }
+	res = f.run(t, "", "audit", "export")
+	onTerminal = old
+	if want := "seq,actor_name\n1,]0;ownedmallory2J\ufffd\n2,Zoë"; res.code != 0 || res.stdout != want {
+		t.Fatalf("export to a terminal: %+v, want %q", res, want)
 	}
 	// The server aborts an export that fails after rows went out: that is an
 	// error, not a complete (shorter) file, and no partial file stays behind.
@@ -884,6 +903,21 @@ func TestCAAndClientCertCommands(t *testing.T) {
 	if res := f.run(t, "", "ca", "export"); res.code != 0 || res.stdout != string(pemData) {
 		t.Fatalf("ca export pem: %+v", res)
 	}
+	// On a terminal, text around the certificate must not act.
+	onTTY := func(args ...string) (stdout string) {
+		old := onTerminal
+		defer func() { onTerminal = old }()
+		onTerminal = func(io.Writer) bool { return true }
+		return f.run(t, "", args...).stdout
+	}
+	plain := pemData
+	pemData = append([]byte("\x1b[2J"), plain...)
+	for _, args := range [][]string{{"ca", "export"}, {"ca", "show", "--pem"}} {
+		if got := onTTY(args...); got != "[2J"+string(plain) {
+			t.Errorf("%v on a terminal: %q", args, got)
+		}
+	}
+	pemData = plain
 	dir := t.TempDir()
 	if res := f.run(t, "", "ca", "export", "--format", "crt", "-o", dir); res.code != 0 {
 		t.Fatalf("ca export der: %+v", res)

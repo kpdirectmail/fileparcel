@@ -113,6 +113,7 @@ func (h *handlers) runDoctor(ctx context.Context, d *app.Deps, now time.Time, re
 	add(checkCerts(ctx, d, now)...)
 	add(checkBackups(ctx, d, now)...)
 	add(checkDisk(d))
+	add(checkStoredFiles(ctx, d)...)
 	add(h.checkDatabase(ctx, d, now, refresh)...)
 	add(checkClock(ctx, d, now))
 	add(checkMDNS(d))
@@ -237,7 +238,7 @@ func checkBackups(ctx context.Context, d *app.Deps, now time.Time) []DoctorCheck
 	}
 	rec := DoctorCheck{ID: "backup.recent", Name: "Recent backup", Link: link}
 	lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	bk, err := lastBackup(lctx, d.Backups)
+	bk, err := lastBackup(lctx, d.Backups, now)
 	lateList := lctx.Err() != nil
 	cancel()
 	ready, newest := bk.ready, bk.newest
@@ -357,6 +358,68 @@ func checkDisk(d *app.Deps) DoctorCheck {
 	}
 	diskStatus(&c, size, free)
 	return c
+}
+
+// storedFilesSample is how many stored files checkStoredFiles looks for.
+const storedFilesSample = 200
+
+// checkStoredFiles looks whether the newest stored files are on the disk. With
+// data/blobs on a disk that is not mounted everything else is in order, the
+// files are still listed, and every download fails.
+func checkStoredFiles(ctx context.Context, d *app.Deps) []DoctorCheck {
+	if d.Home == nil || d.DB == nil {
+		return nil
+	}
+	c := DoctorCheck{ID: "files", Name: "Stored files", Link: "/admin/system"}
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	// Read again when something is missing: it may have been deleted meanwhile.
+	var checked, missing int
+	for range 2 {
+		var err error
+		if checked, missing, err = missingFiles(cctx, d); err != nil {
+			c.Status, c.Message = CheckInfo, "The stored files could not be checked"
+			return []DoctorCheck{c}
+		}
+		if missing == 0 {
+			break
+		}
+	}
+	switch {
+	case checked == 0:
+		return nil
+	case missing == 0:
+		c.Status, c.Message = CheckOK, "The newest files are on the disk"
+	case missing == checked:
+		c.Status, c.Message = CheckFail, "None of the newest stored files is in "+d.Home.BlobsDir()
+		c.Hint = "Is the disk for it mounted? Stop the server, mount it and start the server again. If the files are lost, restore a full backup (fileparcel backup restore)."
+	default:
+		c.Status, c.Message = CheckFail, fmt.Sprintf("%d of the %d newest stored files are missing in %s", missing, checked, d.Home.BlobsDir())
+		c.Hint = "Restore them from a full backup (fileparcel backup restore)."
+	}
+	return []DoctorCheck{c}
+}
+
+func missingFiles(ctx context.Context, d *app.Deps) (checked, missing int, err error) {
+	rows, err := d.DB.Query(ctx, `SELECT id FROM blobs WHERE state = 'ready' ORDER BY created_at DESC LIMIT ?`, storedFilesSample)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return 0, 0, err
+		}
+		if len(id) < 4 {
+			continue
+		}
+		checked++
+		if _, err := os.Lstat(filepath.Join(d.Home.BlobsDir(), id[0:2], id[2:4], id)); errors.Is(err, os.ErrNotExist) {
+			missing++
+		}
+	}
+	return checked, missing, rows.Err()
 }
 
 // diskStatus fills in the message, status and hint for a filesystem of size

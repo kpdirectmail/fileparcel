@@ -99,6 +99,31 @@ func TestUpgradeAgainFinishesInterruptedUpgrade(t *testing.T) {
 	}
 }
 
+// The command link is gone and cannot be made again (its folder is read-only
+// now): the upgrade says so. It must not stop there, with the service down.
+func TestUpgradeWithoutPlaceForTheLostLink(t *testing.T) {
+	e := newEnv(t, "linux", 1000)
+	h := installedHome(t, e)
+	rec, err := svc.ReadInstalled(h)
+	must(t, err)
+	place := filepath.Join(e.root, "bin")
+	must(t, os.WriteFile(place, nil, 0o644)) // no folder: fails for root as well
+	rec.Symlink = filepath.Join(place, "fileparcel")
+	must(t, svc.WriteInstalled(h, rec))
+	newBin := filepath.Join(e.root, "release", "bin", "new-fileparcel")
+	must(t, os.WriteFile(newBin, []byte("new binary"), 0o755))
+	e.out.Reset()
+	if err := e.in.Upgrade(context.Background(), UpgradeOptions{Home: h, Binary: newBin, SourceDir: e.dir("release"), Yes: true}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(h.Binary()); string(b) != "new binary" || !strings.HasPrefix(readVersion(h), "v8 ") {
+		t.Errorf("not upgraded: binary %q, VERSION %q", b, readVersion(h))
+	}
+	if out := e.out.String(); !strings.Contains(out, rec.Symlink) || !strings.Contains(out, "could not") {
+		t.Errorf("nothing said about the link: %q", out)
+	}
+}
+
 // After a rollback by hand (INSTALL.md "Roll back by hand": the previous
 // program copied back over bin/fileparcel) VERSION still names the newer
 // release. Retrying that upgrade must not be taken for "the same release

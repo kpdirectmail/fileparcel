@@ -318,11 +318,8 @@ func (s *Service) create(ctx context.Context, p createParams, h core.JobHandle) 
 	if werr != nil {
 		msg := errorMessage(werr)
 		fin := s.env.Now()
-		if err := s.env.DB.Tx(auditCtx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(auditCtx, `UPDATE backups SET state = 'failed', error = ?, finished_at = ? WHERE id = ?`,
-				msg, db.Ms(fin), id)
-			return err
-		}); err != nil {
+		if err := s.finishRow(auditCtx, `UPDATE backups SET state = 'failed', error = ?, finished_at = ? WHERE id = ?`,
+			msg, db.Ms(fin), id); err != nil {
 			s.log.Error("backup: recording the failure failed", "backup", id, "err", err)
 		}
 		s.log.Warn("backup failed", "backup", id, "err", werr)
@@ -350,13 +347,10 @@ func (s *Service) create(ctx context.Context, p createParams, h core.JobHandle) 
 			copied = dst
 		}
 	}
-	err = s.env.DB.Tx(auditCtx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(auditCtx, `UPDATE backups SET state = 'ready', size = ?, sha256 = ?, blob_count = ?,
-			blob_bytes = ?, db_size = ?, finished_at = ?, copied_to = ?, error = ? WHERE id = ?`,
-			res.size, res.sha256, res.manifest.Counts.Blobs, res.manifest.Counts.BlobBytes, res.manifest.Counts.DBSize,
-			db.Ms(fin), db.NullString(copied), db.NullString(problems(lost, copyErr)), id)
-		return err
-	})
+	err = s.finishRow(auditCtx, `UPDATE backups SET state = 'ready', size = ?, sha256 = ?, blob_count = ?,
+		blob_bytes = ?, db_size = ?, finished_at = ?, copied_to = ?, error = ? WHERE id = ?`,
+		res.size, res.sha256, res.manifest.Counts.Blobs, res.manifest.Counts.BlobBytes, res.manifest.Counts.DBSize,
+		db.Ms(fin), db.NullString(copied), db.NullString(problems(lost, copyErr)), id)
 	if err != nil {
 		return nil, fmt.Errorf("backup: record: %w", err)
 	}

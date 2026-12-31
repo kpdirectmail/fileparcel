@@ -129,7 +129,7 @@
 .btn-row--start { justify-content: flex-start; }
 
 /* ================================================================== fields */
-.field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .field-label {
   font-size: var(--fp-text-sm);
   font-weight: var(--fp-weight-semibold);
@@ -156,7 +156,7 @@
   height: calc(var(--fp-control-h) - 4px);
 }
 .input-wrap:has(> .input-action) > input { padding-inline-end: calc(var(--fp-control-h) + 4px); }
-.field--inline { grid-template-columns: 1fr auto; align-items: center; }
+.field--inline { display: grid; grid-template-columns: 1fr auto; align-items: center; }
 .field-code input { font-family: var(--fp-font-mono); letter-spacing: 0.2em; text-align: center; font-size: var(--fp-text-lg); }
 
 /* toggle (checkbox role=switch) */
@@ -196,8 +196,11 @@
 .check { display: inline-flex; align-items: center; gap: var(--fp-space-2); font-size: var(--fp-text-sm); cursor: pointer; }
 .check > span { min-width: 0; }
 
+/* The one-column stacks (.stack, .page-section, .field, .form, .fieldset, .card, .card-body, .settings-section, .setting-row)
+   are flex columns, not grids: WebKit lays out a grid inside a grid several times per level, and with six or more
+   levels a page stood still for 4 to 14 seconds in Safari. */
 /* forms */
-.form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--fp-space-4); }
+.form { display: flex; flex-direction: column; gap: var(--fp-space-4); }
 .form-error {
   display: flex;
   gap: var(--fp-space-2);
@@ -211,13 +214,13 @@
 .form-error:empty { display: none; }
 .form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--fp-space-2); margin-block-start: var(--fp-space-1); }
 .form-actions--stretch > .btn { flex: 1; }
-.fieldset { display: grid; gap: var(--fp-space-4); }
+.fieldset { display: flex; flex-direction: column; gap: var(--fp-space-4); }
 .fieldset-legend { font-weight: var(--fp-weight-semibold); margin-block-end: var(--fp-space-2); }
 
 /* ================================================================== cards */
 .card {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: var(--fp-space-4);
   align-content: start;
   min-width: 0;
@@ -229,7 +232,7 @@
 }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--fp-space-3); flex-wrap: wrap; }
 .card-title { font-size: var(--fp-text-md); font-weight: var(--fp-weight-semibold); }
-.card-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--fp-space-3); min-width: 0; color: var(--fp-text); }
+.card-body { display: flex; flex-direction: column; gap: var(--fp-space-3); min-width: 0; color: var(--fp-text); }
 .card-actions { display: flex; flex-wrap: wrap; gap: var(--fp-space-2); justify-content: flex-end; }
 .card--flush { padding: 0; overflow: hidden; }
 .card--flush > .card-head { padding: var(--fp-space-4) var(--fp-space-5) 0; }
@@ -953,8 +956,8 @@ a.file-row-name:hover { text-decoration: underline; }
 .meter-text { display: flex; justify-content: space-between; gap: var(--fp-space-2); }
 
 /* ================================================================== settings form (components/settings-form.js) */
-.settings-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--fp-space-4); }
-.setting-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--fp-space-2); padding-block: var(--fp-space-4); border-block-end: 1px solid var(--fp-border); }
+.settings-section { display: flex; flex-direction: column; gap: var(--fp-space-4); }
+.setting-row { display: flex; flex-direction: column; gap: var(--fp-space-2); padding-block: var(--fp-space-4); border-block-end: 1px solid var(--fp-border); }
 .setting-row:last-child { border-block-end: 0; }
 .setting-meta { display: flex; flex-wrap: wrap; gap: var(--fp-space-2); align-items: center; font-size: var(--fp-text-xs); color: var(--fp-text-subtle); }
 

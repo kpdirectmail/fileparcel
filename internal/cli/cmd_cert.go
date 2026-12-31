@@ -88,8 +88,9 @@ func patchSettingsForce(ctx context.Context, cmd *cobra.Command, c *Client, chan
 
 // guardHint points a command with --force at it when the server refused an
 // unconfirmed settings change with 409 conflict: an access policy that would
-// lock out the client making it, or turning passkeys off or moving the
-// passkey domain while accounts have no other second factor.
+// lock out the client making it, requiring client certificates that nobody
+// has, or turning passkeys off or moving the passkey domain while accounts
+// have no other second factor.
 func guardHint(err error, force bool) error {
 	if e, ok := envOverrideError(err); ok {
 		return e

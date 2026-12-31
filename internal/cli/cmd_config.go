@@ -291,10 +291,13 @@ without echo).
 
 Some changes are refused unless confirmed with --force: an access policy
 (network.access_mode, network.allow_cidrs, network.deny_cidrs) that would
-lock out the client making it, and turning auth.passkeys off or moving the
-passkey domain (auth.webauthn_rp_id, mdns.name, server.name) while accounts
-have no second factor other than a passkey ("fileparcel user reset-2fa"
-lets such a user sign in again).
+lock out the client making it; mtls.mode required while nobody has a valid
+client certificate ("fileparcel client-cert issue"); a server.bind address
+this computer does not have or a port another program uses, on which the next
+start fails; and turning auth.passkeys off or moving the passkey domain
+(auth.webauthn_rp_id, mdns.name, server.name) while accounts have no second
+factor other than a passkey ("fileparcel user reset-2fa" lets such a user
+sign in again).
 
 ` + elevationNote,
 		Example: `  fileparcel config set storage.trash_days 14
@@ -378,6 +381,7 @@ func settingRefused(s *core.SettingView, err error, force bool) error {
 
 // forceUsage describes --force of config set and unset.
 const forceUsage = "apply a change the server refuses as unsafe (an access policy that locks you out; " +
+	"requiring client certificates that nobody has; listening on an address this computer does not have or a port that is taken; " +
 	"turning passkeys off or moving their domain while accounts rely on a passkey alone)"
 
 func newConfigUnsetCmd() *cobra.Command {

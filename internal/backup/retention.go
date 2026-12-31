@@ -198,6 +198,7 @@ func (s *Service) Prune(ctx context.Context) (int, error) {
 	var failed []*core.Backup
 	now := s.env.Now()
 	failCut := now.Add(-failedRetention)
+	s.saveUnsaved(ctx)
 	rows, err := s.env.DB.Query(ctx, `SELECT `+backupCols+` FROM backups
 		WHERE (state = 'ready' AND "trigger" = 'schedule') OR (state = 'failed' AND created_at < ?)`,
 		db.Ms(failCut))

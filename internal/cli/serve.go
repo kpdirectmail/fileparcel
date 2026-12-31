@@ -168,6 +168,10 @@ func runServe(cmd *cobra.Command, o serveOptions) error {
 
 	switch d.Keys.State() {
 	case core.KeyStateUninitialized:
+		if fileExists(h.KeysFile()) {
+			return fmt.Errorf("the database %s is empty, but the master key is there: is a disk not mounted? "+
+				"If the database is lost, restore a backup (\"fileparcel backup restore\"); keep %s and %s until that works", h.DB(), h.KeysDir(), h.BlobsDir())
+		}
 		return fmt.Errorf("%s has no master key (%s is missing): restore the home from a backup, or move it away and run \"fileparcel init\"", h.Dir(), h.KeysFile())
 	case core.KeyStateLocked:
 		serveUnlock(ctx, cmd, d, o.passphraseFile, G.PassphraseStdin)

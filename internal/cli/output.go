@@ -50,6 +50,34 @@ func (t textWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// onTerminal reports whether w is a terminal; tests replace it.
+var onTerminal = func(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && isTerminal(f)
+}
+
+// copyText copies a text file from the server to w: byte for byte into a file
+// or a pipe, without terminal control characters (cleanText) to a terminal.
+func copyText(w io.Writer, r io.Reader) error {
+	if !onTerminal(w) {
+		_, err := io.Copy(w, r)
+		return err
+	}
+	br := bufio.NewReader(r)
+	for {
+		line, err := br.ReadString('\n')
+		if _, werr := io.WriteString(w, cleanText(line)); werr != nil {
+			return werr
+		}
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
 // cleanText drops control characters from text for people, except line
 // breaks, tabs and the colours of ansi: names, messages and errors come from
 // the server, which must not control the terminal (move the cursor over

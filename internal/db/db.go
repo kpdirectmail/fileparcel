@@ -429,6 +429,21 @@ func sqliteCode(err error) (int, bool) {
 	return 0, false
 }
 
+// IsMachineError reports whether err is about the machine (a full disk, an I/O
+// error, a file that cannot be opened or written, no memory, a busy or
+// interrupted database) and says nothing about what is in the database.
+func IsMachineError(err error) bool {
+	c, ok := sqliteCode(err)
+	if !ok {
+		return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	}
+	switch c & 0xff {
+	case codeBusy, codeLocked, 7 /* NOMEM */, 8 /* READONLY */, 9 /* INTERRUPT */, 10 /* IOERR */, 13 /* FULL */, 14 /* CANTOPEN */ :
+		return true
+	}
+	return false
+}
+
 // SQLite result codes used by the helpers below.
 const (
 	codeBusy                 = 5

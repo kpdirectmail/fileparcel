@@ -13,6 +13,7 @@ import subprocess
 
 import pytest
 from conftest import (
+    ENGINE,
     ADMIN_ROUTES,
     SEL,
     USER_ROUTES,
@@ -69,6 +70,7 @@ def test_totp_enrollment_shows_qr(new_page, server, fresh_user, request):
     page, watch = new_page()
     name, password = fresh_user("totp")
     login(page, server, name, password)
+    page.wait_for_load_state("networkidle")  # Firefox logs the scripts that leaving the page breaks off
     page.goto("/settings/security")
     with page.expect_response(lambda r: r.url.endswith("/api/v1/me/totp/begin") and r.status == 200) as info:
         page.get_by_role("button", name=re.compile(r"authenticator|two-factor|TOTP|set up", re.I)).first.click()
@@ -379,6 +381,8 @@ def test_pdf_fallback_card_is_centred(new_page, server, alice_state, request, tm
     the fallback card; it must look like the one other unpreviewable types get."""
     page, watch = new_page(storage_state=alice_state)
     page.goto("/files")
+    if ENGINE != "chromium" and page.evaluate("() => navigator.pdfViewerEnabled"):
+        pytest.skip("this browser shows a PDF itself")
     pdf = tmp_path / f"fallback-{secrets.token_hex(3)}.pdf"
     pdf.write_bytes(b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n")
     pick_files(page, lambda: page.get_by_role("button", name=SEL["upload_button"], exact=True).click(), pdf)
@@ -431,3 +435,17 @@ def test_dashboard_and_health_agree_about_disk_space(new_page, server, admin_sta
     assert len(values) == 1, f"the same disk is reported as two different percentages: {lines}"
     units = {re.search(r"free of [\d.]+ (\w+)", t).group(1) for t in lines}
     assert len(units) == 1, f"the same disk is reported in two different units: {lines}"
+
+
+@pytest.mark.parametrize("route", ["/admin/certificates", "/admin/system", "/admin/settings/sharing", "/settings/profile"])
+def test_page_does_not_stand_still(new_page, server, admin_state, route):
+    """WebKit lays out nested grids several times per level: these pages stood still for 7 to 14 seconds in Safari."""
+    page, watch = new_page(storage_state=admin_state)
+    page.add_init_script("""(() => { let last = performance.now(); window.fpLongest = 0;
+        setInterval(() => { const n = performance.now(); window.fpLongest = Math.max(window.fpLongest, n - last); last = n; }, 20); })()""")
+    page.goto(route)
+    expect(page.locator("main .card, main .setting-row").first).to_be_visible(timeout=40000)
+    page.wait_for_load_state("networkidle")
+    page.wait_for_timeout(300)
+    assert page.evaluate("window.fpLongest") < 3500
+    watch.assert_clean()

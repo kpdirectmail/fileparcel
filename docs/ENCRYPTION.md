@@ -215,6 +215,7 @@ The AAD binds each value to its row, so values cannot be moved between rows or c
 | `settings.value` of secret settings | `settings.value\|<setting key>` |
 | `certs/ca/ca.key.enc` (PKCS#8 DER) | `file\|certs/ca/ca.key` |
 | `certs/ca/client-ca.key.enc` | `file\|certs/ca/client-ca.key` |
+| `certs/ca/ca.key.next.enc`, `client-ca.key.next.enc` (only while the CA is being replaced) | `file\|certs/ca/ca.key.next`, `file\|certs/ca/client-ca.key.next` |
 | `certs/custom/key.pem.enc` | `file\|certs/custom/key.pem` |
 | `certs/custom/key.pem.next.enc` (only while the certificate is being replaced) | `file\|certs/custom/key.pem.next` |
 

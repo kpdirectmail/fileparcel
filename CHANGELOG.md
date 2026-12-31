@@ -3,6 +3,67 @@
 What changed in each version, newest first. To upgrade, see
 [Upgrade to a new version](docs/INSTALL.md#upgrade-to-a-new-version).
 
+## v9 (2026-12-31)
+
+A fourth review, right after v8, with other methods: the disk was filled and the program stopped at every step, thousands of random
+actions were compared with a model, every page and command was tried with every kind of account, and the pages also ran in Firefox and
+in the engine of Safari. Nobody could get in without signing in. About 30 faults are fixed; the worst of them could cost you files when
+something else had gone wrong first. **Please upgrade, above all when your files or the database are on a separate disk, or when other
+people may upload.** Your files, accounts and settings stay as they are, and the database is not changed.
+
+### Read this before you upgrade
+
+- A few settings that would shut everybody out, or keep the server from starting again, are now refused (see "Fixed: settings"). A
+  script that sets them needs `--force`, or another value.
+- An upload as `.zip` that meets a full disk is no longer thrown away: it waits, and is tried again every hour until uploads expire
+  (`storage.upload_expiry_hours`).
+
+### Fixed: files and backups
+
+- **`fileparcel gc` could delete every stored file** when the database was lost or its disk was not mounted: an empty database lists no
+  files, so all of them counted as garbage. It now refuses, and the server says that the database is missing instead of the key.
+- **A good backup could be deleted as damaged** when the disk was full while it was verified.
+- **Emptying the trash could delete files of a folder** that was put into the trash later.
+- **A disk that was full for a moment failed an upload as `.zip`** and deleted everything that had been uploaded for it.
+- Deleting an upload link threw away a `.zip` that was just being made from the files of a visitor.
+- In an upload with a file `BUILD` and a folder `build`, the file was left out or failed.
+- A restore of the metadata that was stopped at its very end lost what you need to undo it. After any interrupted restore, commands said
+  that there is no installation and advised to make a new one.
+- On a full disk, commands said that a verification or another job had succeeded when it had failed, and a backup could stay "running"
+  until the next start.
+- An import of a backup that was cut short could leave the whole archive on the disk, where no list showed it.
+- A backup with a date in the future hid that the backups made since then fail.
+- `fileparcel doctor` and Admin → System now look whether the stored files are there. When the disk with them was not mounted, they said
+  that everything is in order.
+
+### Fixed: security
+
+- **Anybody who may upload could fill the disk beyond their quota.** Files deleted for good, or uploaded into a folder that was then
+  deleted, stayed on the disk for up to two days without being counted while their upload was not finished.
+- One visitor could keep all places for long upload lists busy, so that nobody else could start a large upload.
+- In a terminal, `fileparcel audit export` and `fileparcel ca export` let names in their output control the terminal.
+- After a download that a database error had refused, the rest of that download was missing in the access log for six hours.
+
+### Fixed: settings
+
+- **Requiring client certificates while nobody has one shut every device out**, yours too. This is now refused.
+- An address that the computer does not have, or a port that another program uses, was accepted, and the server then did not start again.
+- Encryption of backups with a passphrase could be turned on without a passphrase; every backup then failed. You now get a warning.
+- Replacing the local certificate authority could leave one that cannot sign when the disk was full or the power failed half-way. Every
+  device then had to trust a new one.
+
+### Fixed: web pages
+
+- **In the engine of Safari (WebKit), the pages for settings, certificates, the system and the profile stood still for 4 to 14
+  seconds.** They now open without the wait. This was measured with WebKit on Linux, not on a Mac or iPhone.
+- A part of a file that arrived while its upload was deleted was answered with an internal error.
+
+### Fixed: installation and command line
+
+- An upgrade to v8 was rolled back when a lost `fileparcel` command could not be made again. It now finishes with a warning.
+- With `--json`, a mistyped option gave plain text, and `fileparcel audit export -o FILE` printed no JSON.
+- The hint for a missing path named a command that failed in the same way.
+
 ## v8 (2026-12-30)
 
 A third review, right after v7: of the changes in v7 themselves, and of accounts, storage, backups, the web pages and the installer.

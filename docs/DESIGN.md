@@ -158,7 +158,7 @@ fileparcel/
 ├── backups/*.fpbak                                                       0700
 ├── logs/fileparcel.log (+ .1..N)  logs/launchd.{out,err}.log            0750
 ├── tmp/uploads/  tmp/zip/  tmp/restore/  tmp/verify/                     0700
-├── run/{admin.sock, fileparcel.lock, fileparcel.pid, clean-shutdown, restore.json, restore-swap.json}   0700
+├── run/{admin.sock, fileparcel.lock, fileparcel.pid, clean-shutdown, restore.json, restore-swap.json, restore-finish.json}   0700
 │   run/{ts-funnel.sock, ts-serve.sock}   # ingress listeners while Tailscale Funnel/Serve is on (§10.6), 0600
 └── service/{installed.json, fileparcel.service (systemd user unit only)}   # system unit and launchd plist live outside HOME (§14.4, §14.5)
     service/tailscale.json   # marker of FileParcel's Tailscale serve entries (§10.6), 0600, removed when none remain
@@ -1899,7 +1899,7 @@ Stored offset of segment i = 32 + i·(S + O);   stored size = 32 + P + N·O
 | shares.token_enc | `shares.token_enc\|<id>` |
 | upload_batches.zip_password_enc | `upload_batches.zip_password_enc\|<id>` (the password of a protected zip upload, §8.1) |
 | settings.value (secret keys) | `settings.value\|<key>` |
-| certs/ca/ca.key.enc, client-ca.key.enc | `file\|certs/ca/<name>` |
+| certs/ca/ca.key.enc, client-ca.key.enc, and their .key.next.enc (while they are being replaced) | `file\|certs/ca/<name>` |
 | certs/custom/key.pem.enc, key.pem.next.enc (while it is being replaced) | `file\|certs/custom/<name>` |
 
 Tokens (session, PAT, invite, share, archive ticket, setup) are ≥128-bit random, so DB lookups use `SHA-256(token)` (`token_hash`).
@@ -2098,8 +2098,9 @@ recovered**; the only thing left to do with such an item is to delete it.
    as entries) through `ziputil` into a new blob (`blobstore.Create`), commits a single node `<zip_name>` in the folder (conflict
    policy applies), deletes the staged blobs, publishes
    `upload.batch_done` and `job.done`. Progress is visible through SSE `/api/v1/events` and `GET /api/v1/jobs/{id}`.
-   A zip job cut short by a shutdown or crash leaves the batch finalizing with its staged data; `maintenance.uploads` enqueues it
-   again (for up to `storage.upload_expiry_hours`). Only an explicit job cancel or a zip error fails the batch and deletes the data.
+   A zip job cut short by a shutdown, a crash or a fault of the machine (full disk, busy database) leaves the batch finalizing with
+   its staged data; `maintenance.uploads` enqueues it again (for up to `storage.upload_expiry_hours`). Only an explicit job cancel or
+   any other zip error fails the batch and deletes the data.
    A mode=zip upload cannot replace a `.zip` that has a password lock of its own (409 when it is declared): the job runs without
    the session that could open it. In a locked folder it can.
 5. **Abort** — `DELETE /api/v1/upload-batches/{upb}` or `DELETE /api/v1/uploads/{upf}` → staged blobs removed, reservation released
@@ -2513,10 +2514,13 @@ keys the caller may change) ·
 `PATCH /admin/settings[?force=1] {key:value,…}` (E for sensitive sections) → `{applied, restart_required, warnings}` (`warnings`: accepted
 values that will not take full effect, e.g. a `tls.extra_sans`/`network.extra_hosts` name the local CA may not sign, or a
 `server.https_port`/`http_port` onto the port of an active Funnel or Serve entry) ·
-`DELETE /admin/settings/{key}[?force=1]` (reset; `?force=1` confirms a change the lockout guard or the passkey guard refuses with 409).
+`DELETE /admin/settings/{key}[?force=1]` (reset; `?force=1` confirms a change the lockout guard, the passkey guard, the client
+certificate guard — `mtls.mode` = `required` while no active account has a valid one — or the listen guard — a
+`server.bind` address this computer does not have, or a port another program uses or this server may not open, on which the next
+start would fail — refuses with 409).
 PATCH and DELETE check every key in the order of §5.3: 403 `field`=key (`only administrators can change <key>` or
 `changing <key> needs the “<Label>” permission`) → 409 `conflict` `field`=key for a managed key (the `funnel.*` keys
-except `funnel.backend` and `funnel.backend_port`; the Funnel/Serve routes below change them) → E → lockout → passkeys.
+except `funnel.backend` and `funnel.backend_port`; the Funnel/Serve routes below change them) → E → lockout → passkeys → client certificates → listen addresses and ports.
 (Adm) `POST /admin/settings/email/test {to}` (sends the notify test message with the stored SMTP settings; 204, 422 bad address,
 503 carrying the SMTP error).
 Cap(network.manage): `GET /admin/network` (interfaces with `role`, `role_source`, `provider`, `detail`, `default_route`; URLs,

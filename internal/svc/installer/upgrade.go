@@ -254,6 +254,10 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 	if lostLink || (repair && o.Install != nil && rec.Symlink != "") {
 		plan.Add("Link "+rec.Symlink+" -> "+h.Binary(), func(ctx context.Context) error {
 			_, err := svc.EnsureSymlink(rec.Symlink, h.Binary(), o.Force)
+			if err != nil && lostLink { // the upgrade goes on without it: the service may be down now
+				warnings = append(warnings, "could not make the command link again: "+err.Error())
+				return nil
+			}
 			return err
 		})
 	}

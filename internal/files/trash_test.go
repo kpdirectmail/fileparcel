@@ -930,6 +930,11 @@ func TestEmptyTrashWhileItChanges(t *testing.T) {
 	if err := e.svc.Trash(e.ctx, u.Principal, ids); err != nil {
 		t.Fatal(err)
 	}
+	docs := e.mkdir(u, u.rootID, "docs").ID
+	inDocs := e.file(u, docs, "x", "x").ID
+	if err := e.svc.Trash(e.ctx, u.Principal, []string{inDocs}); err != nil {
+		t.Fatal(err)
+	}
 	restored := ""
 	e.blobs.onDelete = func(string) { // the first item is gone
 		e.blobs.onDelete = nil
@@ -946,7 +951,11 @@ func TestEmptyTrashWhileItChanges(t *testing.T) {
 		if err := e.svc.Purge(e.ctx, u.Principal, left[2:3]); err != nil {
 			t.Error(err)
 		}
-		if err := e.svc.Trash(e.ctx, u.Principal, []string{late}); err != nil {
+		// Restored, and put into the trash again with its folder.
+		if _, err := e.svc.Restore(e.ctx, u.Principal, []string{inDocs}); err != nil {
+			t.Error(err)
+		}
+		if err := e.svc.Trash(e.ctx, u.Principal, []string{late, docs}); err != nil {
 			t.Error(err)
 		}
 	}
@@ -960,7 +969,12 @@ func TestEmptyTrashWhileItChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := nodeNames(page.Items); !slices.Equal(got, []string{"late"}) {
+	got := nodeNames(page.Items)
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"docs", "late"}) {
 		t.Errorf("in the trash: %v, want only what came later", got)
+	}
+	if _, err := e.svc.GetSys(e.ctx, inDocs); err != nil {
+		t.Errorf("a file of a folder that came later: %v", err)
 	}
 }

@@ -1,11 +1,17 @@
 package backup
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -187,5 +193,155 @@ func TestCopyToUnpluggedDrive(t *testing.T) {
 	}
 	if b := make1(); b.CopiedTo == "" {
 		t.Fatalf("after the folder was confirmed: %+v", b)
+	}
+}
+
+// TestVerifyOnABrokenMachine: a deep verification for which this machine has
+// no room, or cannot read or write, says nothing about the backup. It counted
+// as damaged, and the retention rules then delete it.
+func TestVerifyOnABrokenMachine(t *testing.T) {
+	te := newTestEnv(t)
+	ctx := context.Background()
+	useFakeStores(t, te.seedData(1), core.KeyStateUnlocked)
+	b, err := te.svc.CreateSync(ctx, te.sys(), core.BackupInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := openStores
+	if _, err := te.env.DB.Exec(ctx, `PRAGMA max_page_count = 1`); err != nil {
+		t.Fatal(err)
+	}
+	_, full := te.env.DB.Exec(ctx, `CREATE TABLE full (x)`)
+	if !strings.Contains(fmt.Sprint(full), "disk is full") {
+		t.Fatalf("not full: %v", full)
+	}
+	if _, err := te.env.DB.Exec(ctx, `PRAGMA max_page_count = 1073741823`); err != nil {
+		t.Fatal(err)
+	}
+	for _, cause := range []error{full, &fs.PathError{Op: "open", Path: "master.key", Err: syscall.EMFILE}} {
+		openStores = func(*core.Env) (core.Keys, core.BlobStore, func(), error) { return nil, nil, nil, cause }
+		res, err := te.svc.VerifyNow(ctx, b.ID, true, nil)
+		if res != nil || !errors.Is(err, cause) || isCode(err, core.ErrCorrupt) {
+			t.Errorf("%v: result %+v, error %v; want the error alone", cause, res, err)
+		}
+		if b, err := te.svc.Get(ctx, b.ID); err != nil || b.VerifyOK != nil || b.Error != "" {
+			t.Errorf("%v: recorded as verified %v, error %q", cause, b.VerifyOK, b.Error)
+		}
+	}
+	openStores = func(*core.Env) (core.Keys, core.BlobStore, func(), error) {
+		return nil, nil, nil, &fs.PathError{Op: "open", Path: "master.key", Err: syscall.ENOENT}
+	}
+	if res, err := te.svc.VerifyNow(ctx, b.ID, true, nil); err != nil || res.OK { // what the archive lacks is its fault
+		t.Errorf("without a key: %+v, %v", res, err)
+	}
+	openStores = good
+}
+
+// TestEndRecordedLate: the end of a backup cannot be written to the database,
+// as on a full disk. Its row said "running" until the next restart, and could
+// not be deleted.
+func TestEndRecordedLate(t *testing.T) {
+	te := newTestEnv(t)
+	ctx := context.Background()
+	te.seedData(1)
+	full := func(on bool) {
+		t.Helper()
+		q := `DROP TRIGGER t_full`
+		if on {
+			q = `CREATE TRIGGER t_full BEFORE UPDATE ON backups BEGIN SELECT RAISE(ABORT, 'full'); END`
+		}
+		if _, err := te.env.DB.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func() []core.Backup {
+		t.Helper()
+		p, err := te.svc.List(ctx, core.PageReq{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Items
+	}
+	full(true)
+	if _, err := te.svc.CreateSync(ctx, te.sys(), core.BackupInput{Note: "good"}); err == nil {
+		t.Fatal("no error")
+	}
+	if err := os.Remove(te.h.Config()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := te.svc.CreateSync(ctx, te.sys(), core.BackupInput{Note: "bad"}); err == nil {
+		t.Fatal("no error")
+	}
+	for _, b := range list() {
+		if b.State != core.BackupRunning {
+			t.Fatalf("the test does not keep the end from being written: %+v", b)
+		}
+	}
+	full(false)
+	for _, b := range list() {
+		if want := map[string]string{"good": core.BackupReady, "bad": core.BackupFailed}[b.Note]; b.State != want {
+			t.Errorf("the %s backup is %s, want %s", b.Note, b.State, want)
+		}
+		if b.Note == "good" && (b.SHA256 == "" || b.Size == 0 || b.Error != "") {
+			t.Errorf("the good backup: %+v", b)
+		}
+		if err := te.svc.Delete(ctx, te.sys(), b.ID); err != nil {
+			t.Errorf("delete the %s backup: %v", b.Note, err)
+		}
+	}
+}
+
+// crashAudit stops an import while it is recorded (see crash).
+type crashAudit struct{ core.Audit }
+
+func (crashAudit) RecordTx(context.Context, *sql.Tx, core.AuditEntry) error { panic("crash") }
+
+// TestCrashInImport stops an import before it is recorded, and before its file
+// has got its name. The first left a file of any size in backups/ that no list
+// showed and nothing deleted.
+func TestCrashInImport(t *testing.T) {
+	te := newTestEnv(t)
+	ctx := context.Background()
+	b, err := te.svc.CreateSync(ctx, te.sys(), core.BackupInput{Scope: core.BackupMetadata})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(te.h.BackupsDir(), b.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	restart := func() (files []string) {
+		t.Helper()
+		_ = te.svc.Close()
+		if te.svc, err = New(te.env, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		ents, _ := os.ReadDir(te.h.BackupsDir())
+		for _, e := range ents {
+			files = append(files, e.Name())
+		}
+		return files
+	}
+	audit := te.env.Audit
+	te.env.Audit = crashAudit{audit}
+	crash(t, func() { _, _ = te.svc.Import(ctx, te.sys(), bytes.NewReader(data)) })
+	te.env.Audit = audit
+	if files := restart(); len(files) != 1 || files[0] != b.FileName {
+		t.Errorf("after a crash before the record: %v, want only %s", files, b.FileName)
+	}
+
+	imp, err := te.svc.Import(ctx, te.sys(), bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	final := filepath.Join(te.h.BackupsDir(), imp.FileName)
+	if err := os.Rename(final, filepath.Join(te.h.BackupsDir(), importPrefix+imp.ID+partialSuffix)); err != nil {
+		t.Fatal(err)
+	}
+	if files := restart(); len(files) != 2 {
+		t.Errorf("after a crash before the rename: %v, want two backups", files)
+	}
+	if got, err := os.ReadFile(final); err != nil || !bytes.Equal(got, data) {
+		t.Errorf("the imported backup has no file (%v)", err)
 	}
 }

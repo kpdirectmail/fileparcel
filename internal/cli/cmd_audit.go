@@ -354,8 +354,7 @@ to a file (-o) or standard output. An existing file is replaced only with -f.`,
 				}
 				defer resp.Body.Close()
 				if out == "" || out == "-" {
-					_, err := io.Copy(cmd.OutOrStdout(), resp.Body)
-					return err
+					return copyText(cmd.OutOrStdout(), resp.Body)
 				}
 				part := out + partialSuffix
 				fh, err := createPartial(part, "") // never through a planted symlink or into a planted file
@@ -372,6 +371,9 @@ to a file (-o) or standard output. An existing file is replaced only with -f.`,
 				}
 				if err := os.Rename(part, out); err != nil {
 					return err
+				}
+				if G.JSON {
+					return PrintJSON(cmd.OutOrStdout(), map[string]any{"path": out, "bytes": n})
 				}
 				Infof(cmd, "Wrote %s (%s)", out, HumanBytes(n))
 				return nil

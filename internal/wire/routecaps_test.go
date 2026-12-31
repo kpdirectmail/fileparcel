@@ -200,8 +200,11 @@ type guardEnv struct {
 }
 
 // cred authenticates a request: a session cookie (with its CSRF token) or a
-// bearer token.
-type cred struct{ cookie, csrf, bearer string }
+// bearer token. crossSite sends it as a page of another site would.
+type cred struct {
+	cookie, csrf, bearer string
+	crossSite            bool
+}
 
 const guardPassword = "correct horse battery staple"
 
@@ -334,6 +337,10 @@ func (c cred) apply(r *http.Request) {
 	if c.bearer != "" {
 		r.Header.Set("Authorization", "Bearer "+c.bearer)
 	}
+	if c.crossSite {
+		r.Header.Set("Origin", "https://evil.example")
+		r.Header.Set("Sec-Fetch-Site", "cross-site")
+	}
 }
 
 // principal is what the auth service makes of c right now.
@@ -348,7 +355,7 @@ func (g *guardEnv) principal(c cred) *core.Principal {
 	return p
 }
 
-// guarded is one mounted admin route: its whole middleware chain exactly as
+// guarded is one mounted route: its whole middleware chain exactly as
 // the router runs it (chi.Walk: the root chain, the /api/v1 mount point's
 // body limit, rate limit, Authenticate and CSRF, and the route's groups)
 // around a stand-in handler. The route's own handler never runs, so no
@@ -365,6 +372,12 @@ const reachedStatus = 299
 
 func (g *guardEnv) adminRoutes() []guarded {
 	g.t.Helper()
+	return g.routes(func(path string) bool { return strings.HasPrefix(path, "/api/v1/admin/") })
+}
+
+// routes returns the mounted routes whose path keep accepts.
+func (g *guardEnv) routes(keep func(path string) bool) []guarded {
+	g.t.Helper()
 	router, ok := web.NewRouter(g.d).(chi.Routes)
 	if !ok {
 		g.t.Fatal("the router is not a chi.Routes")
@@ -372,7 +385,7 @@ func (g *guardEnv) adminRoutes() []guarded {
 	reached := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(reachedStatus) })
 	var out []guarded
 	err := chi.Walk(router, func(method, route string, _ http.Handler, mws ...func(http.Handler) http.Handler) error {
-		if !strings.HasPrefix(route, "/api/v1/admin/") {
+		if !keep(route) {
 			return nil
 		}
 		h := http.Handler(reached)

@@ -89,7 +89,7 @@ type Service struct {
 	state core.KeyState
 	file  *keyFile  // parsed master.key (nil while uninitialized)
 	m     *material // key material while unlocked
-	stale bool      // master.key exists but the database has no keyring (interrupted init)
+	stale bool      // master.key exists but the database has no keyring (interrupted init, or the database is lost)
 
 	blobs core.BlobStore // from Bind; used by the keys.reencrypt job
 }
@@ -173,7 +173,7 @@ func (s *Service) load(ctx context.Context) error {
 		if n > 0 {
 			return errors.New("keys: the keyring exists but meta.mk_id is missing; the database is damaged")
 		}
-		s.log.Warn("master key file exists but the database has no keyring (interrupted init); init will replace it", "path", s.path)
+		s.log.Warn("master key file exists but the database has no keyring (an interrupted init, or the database is lost)", "path", s.path)
 		s.stale = true
 		return nil
 	}

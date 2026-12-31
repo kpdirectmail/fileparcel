@@ -1325,7 +1325,9 @@ func (svc *Service) AddFiles(ctx context.Context, a core.UploadActor, batchID st
 		var files int
 		var reserved int64
 		if err := tx.QueryRowContext(ctx, `SELECT state, declared_files, reserved_bytes FROM upload_batches WHERE id = ?`, b.ID).
-			Scan(&state, &files, &reserved); err != nil {
+			Scan(&state, &files, &reserved); db.IsNoRows(err) {
+			return core.NotFoundf("upload batch not found")
+		} else if err != nil {
 			return err
 		}
 		if state != core.BatchOpen {

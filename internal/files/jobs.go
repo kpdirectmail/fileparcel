@@ -220,7 +220,7 @@ func (svc *Service) sweepBlobs(ctx context.Context, minAge time.Duration) (int, 
 			AND NOT EXISTS (SELECT 1 FROM file_versions v WHERE v.blob_id = b.id)
 			AND b.id NOT IN (SELECT thumb_blob_id FROM nodes WHERE thumb_blob_id IS NOT NULL)
 			AND NOT EXISTS (SELECT 1 FROM upload_files uf JOIN upload_batches ub ON ub.id = uf.batch_id
-				WHERE uf.blob_id = b.id AND ub.state IN ('open', 'finalizing'))
+				WHERE uf.blob_id = b.id AND uf.state <> 'committed' AND ub.state IN ('open', 'finalizing'))
 			ORDER BY b.id LIMIT 500`, cutoff, after)
 		if err != nil {
 			return deleted, err

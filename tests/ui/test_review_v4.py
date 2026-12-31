@@ -20,7 +20,7 @@ import secrets
 import time
 
 import pytest
-from conftest import SEL, cookie_state, pick_files, start_upload
+from conftest import SEL, cdp_session, cookie_state, pick_files, start_upload
 from playwright.sync_api import expect
 from test_upload_fixes import children, goto_files, toasts, upload_button
 
@@ -63,7 +63,7 @@ _cdp: dict = {}
 def throttle(page, up: int, offline: bool = False) -> None:
     """Limits the upload speed of a page (bytes per second; -1: no limit), or takes its connection away."""
     if page not in _cdp:
-        _cdp[page] = page.context.new_cdp_session(page)
+        _cdp[page] = cdp_session(page)
         _cdp[page].send("Network.enable")
     _cdp[page].send("Network.emulateNetworkConditions", {"offline": offline, "latency": 0, "downloadThroughput": -1, "uploadThroughput": up})
 

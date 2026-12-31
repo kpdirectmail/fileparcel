@@ -1482,3 +1482,32 @@ func TestLocalDestAndContentRange(t *testing.T) {
 		}
 	}
 }
+
+// The hint of a missing path must be a command that works: the folder above
+// the first missing part, of whichever argument is wrong.
+func TestMissingPathHint(t *testing.T) {
+	f := newFakeAPI(t)
+	f.addFile(f.addFolder(f.myRoot(), "Docs"), "a.txt", []byte("a"))
+	const a = "/My files/Docs/a.txt"
+	for _, tc := range []struct {
+		want string
+		args []string
+	}{
+		{"fileparcel files ls '/My files/Docs'", []string{"files", "info", "/My files/Docs/none.txt"}},
+		{"fileparcel files ls '/My files/Docs'", []string{"files", "info", "/My files/Docs/none/deep/b.txt"}},
+		{"fileparcel files ls '/My files/Docs'", []string{"files", "mv", a, "/My files/Docs/none/deep/"}},
+		{"fileparcel files ls '/My files/Docs'", []string{"share", "create", "/My files/Docs/none/b.txt"}},
+		{"fileparcel files ls '/My files'", []string{"request", "create", "/My files/none/In"}},
+		{"fileparcel files ls /Team", []string{"files", "ls", "/Team/Nope/x/y"}},
+	} {
+		res := f.run(t, "", tc.args...)
+		if want := fmt.Sprintf("hint: list them with %q", tc.want); res.code != ExitFailure || !strings.Contains(res.stderr, want) || strings.Count(res.stderr, "hint:") != 1 {
+			t.Errorf("%v: want %s, got %+v", tc.args, want, res)
+			continue
+		}
+		words := shellWords(t, tc.want)
+		if ls := f.run(t, "", words[1:]...); ls.code != 0 {
+			t.Errorf("%s: %+v", tc.want, ls)
+		}
+	}
+}

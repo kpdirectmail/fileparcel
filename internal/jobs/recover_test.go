@@ -73,6 +73,28 @@ func TestResultRecordedLate(t *testing.T) {
 	waitUntil(t, "the next scheduled run", func() bool { return runs.Load() == 2 })
 }
 
+// TestInlineResultNotRecorded: a job that an offline command runs fails, and
+// its result cannot be written, as on a full disk. The command read
+// "running" back, took that for no failure and said that all is well.
+func TestInlineResultNotRecorded(t *testing.T) {
+	te := newTestEnv(t)
+	ctx := context.Background()
+	te.svc.Register("test.verify", func(_ context.Context, h core.JobHandle) error {
+		h.SetResult(map[string]int{"files": 3})
+		return core.Errorf(core.ErrQuota, "no space left on device")
+	}, core.JobOptions{})
+	if _, err := te.env.DB.Exec(ctx, `CREATE TRIGGER t_full BEFORE UPDATE ON jobs BEGIN SELECT RAISE(ABORT, 'full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	j, err := te.svc.RunInline(ctx, "test.verify", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.State != core.JobFailed || j.Error != "no space left on device" || string(j.Result) != `{"files":3}` || j.FinishedAt == nil {
+		t.Errorf("job is %s, error %q, result %q; want failed with its error and result", j.State, j.Error, j.Result)
+	}
+}
+
 // TestCancelKeepsLateResult: a job is over but its result could not be written
 // yet, so its row still says "running". Canceling it wrote "canceled" over a
 // result that was waiting to be written, and that result was lost.

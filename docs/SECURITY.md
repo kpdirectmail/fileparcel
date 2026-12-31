@@ -205,7 +205,7 @@ an adversary with far more bandwidth than the server.
   each upload batch to the browser that opened it, so one visitor cannot read or cancel another's upload.
   The link is looked up again when the last byte of a small file arrives. The entries of an upload list are counted
   (at most 5000) before the list is read into memory, and only four lists above 1 MiB are taken at a time from
-  visitors, and four from signed-in users; others get 429 after 5 seconds.
+  visitors, and four from signed-in users (two of one visitor or user); others get 429 after 5 seconds.
 
 ### Web application hardening
 

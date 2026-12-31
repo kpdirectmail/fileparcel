@@ -460,14 +460,14 @@ body:has(> .public-shell) {
 /* ------------------------------------------------------------------ generic page scaffolding */
 /* Single-column grids use minmax(0, 1fr): the implicit `auto` track would grow to the widest item's min-content
    (a long link, a no-wrap button row) and push the page sideways at 320 px. */
-.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--fp-space-4); align-content: start; }
-.stack-sm { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--fp-space-2); align-content: start; }
-.stack-lg { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--fp-space-6); align-content: start; }
+.stack { display: flex; flex-direction: column; gap: var(--fp-space-4); align-content: start; }
+.stack-sm { display: flex; flex-direction: column; gap: var(--fp-space-2); align-content: start; }
+.stack-lg { display: flex; flex-direction: column; gap: var(--fp-space-6); align-content: start; }
 .cluster { display: flex; flex-wrap: wrap; align-items: center; gap: var(--fp-space-2); }
 .split { display: flex; align-items: center; justify-content: space-between; gap: var(--fp-space-3); flex-wrap: wrap; }
 .grid-auto { display: grid; gap: var(--fp-space-4); grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); }
 .grid-2 { display: grid; gap: var(--fp-space-4); grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); }
-.page-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--fp-space-4); }
+.page-section { display: flex; flex-direction: column; gap: var(--fp-space-4); }
 .page-section + .page-section { margin-block-start: var(--fp-space-7); }
 .page-section + .settings-grid { margin-block-start: var(--fp-space-5); }
 .readable { max-width: var(--fp-readable-max); }

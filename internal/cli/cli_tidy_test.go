@@ -809,6 +809,32 @@ func TestUnknownFlagSuggests(t *testing.T) {
 	}
 }
 
+// With --json an error is JSON wherever --json stands: the flags after a wrong
+// one are not parsed any more.
+func TestFlagErrorsAsJSON(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		json bool
+	}{
+		{[]string{"--json", "user", "list", "--nope"}, true},
+		{[]string{"user", "list", "--nope", "--json"}, true},
+		{[]string{"user", "list", "-Z", "x", "--json=true"}, true},
+		{[]string{"audit", "list", "--limit", "soon", "--json"}, true},
+		{[]string{"audit", "list", "--limit", "--json"}, true},
+		{[]string{"user", "list", "--nope", "--json=false"}, false},
+		{[]string{"user", "list", "--nope", "--", "--json"}, false},
+	} {
+		res := runArgs(t, "", tc.args...)
+		var body struct {
+			Error struct{ Code, Message string }
+		}
+		err := json.Unmarshal([]byte(res.stderr), &body)
+		if res.code != ExitUsage || res.stdout != "" || (err == nil) != tc.json || tc.json && (body.Error.Code != "usage" || body.Error.Message == "") {
+			t.Errorf("%v: %+v", tc.args, res)
+		}
+	}
+}
+
 func TestArgsErrorsFriendly(t *testing.T) {
 	for _, tc := range []struct {
 		args []string

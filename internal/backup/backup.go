@@ -76,6 +76,9 @@ type Service struct {
 	nameMu   sync.Mutex // choosing a backup file name and claiming it (row or file): create and Import
 	schedMu  sync.Mutex // serializes applySchedules (settings watcher vs RegisterJobs)
 
+	unsavedMu sync.Mutex
+	unsaved   []func(context.Context) error // ends of backups that could not be recorded yet (finishRow)
+
 	stopWatch func()
 	watchDone chan struct{}
 	closeOnce sync.Once
@@ -251,7 +254,8 @@ func (s *Service) recoverStale(ctx context.Context) {
 	}
 	if entries, err := os.ReadDir(s.env.Home.BackupsDir()); err == nil {
 		for _, e := range entries {
-			if e.Type().IsRegular() && strings.HasPrefix(e.Name(), ".") && strings.HasSuffix(e.Name(), ".partial") {
+			if e.Type().IsRegular() && strings.HasPrefix(e.Name(), ".") && strings.HasSuffix(e.Name(), partialSuffix) &&
+				!s.recoverImport(ctx, e.Name()) {
 				_ = os.Remove(filepath.Join(s.env.Home.BackupsDir(), e.Name()))
 			}
 		}
@@ -375,11 +379,37 @@ func scanBackup(sc interface{ Scan(...any) error }) (*core.Backup, error) {
 	return &b, nil
 }
 
+// finishRow records the end of a backup with an UPDATE. When that fails (a
+// full disk, often what ended the backup), it is tried again whenever
+// backups are read: until then the row says "running", and nobody can delete it.
+func (s *Service) finishRow(ctx context.Context, query string, args ...any) error {
+	save := func(ctx context.Context) error {
+		_, err := s.env.DB.Exec(ctx, query, args...)
+		return err
+	}
+	err := save(ctx)
+	if err != nil {
+		s.unsavedMu.Lock()
+		s.unsaved = append(s.unsaved, save)
+		s.unsavedMu.Unlock()
+	}
+	return err
+}
+
+func (s *Service) saveUnsaved(ctx context.Context) {
+	s.unsavedMu.Lock()
+	defer s.unsavedMu.Unlock()
+	for len(s.unsaved) > 0 && s.unsaved[0](context.WithoutCancel(ctx)) == nil {
+		s.unsaved = s.unsaved[1:]
+	}
+}
+
 // Get implements core.Backups.
 func (s *Service) Get(ctx context.Context, id string) (*core.Backup, error) {
 	if !ids.Valid(ids.PrefixBackup, id) {
 		return nil, core.NotFoundf("backup not found")
 	}
+	s.saveUnsaved(ctx)
 	b, err := scanBackup(s.env.DB.QueryRow(ctx, `SELECT `+backupCols+` FROM backups WHERE id = ?`, id))
 	if db.IsNoRows(err) {
 		return nil, core.NotFoundf("backup not found")
@@ -408,6 +438,7 @@ func (s *Service) List(ctx context.Context, q core.PageReq) (core.Page[core.Back
 	}
 	limit := q.EffectiveLimit()
 	args = append(args, limit+1)
+	s.saveUnsaved(ctx)
 	rows, err := s.env.DB.Query(ctx, `SELECT `+backupCols+` FROM backups WHERE `+where+
 		` ORDER BY created_at DESC, id DESC LIMIT ?`, args...)
 	if err != nil {

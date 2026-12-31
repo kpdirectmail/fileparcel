@@ -518,12 +518,13 @@ func TestLargeBodies(t *testing.T) {
 			panic(http.ErrAbortHandler)
 		}
 	}))
-	send := func(length int64, hdr string) int {
+	send := func(client string, length int64, hdr string) int {
 		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("x"))
 		r.ContentLength = length
 		if hdr != "" {
 			r.Header.Set(hdr, "1")
 		}
+		r.RemoteAddr = client + ":1"
 		rec := httptest.NewRecorder()
 		func() {
 			defer func() { _ = recover() }()
@@ -532,21 +533,25 @@ func TestLargeBodies(t *testing.T) {
 		return rec.Code
 	}
 	for range 3 { // a place is given back whatever happens
-		send(httpx.DefaultMaxBody+1, "X-Panic")
+		send("192.0.2.1", httpx.DefaultMaxBody+1, "X-Panic")
 	}
 	var wg sync.WaitGroup
-	for _, length := range []int64{httpx.DefaultMaxBody + 1, -1} {
-		wg.Go(func() { send(length, "X-Hold") })
+	for client, length := range map[string]int64{"192.0.2.1": httpx.DefaultMaxBody + 1, "192.0.2.2": -1} {
+		// one client does not get both places
+		wg.Go(func() { send(client, length, "X-Hold") })
 		<-entered
+		if got := send(client, length, ""); got != 429 {
+			t.Errorf("a second large body of one client: %d", got)
+		}
 	}
 	for length, want := range map[int64]int{httpx.DefaultMaxBody + 1: 429, -1: 429, httpx.DefaultMaxBody: 200, 0: 200} {
-		if got := send(length, ""); got != want {
+		if got := send("192.0.2.3", length, ""); got != want {
 			t.Errorf("a body of %d while two large ones are sent: %d, want %d", length, got, want)
 		}
 	}
 	close(finish)
 	wg.Wait()
-	if got := send(httpx.DefaultMaxBody+1, ""); got != 200 {
+	if got := send("192.0.2.1", httpx.DefaultMaxBody+1, ""); got != 200 {
 		t.Errorf("after them: %d", got)
 	}
 }

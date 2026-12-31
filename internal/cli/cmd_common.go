@@ -662,6 +662,10 @@ func explainErrorFor(cmd *cobra.Command, err error) error {
 	if err == nil || errors.As(err, &he) || errors.As(err, &ee) || errors.As(err, &uh) {
 		return err
 	}
+	var mp *missingPathError
+	if errors.As(err, &mp) {
+		return &hintError{err, fmt.Sprintf("list them with %q", "fileparcel files ls "+shellArg(mp.parent))}
+	}
 	if hint := commandHint(cmd, core.AsError(err)); hint != "" {
 		return &hintError{err, hint}
 	}

@@ -81,6 +81,12 @@ func New(env *core.Env) (*Service, error) {
 		log = slog.New(slog.DiscardHandler)
 	}
 	dir := env.Home.BlobsDir()
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		var used bool
+		if err := env.DB.QueryRow(context.Background(), `SELECT EXISTS (SELECT 1 FROM blobs WHERE state = 'ready')`).Scan(&used); err == nil && used {
+			log.Error("the folder of the stored files is gone, downloads will fail: is a disk not mounted?", "path", dir)
+		}
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("blobstore: %w", err)
 	}

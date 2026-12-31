@@ -55,6 +55,9 @@ type restoreFailure struct {
 	FailedAt time.Time `json:"failed_at"`
 }
 
+// interruptedMsg is the Error of a restore that a crash or power failure cut short.
+const interruptedMsg = "the restore was interrupted before it was complete; the previous data is in place"
+
 // RestoreReport summarizes a restore (or a dry run).
 type RestoreReport struct {
 	Header       Header `json:"header"`
@@ -387,13 +390,14 @@ func ApplyPendingRestore(ctx context.Context, h *home.Home, log *slog.Logger) (a
 		return fail(errors.New("the restore credentials are unreadable"))
 	}
 	log.Warn("backup: applying the scheduled restore", "backup", req.BackupID, "file", req.File)
+	// In case this process is stopped before the data is swapped in: the next
+	// start finds the request gone and nothing else that says so.
+	cut, _ := json.MarshalIndent(restoreFailure{BackupID: req.BackupID, File: req.File, Error: interruptedMsg, FailedAt: time.Now().UTC()}, "", "  ")
+	_ = writeFileAtomic(filepath.Join(h.RunDir(), restoreFailedName), cut, 0o600)
 	rep, err := restoreHome(ctx, h, filepath.Join(h.BackupsDir(), req.File), creds, req.Opts, req.SHA256, log, nil)
 	if err != nil {
 		return fail(err)
 	}
-	_ = os.Remove(reqPath)
-	_ = os.Remove(keyPath)
-	_ = os.Remove(filepath.Join(h.RunDir(), restoreFailedName))
 	log.Warn("backup: restore applied", "backup", req.BackupID, "previous_data", rep.PreRestore)
 	return true, nil
 }
@@ -551,7 +555,7 @@ func restoreHome(ctx context.Context, h *home.Home, path string, creds core.Rest
 		// run too.
 		missing, listed, err := missingKeptBlobs(ctx, stagedDB, h.BlobsDir())
 		if err != nil {
-			return nil, core.Wrap(core.ErrCorrupt, "the database snapshot is unreadable", err)
+			return nil, snapshotError("the database snapshot is unreadable", err)
 		}
 		rep.ListedBlobs, rep.MissingBlobs = listed, missing
 		if missing > 0 {
@@ -568,19 +572,51 @@ func restoreHome(ctx context.Context, h *home.Home, path string, creds core.Rest
 	if beforeSwap != nil {
 		beforeSwap(wr.Header)
 	}
-	pre, err := swapIn(h, staging, keepBlobs, time.Now())
+	fin := restoreFinish{File: filepath.Base(path), BackupID: wr.Header.BackupID, Scope: wr.Header.Scope,
+		CreatedAt: wr.Header.CreatedAt, RestoredAt: time.Now().UTC(), KeepBlobs: keepBlobs,
+		ListedBlobs: rep.ListedBlobs, MissingBlobs: rep.MissingBlobs}
+	pre, err := swapIn(h, staging, &fin, time.Now())
 	if err != nil {
 		return nil, err
 	}
 	rep.PreRestore = pre
+	finishRestore(ctx, h, fin, log)
+	log.Info("backup: restore complete", "backup", wr.Header.BackupID, "scope", wr.Header.Scope,
+		"blobs", rep.Blobs, "previous_data", pre)
+	return rep, nil
+}
+
+// finishJournalName (in run/) describes a restore whose data is in place, but
+// whose pre-restore directory is not complete yet: without the links to the
+// kept file data an undo finds the files gone that the restored server deletes.
+// The next start completes it when this process does not (finishRestore).
+const finishJournalName = "restore-finish.json"
+
+// restoreFinish is run/restore-finish.json.
+type restoreFinish struct {
+	Pre          string    `json:"pre"` // name of the pre-restore directory
+	File         string    `json:"file"`
+	BackupID     string    `json:"backup_id"`
+	Scope        string    `json:"scope"`
+	CreatedAt    time.Time `json:"created_at"`
+	RestoredAt   time.Time `json:"restored_at"`
+	KeepBlobs    bool      `json:"keep_blobs"`
+	ListedBlobs  int64     `json:"listed_blobs,omitempty"`
+	MissingBlobs int64     `json:"missing_blobs,omitempty"`
+}
+
+// finishRestore completes the pre-restore directory of a restore that is in
+// place: the links to the kept file data and RESTORE-INFO.txt. It can be
+// interrupted and run again, before the restored server deletes anything.
+func finishRestore(ctx context.Context, h *home.Home, fin restoreFinish, log *slog.Logger) {
+	pre := h.Path(fin.Pre)
 	info := fmt.Sprintf("FileParcel restore\n\nrestored:  %s (backup %s, %s, created %s)\nrestored at: %s\n\n"+
 		"This directory holds the data, keys, certificates and configuration that were\n"+
 		"replaced by the restore. Delete it once the restored server works. To undo the\n"+
 		"restore, stop the server and put data/, keys/, certs/ and fileparcel.toml from\n"+
 		"here back in place of the restored ones.\n",
-		filepath.Base(path), wr.Header.BackupID, wr.Header.Scope, wr.Header.CreatedAt.Format(time.RFC3339),
-		time.Now().UTC().Format(time.RFC3339))
-	if keepBlobs {
+		fin.File, fin.BackupID, fin.Scope, fin.CreatedAt.Format(time.RFC3339), fin.RestoredAt.Format(time.RFC3339))
+	if fin.KeepBlobs {
 		// The kept blob store was moved back into the live data/, so the
 		// replaced database here would refer to nothing: the restored server
 		// deletes the blobs its database does not list (files uploaded after
@@ -597,18 +633,19 @@ func restoreHome(ctx context.Context, h *home.Home, path string, creds core.Rest
 			info += fmt.Sprintf("\n%d stored files could not be linked here (%v); they are only in the\n"+
 				"installation's data/blobs. Before undoing the restore, copy them into data/blobs here.\n", left, lerr)
 		}
-		if rep.MissingBlobs > 0 {
+		if fin.MissingBlobs > 0 {
 			info += fmt.Sprintf("\n%d of the %d stored files the restored database lists have no data in this\n"+
 				"installation: they were re-encrypted (\"keys rotate --data\") or deleted after the\n"+
 				"backup was made, or the backup comes from another installation. Those files\n"+
-				"cannot be opened; restore a full backup instead, or undo this restore.\n", rep.MissingBlobs, rep.ListedBlobs)
+				"cannot be opened; restore a full backup instead, or undo this restore.\n", fin.MissingBlobs, fin.ListedBlobs)
 		}
 		log.Info("backup: kept file data linked into the pre-restore directory", "blobs", kept)
 	}
-	_ = os.WriteFile(filepath.Join(pre, "RESTORE-INFO.txt"), []byte(info), 0o600)
-	log.Info("backup: restore complete", "backup", wr.Header.BackupID, "scope", wr.Header.Scope,
-		"blobs", rep.Blobs, "previous_data", pre)
-	return rep, nil
+	if err := os.WriteFile(filepath.Join(pre, "RESTORE-INFO.txt"), []byte(info), 0o600); err != nil {
+		log.Warn("backup: writing RESTORE-INFO.txt failed", "previous_data", pre, "err", err)
+	}
+	_ = os.Remove(filepath.Join(h.RunDir(), restoreFailedName)) // ApplyPendingRestore's note in case of a crash
+	_ = os.Remove(filepath.Join(h.RunDir(), finishJournalName))
 }
 
 // missingKeptBlobs counts the ready blobs the database at dbPath lists
@@ -753,12 +790,12 @@ func extract(root *os.Root, name string, r io.Reader, mode os.FileMode) error {
 func prepareRestoredDB(ctx context.Context, path string, wr *walkResult, backupsDir, srcPath string) error {
 	sdb, err := db.Open(path)
 	if err != nil {
-		return core.Wrap(core.ErrCorrupt, "the database snapshot cannot be opened", err)
+		return snapshotError("the database snapshot cannot be opened", err)
 	}
 	defer sdb.Close()
 	v, err := sdb.SchemaVersion(ctx)
 	if err != nil {
-		return core.Wrap(core.ErrCorrupt, "the database snapshot is unreadable", err)
+		return snapshotError("the database snapshot is unreadable", err)
 	}
 	if v > db.LatestVersion() {
 		return core.Errorf(core.ErrInvalid, "the backup needs a newer FileParcel (schema %d)", v)
@@ -773,7 +810,7 @@ func prepareRestoredDB(ctx context.Context, path string, wr *walkResult, backups
 	var ownName string // the backup's own row, running at snapshot time
 	if err := sdb.QueryRow(ctx, `SELECT file_name FROM backups WHERE id = ? AND state = 'running'`,
 		wr.Header.BackupID).Scan(&ownName); err != nil && !db.IsNoRows(err) {
-		return core.Wrap(core.ErrCorrupt, "the database snapshot is unreadable", err)
+		return snapshotError("the database snapshot is unreadable", err)
 	}
 	files, listed := backupFiles(backupsDir)
 	// Where the own row's archive is after the restore ("" = not in backupsDir).
@@ -790,7 +827,7 @@ func prepareRestoredDB(ctx context.Context, path string, wr *walkResult, backups
 	var orphans []orphan
 	if listed {
 		if orphans, err = orphanBackups(ctx, sdb, backupsDir, files, ownName, ownFile); err != nil {
-			return core.Wrap(core.ErrCorrupt, "the database snapshot is unreadable", err)
+			return snapshotError("the database snapshot is unreadable", err)
 		}
 	}
 	now := db.Ms(time.Now())
@@ -983,7 +1020,10 @@ func exists(p string) bool { _, err := os.Lstat(p); return err == nil }
 // swapIn moves the current items of the home to <home>/pre-restore-<ts>/
 // and the staged ones in. When a rename fails everything is put back, and so
 // it is at the next start when this does not return (UndoInterruptedRestore).
-func swapIn(h *home.Home, staging string, keepBlobs bool, now time.Time) (string, error) {
+//
+// fin becomes run/restore-finish.json before the swap counts as done, for what
+// is left to do after it (finishRestore).
+func swapIn(h *home.Home, staging string, fin *restoreFinish, now time.Time) (string, error) {
 	pre := h.Path("pre-restore-" + now.UTC().Format("20060102-150405"))
 	for i := 2; exists(pre); i++ {
 		pre = h.Path(fmt.Sprintf("pre-restore-%s-%d", now.UTC().Format("20060102-150405"), i))
@@ -992,7 +1032,7 @@ func swapIn(h *home.Home, staging string, keepBlobs bool, now time.Time) (string
 		return "", err
 	}
 	blobs := filepath.Join(h.DataDir(), "blobs")
-	j := swapJournal{Pre: filepath.Base(pre), KeepBlobs: keepBlobs && exists(blobs)}
+	j := swapJournal{Pre: filepath.Base(pre), KeepBlobs: fin.KeepBlobs && exists(blobs)}
 	for _, it := range restoredItems {
 		if exists(h.Path(it)) {
 			j.Items = append(j.Items, it)
@@ -1008,7 +1048,14 @@ func swapIn(h *home.Home, staging string, keepBlobs bool, now time.Time) (string
 		_ = os.Remove(pre)
 		return "", fmt.Errorf("backup: restore swap failed (nothing was changed): %w", err)
 	}
-	err = swapMoves(h, j, staging)
+	fin.Pre = j.Pre
+	finish := filepath.Join(h.RunDir(), finishJournalName)
+	if data, err = json.MarshalIndent(fin, "", "  "); err == nil {
+		err = writeFileAtomic(finish, data, 0o644)
+	}
+	if err == nil {
+		err = swapMoves(h, j, staging)
+	}
 	if err == nil {
 		syncDir(h.DataDir())
 		syncDir(pre)
@@ -1022,6 +1069,7 @@ func swapIn(h *home.Home, staging string, keepBlobs bool, now time.Time) (string
 	if uerr := undoSwap(h, j); uerr != nil {
 		return "", fmt.Errorf("backup: restore swap failed: %w; putting the previous data back failed too, the next start tries again: %w", err, uerr)
 	}
+	_ = os.Remove(finish) // first: without the other journal it says that the restore is in place
 	_ = os.Remove(journal)
 	return "", fmt.Errorf("backup: restore swap failed (nothing was changed): %w", err)
 }
@@ -1097,19 +1145,36 @@ func undoSwap(h *home.Home, j swapJournal) error {
 }
 
 // InterruptedRestore reports whether a restore was cut short while it was
-// exchanging the directories of the home. Nothing may open the home before
+// exchanging the directories of the home, or completing the pre-restore
+// directory after that. Nothing may open the home before
 // UndoInterruptedRestore: its data and even its configuration may be away.
 func InterruptedRestore(h *home.Home) bool {
-	_, err := os.Lstat(filepath.Join(h.RunDir(), swapJournalName))
-	return err == nil
+	return exists(filepath.Join(h.RunDir(), swapJournalName)) || exists(filepath.Join(h.RunDir(), finishJournalName))
 }
 
 // UndoInterruptedRestore puts the home back to what it was before such a
-// restore. The caller holds the home lock.
+// restore, or completes one whose data is in place already (finishRestore).
+// The caller holds the home lock.
 func UndoInterruptedRestore(h *home.Home, log *slog.Logger) error {
-	journal := filepath.Join(h.RunDir(), swapJournalName)
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	journal, finish := filepath.Join(h.RunDir(), swapJournalName), filepath.Join(h.RunDir(), finishJournalName)
 	raw, err := readSmall(journal, 1<<20)
 	if errors.Is(err, fs.ErrNotExist) {
+		var fin restoreFinish
+		if raw, err = readSmall(finish, 1<<20); errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err == nil {
+			err = json.Unmarshal(raw, &fin)
+		}
+		if err != nil || fin.Pre != filepath.Base(fin.Pre) || !strings.HasPrefix(fin.Pre, "pre-restore-") || !exists(h.Path(fin.Pre)) {
+			_ = os.Remove(finish) // unreadable, or the directory was deleted: nothing to complete
+			return nil
+		}
+		log.Warn("backup: a restore was interrupted after the restored data was put in place; completing it", "previous_data", h.Path(fin.Pre))
+		finishRestore(context.Background(), h, fin, log)
 		return nil
 	}
 	var j swapJournal
@@ -1126,15 +1191,14 @@ func UndoInterruptedRestore(h *home.Home, log *slog.Logger) error {
 		return fmt.Errorf("a restore was interrupted, and the previous data could not be put back: %w; move data, keys, certs and %s "+
 			"from the newest pre-restore directory in %s back by hand, then delete %s", err, home.ConfigName, h.Dir(), journal)
 	}
+	_ = os.Remove(finish) // first: without the journal it says that the restore is in place
 	if err := os.Remove(journal); err != nil {
 		return err
 	}
 	syncDir(h.RunDir())
-	f := restoreFailure{Error: "the restore was interrupted before it was complete; the previous data is in place", FailedAt: time.Now().UTC()}
+	f := restoreFailure{Error: interruptedMsg, FailedAt: time.Now().UTC()}
 	data, _ := json.MarshalIndent(f, "", "  ")
 	_ = writeFileAtomic(filepath.Join(h.RunDir(), restoreFailedName), data, 0o600)
-	if log != nil {
-		log.Warn("backup: a restore was interrupted; the previous data was put back. Schedule the restore again if it is still wanted")
-	}
+	log.Warn("backup: a restore was interrupted; the previous data was put back. Schedule the restore again if it is still wanted")
 	return nil
 }

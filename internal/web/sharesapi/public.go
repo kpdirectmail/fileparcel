@@ -542,6 +542,7 @@ func (c *countedBlob) commit(code int) error {
 	counted := false
 	if !c.preview && (s.MaxDownloads != nil || first) {
 		if err := c.sr.d.Shares.CountDownload(c.r.Context(), s); err != nil {
+			starts.Forget(key)
 			if errors.Is(err, core.ErrForbidden) {
 				c.sr.record(c.r, core.AccessBlocked, c.node.ID, 0)
 			}

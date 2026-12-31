@@ -28,7 +28,7 @@ const (
 	condNoVersion = `NOT EXISTS (SELECT 1 FROM file_versions v WHERE v.blob_id = blobs.id)`
 	condNoThumb   = `blobs.id NOT IN (SELECT n.thumb_blob_id FROM nodes n WHERE n.thumb_blob_id IS NOT NULL)`
 	condNoUpload  = `NOT EXISTS (SELECT 1 FROM upload_files uf JOIN upload_batches ub ON ub.id = uf.batch_id
-		WHERE uf.blob_id = blobs.id AND ub.state IN ('open', 'finalizing'))`
+		WHERE uf.blob_id = blobs.id AND uf.state <> 'committed' AND ub.state IN ('open', 'finalizing'))`
 )
 
 // The selection rules of GC, exported so that the read-only estimate of
@@ -43,6 +43,20 @@ const (
 	// UnreferencedReadyCond selects ready blobs nothing references.
 	UnreferencedReadyCond = `state = 'ready' AND created_at < ? AND ` + condNoVersion + ` AND ` + condNoThumb + ` AND ` + condNoUpload
 )
+
+// CheckListed refuses a GC with a database that has neither keys nor blobs.
+// It was made just now in the place of one that is lost or on a disk that is
+// not mounted: every stored file that is still there would count as garbage.
+func CheckListed(ctx context.Context, q *sql.DB) error {
+	var n int
+	if err := q.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM keyring) + EXISTS (SELECT 1 FROM blobs)`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return core.Errorf(core.ErrPrecondition, "the database is empty, so nothing says which stored files are in use; nothing was deleted")
+	}
+	return nil
+}
 
 // IsBlobFile reports whether name in the blob store directory dir1/dir2 is
 // where the blob store keeps a blob file (<id[0:2]>/<id[2:4]>/<id>): the
@@ -65,6 +79,9 @@ func IsBlobFile(dir1, dir2, name string) bool {
 // minAge is raised to at least 15 minutes, and blobs with a writer open in
 // this process are never touched, so GC is safe to run at any time.
 func (s *Service) GC(ctx context.Context, minAge time.Duration) (removed int, freed int64, err error) {
+	if err := CheckListed(ctx, s.env.DB.Reader()); err != nil {
+		return 0, 0, err
+	}
 	minAge = max(minAge, s.gcFloor)
 	cutoff := s.env.Now().Add(-minAge)
 	add := func(ok bool, n int64) {

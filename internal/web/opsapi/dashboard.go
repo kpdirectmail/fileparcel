@@ -135,8 +135,10 @@ func (st backupState) lostFiles(now time.Time) string {
 // this server's own backups work. A backup whose verification failed (file
 // missing, corrupt, not decryptable) stays "ready" but is not usable, so it
 // is reported in badVerify instead of ready. An unreadable list is an error,
-// never "no backup yet".
-func lastBackup(ctx context.Context, b core.Backups) (backupState, error) {
+// never "no backup yet". One dated in the future (the clock was wrong when it
+// was made; retention keeps it until then) counts only where there is no
+// other: it would hide for as long that the backups made since fail.
+func lastBackup(ctx context.Context, b core.Backups, now time.Time) (backupState, error) {
 	var st backupState
 	if b == nil {
 		return st, nil
@@ -145,8 +147,17 @@ func lastBackup(ctx context.Context, b core.Backups) (backupState, error) {
 	if err != nil {
 		return st, err
 	}
-	for i := range page.Items {
-		it := &page.Items[i]
+	var items, ahead []core.Backup
+	for _, it := range page.Items {
+		if it.CreatedAt.After(now.Add(clockSkewAllow)) {
+			ahead = append(ahead, it)
+		} else {
+			items = append(items, it)
+		}
+	}
+	items = append(items, ahead...)
+	for i := range items {
+		it := &items[i]
 		if it.Trigger == core.TriggerImport {
 			continue
 		}
@@ -158,7 +169,9 @@ func lastBackup(ctx context.Context, b core.Backups) (backupState, error) {
 			if full && st.fullTry == nil {
 				st.fullTry = it
 			}
-			st.oldest = it
+			if st.oldest == nil || it.CreatedAt.Before(st.oldest.CreatedAt) {
+				st.oldest = it
+			}
 		}
 		if it.State != core.BackupReady {
 			continue
@@ -292,7 +305,7 @@ func (h *handlers) dashboard(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	bk, berr := lastBackup(ctx, d.Backups)
+	bk, berr := lastBackup(ctx, d.Backups, now)
 	ready := bk.ready
 	if p.Can(core.CapBackupsRun) {
 		dash.LastBackup = ready

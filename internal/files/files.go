@@ -331,14 +331,14 @@ func nodeAudit(action string, n *core.Node, details any) core.AuditEntry {
 // blobReferenced reports whether anything still references blob id: a file
 // version, a thumbnail, or a file of an upload batch that is still open or
 // finalizing (the same rule as the blob store's GC; rows of finished batches
-// only keep the id for the record).
+// and of files that became a version only keep the id for the record).
 func blobReferenced(ctx context.Context, q querier, id string) (bool, error) {
 	var ref bool
 	err := q.QueryRowContext(ctx, `SELECT
 		EXISTS(SELECT 1 FROM file_versions WHERE blob_id = ?1)
 		OR EXISTS(SELECT 1 FROM nodes WHERE thumb_blob_id = ?1)
 		OR EXISTS(SELECT 1 FROM upload_files uf JOIN upload_batches ub ON ub.id = uf.batch_id
-			WHERE uf.blob_id = ?1 AND ub.state IN ('open', 'finalizing'))`, id).Scan(&ref)
+			WHERE uf.blob_id = ?1 AND uf.state <> 'committed' AND ub.state IN ('open', 'finalizing'))`, id).Scan(&ref)
 	return ref, err
 }
 

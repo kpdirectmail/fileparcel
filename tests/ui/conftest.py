@@ -24,6 +24,8 @@ Environment:
     FP_UI_ADMIN, FP_UI_ADMIN_PASSWORD, FP_UI_TOTP_SECRET     [with FP_UI_BASE_URL]
     FP_UI_BIN           binary to start instead of building one
     FP_UI_BROWSER       browser executable (default: Playwright Chromium, then Brave)
+    FP_UI_ENGINE        chromium (default), firefox or webkit (install them with "python -m playwright install firefox
+                        webkit"); certificate checks are off in the other two, tests that need Chromium are skipped
     FP_UI_HEADED=1      show the browser;  FP_UI_SLOWMO=ms  slow motion
     FP_UI_KEEP=1        keep the scratch home and server log
     FP_UI_IGNORE_CONSOLE  regular expression of console errors to ignore
@@ -48,10 +50,12 @@ import re
 import secrets
 import shutil
 import socket
+import socketserver
 import ssl
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.parse
 import zlib
@@ -606,8 +610,49 @@ def playwright_instance():
         yield p
 
 
+ENGINE = os.environ.get("FP_UI_ENGINE", "chromium")
+
+
+def connect_proxy(server: Server) -> str:
+    """A CONNECT proxy to server for every name: Firefox and WebKit have no --host-resolver-rules, and the real
+    fileparcel.local may be somebody's own server."""
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            head = b""
+            while b"\r\n\r\n" not in head:
+                chunk = self.request.recv(4096)
+                if not chunk:
+                    return
+                head += chunk
+            if not head.startswith(f"CONNECT {server.host}:{server.port} ".encode()):
+                self.request.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                return
+            with socket.create_connection((server.ip, server.port)) as up:
+                self.request.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+                back = threading.Thread(target=self.copy, args=(up, self.request), daemon=True)
+                back.start()
+                self.copy(self.request, up)
+                back.join()
+
+        @staticmethod
+        def copy(src, dst):
+            with contextlib.suppress(OSError):
+                while data := src.recv(65536):
+                    dst.sendall(data)
+            with contextlib.suppress(OSError):
+                dst.shutdown(socket.SHUT_WR)
+
+    srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{srv.server_address[1]}"
+
+
 def launch_browser(playwright_instance, server: Server):
     """Chromium (or the fallback browser) resolving the server's host name and trusting its leaf certificate."""
+    if ENGINE != "chromium":
+        return getattr(playwright_instance, ENGINE).launch(proxy={"server": connect_proxy(server)},
+                                                           headless=not os.environ.get("FP_UI_HEADED"))
     args = [f"--host-resolver-rules=MAP {server.host} {server.ip}",
             f"--ignore-certificate-errors-spki-list={server.spki}"]
     opts = {"args": args, "headless": not os.environ.get("FP_UI_HEADED"),
@@ -665,6 +710,12 @@ def context_options(playwright_instance, profile: str, scheme: str) -> dict:
         opts = dict(playwright_instance.devices[profile])
         opts.pop("default_browser_type", None)  # always Chromium (WebAuthn via CDP)
     opts["color_scheme"] = scheme
+    if ENGINE != "chromium":
+        opts["ignore_https_errors"] = True
+    if ENGINE == "webkit":  # page.route() does not see what goes through the service worker there
+        opts["service_workers"] = "block"
+    if ENGINE == "firefox":
+        opts.pop("is_mobile", None)  # not supported there
     return opts
 
 
@@ -828,6 +879,8 @@ def pick_files(page: Page, opener, paths, folder: bool = False):
     picker really asked for a directory.
     """
     paths = [str(p) for p in (paths if isinstance(paths, (list, tuple)) else [paths])]
+    # Files chosen before upload/manager.js is there are sent without its dialog.
+    page.wait_for_load_state("networkidle")
     with page.expect_file_chooser() as info:
         opener()
     chooser = info.value
@@ -866,6 +919,8 @@ def dismiss_uploads(page: Page) -> None:
 
 def shot(page: Page, request, name: str) -> pathlib.Path:
     """Full-page screenshot to tests/ui/screenshots/<test>-<name>.png."""
+    if ENGINE != "chromium":
+        return  # Playwright adds a <style> for it there, which the CSP refuses
     SHOTS.mkdir(parents=True, exist_ok=True)
     safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{request.node.name}-{name}")
     path = SHOTS / f"{safe}.png"
@@ -923,6 +978,13 @@ def assert_tap_targets(page: Page, min_px: int = 40, ignore: tuple[str, ...] = K
     assert not bad, f"tap targets smaller than {min_px} px:\n" + "\n".join(bad)
 
 
+def cdp_session(page: Page):
+    """A session of the DevTools protocol; skips the test in the other browsers, which have none."""
+    if ENGINE != "chromium":
+        pytest.skip("needs Chromium")
+    return page.context.new_cdp_session(page)
+
+
 def long_press(page: Page, locator, ms: int = 650) -> None:
     """Touch long-press on the centre of locator (CDP touch events).
 
@@ -935,7 +997,7 @@ def long_press(page: Page, locator, ms: int = 650) -> None:
     box = locator.bounding_box()
     assert box, "element has no box"
     x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
-    cdp = page.context.new_cdp_session(page)
+    cdp = cdp_session(page)
     cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
     page.wait_for_timeout(ms)
     cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
@@ -944,7 +1006,7 @@ def long_press(page: Page, locator, ms: int = 650) -> None:
 
 def add_virtual_authenticator(page: Page) -> tuple:
     """Enables a CTAP2 platform authenticator with user verification (CDP WebAuthn)."""
-    cdp = page.context.new_cdp_session(page)
+    cdp = cdp_session(page)
     cdp.send("WebAuthn.enable")
     res = cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
         "protocol": "ctap2", "transport": "internal", "hasResidentKey": True,

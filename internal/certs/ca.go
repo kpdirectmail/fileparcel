@@ -245,8 +245,40 @@ func publicSuffixConstraints(ca *x509.Certificate) []string {
 	return out
 }
 
+// stagedKey names the staged key of a CA swap (selfSign): ca.key.next.enc.
+// Its AAD is the one of the key + ".next", as a KEK rotation expects.
+func stagedKey(rel string) string { return strings.TrimSuffix(rel, ".enc") + ".next.enc" }
+
+// stagedCAKey returns the staged key of a CA swap when it belongs to ca, else nil.
+func (svc *Service) stagedCAKey(ca *x509.Certificate, rel, aad string) crypto.Signer {
+	key, err := svc.openSealedKey(stagedKey(rel), aad+".next")
+	if err != nil || !publicKeysEqual(ca.PublicKey, key.Public()) {
+		return nil
+	}
+	return key
+}
+
+// openCAKey opens the private key of ca. After a swap that was interrupted
+// past its commit point (selfSign) that is still the staged one.
+func (svc *Service) openCAKey(ca *x509.Certificate, rel, aad, which string) (crypto.Signer, error) {
+	key, err := svc.openSealedKey(rel, aad)
+	if err == nil && publicKeysEqual(ca.PublicKey, key.Public()) {
+		return key, nil
+	}
+	if staged := svc.stagedCAKey(ca, rel, aad); staged != nil {
+		svc.log.Info("using the staged key of an interrupted CA change", "file", stagedKey(rel))
+		return staged, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return nil, errKeyMismatch(which)
+}
+
 // selfSign creates a self-signed CA from tmpl, seals its key and writes both
-// files (key first, so a certificate on disk always has its key).
+// files. The swap is staged like that of the custom certificate (SetCustom):
+// the certificate rename is the commit point, and before and after it the
+// certificate on disk has its key.
 func (svc *Service) selfSign(tmpl *x509.Certificate, certRel, keyRel, aad string) (*x509.Certificate, error) {
 	if svc.env.Keys == nil || svc.env.Keys.State() != core.KeyStateUnlocked {
 		return nil, core.ErrKeysLocked
@@ -263,11 +295,26 @@ func (svc *Service) selfSign(tmpl *x509.Certificate, certRel, keyRel, aad string
 	if err != nil {
 		return nil, err
 	}
-	if err := svc.sealKeyFile(keyRel, aad, key); err != nil {
+	// Finish an interrupted swap first: its staged key may be the only one of
+	// the present CA.
+	if old, err := svc.loadCertFile(certRel); err == nil && old != nil {
+		if staged := svc.stagedCAKey(old, keyRel, aad); staged != nil {
+			if err := svc.sealKeyFile(keyRel, aad, staged); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := svc.sealKeyFile(stagedKey(keyRel), aad+".next", key); err != nil {
 		return nil, err
 	}
 	if err := writeFileAtomic(svc.path(certRel), certPEM(der), 0o644); err != nil {
+		_ = svc.removeKeyFiles(stagedKey(keyRel))
 		return nil, err
+	}
+	if err := svc.sealKeyFile(keyRel, aad, key); err != nil {
+		svc.log.Warn("cannot move the new CA key into place; it is kept as "+stagedKey(keyRel), "err", err)
+	} else if err := svc.removeKeyFiles(stagedKey(keyRel)); err != nil {
+		svc.log.Warn("cannot remove the staged CA key", "file", stagedKey(keyRel), "err", err)
 	}
 	return cert, nil
 }

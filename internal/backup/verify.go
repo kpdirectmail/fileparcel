@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -390,7 +391,7 @@ func (d *deepVerifier) open(ctx context.Context) error {
 	d.opened = true
 	sdb, err := db.Open(d.h.DB())
 	if err != nil {
-		return core.Wrap(core.ErrCorrupt, "the database snapshot cannot be opened", err)
+		return snapshotError("the database snapshot cannot be opened", err)
 	}
 	d.sdb = sdb
 	if err := quickCheck(ctx, sdb.Reader()); err != nil {
@@ -398,7 +399,7 @@ func (d *deepVerifier) open(ctx context.Context) error {
 	}
 	// Bring an older snapshot to this binary's schema (it is a private copy).
 	if _, err := sdb.Migrate(ctx); err != nil {
-		return core.Wrap(core.ErrCorrupt, "the database snapshot cannot be migrated", err)
+		return snapshotError("the database snapshot cannot be migrated", err)
 	}
 	cfg, err := config.Load(d.h)
 	if err != nil {
@@ -412,7 +413,7 @@ func (d *deepVerifier) open(ctx context.Context) error {
 	}
 	k, b, closeFn, err := openStores(d.env)
 	if err != nil {
-		return core.Wrap(core.ErrCorrupt, "the backup's keys cannot be opened", err)
+		return snapshotError("the backup's keys cannot be opened", err)
 	}
 	d.keys, d.blobs, d.closeFn = k, b, closeFn
 	switch k.State() {
@@ -442,7 +443,7 @@ func (d *deepVerifier) finish(ctx context.Context, wr *walkResult, res *VerifyRe
 	if wr.Header.Scope == core.BackupFull {
 		var ready int64
 		if err := d.sdb.QueryRow(ctx, `SELECT count(*) FROM blobs WHERE state = 'ready'`).Scan(&ready); err != nil {
-			return core.Wrap(core.ErrCorrupt, "the database snapshot is unreadable", err)
+			return snapshotError("the database snapshot is unreadable", err)
 		}
 		if want := ready - wr.MissingBlobs; res.Blobs < want {
 			return core.Errorf(core.ErrCorrupt, "the backup holds %d files but the database references %d", res.Blobs, want)
@@ -451,27 +452,39 @@ func (d *deepVerifier) finish(ctx context.Context, wr *walkResult, res *VerifyRe
 	return nil
 }
 
+// snapshotError is the error of an extracted snapshot that cannot be used: the
+// backup is damaged (core.ErrCorrupt), unless err says that this machine could
+// not do it, such as with a full disk. A good backup must not count as damaged
+// then: the retention rules would delete it.
+func snapshotError(msg string, err error) error {
+	var pe *fs.PathError
+	if db.IsMachineError(err) || errors.As(err, &pe) && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%s: %w", msg, err)
+	}
+	return core.Wrap(core.ErrCorrupt, msg, err)
+}
+
 // quickCheck runs PRAGMA quick_check.
 func quickCheck(ctx context.Context, q interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }) error {
 	rows, err := q.QueryContext(ctx, `PRAGMA quick_check`)
 	if err != nil {
-		return core.Wrap(core.ErrCorrupt, "the database snapshot cannot be checked", err)
+		return snapshotError("the database snapshot cannot be checked", err)
 	}
 	defer rows.Close()
 	var msgs []string
 	for rows.Next() {
 		var m string
 		if err := rows.Scan(&m); err != nil {
-			return core.Wrap(core.ErrCorrupt, "the database snapshot cannot be checked", err)
+			return snapshotError("the database snapshot cannot be checked", err)
 		}
 		if m != "ok" && len(msgs) < 5 {
 			msgs = append(msgs, m)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return core.Wrap(core.ErrCorrupt, "the database snapshot cannot be checked", err)
+		return snapshotError("the database snapshot cannot be checked", err)
 	}
 	if len(msgs) > 0 {
 		return core.Errorf(core.ErrCorrupt, "the database snapshot is damaged: %s", strings.Join(msgs, "; "))

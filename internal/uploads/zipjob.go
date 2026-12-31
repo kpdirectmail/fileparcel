@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"syscall"
 
 	"fileparcel/internal/core"
 	"fileparcel/internal/db"
@@ -70,6 +71,17 @@ func (svc *Service) zipCompression() ziputil.Compression {
 	return ziputil.CompressionAuto
 }
 
+// passing reports whether err comes from the state of the machine (a full
+// disk, a busy database, too many open files), not from the upload.
+func passing(err error) bool {
+	for _, e := range []error{syscall.ENOSPC, syscall.EDQUOT, syscall.EIO, syscall.EMFILE, syscall.ENFILE, syscall.ENOMEM} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return db.IsMachineError(err)
+}
+
 // zipBatch implements the upload.zip job: every staged file of a finalizing
 // batch is streamed, sorted by rel_path and with directory entries, through
 // ziputil into a new blob, which is committed as one node <zip_name> in the
@@ -129,6 +141,15 @@ func (svc *Service) zipBatch(ctx context.Context, j core.JobHandle, batchID stri
 			// and fails the batch after a cancel (failStuckZips).
 			svc.log.Warn("zip upload interrupted", "batch", b.ID, "err", err)
 			return err
+		}
+		if passing(err) {
+			// The staged data is intact here, too: it is all there is of the
+			// upload, and maintenance.uploads runs the job again.
+			svc.log.Warn("zip upload postponed", "batch", b.ID, "err", err)
+			if locked {
+				return errors.New("the zip file for a locked folder could not be created yet; it is tried again")
+			}
+			return fmt.Errorf("%w; it is tried again", err)
 		}
 		msg := "the zip file could not be created"
 		if ce := core.AsError(err); ce != nil {

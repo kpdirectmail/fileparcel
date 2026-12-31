@@ -757,6 +757,19 @@ func commandKey(c *cobra.Command) string {
 	return strings.TrimSpace(strings.TrimPrefix(c.CommandPath(), c.Root().Name()))
 }
 
+// readJSONFlag sets G.JSON when --json is in args: pflag stops at the first
+// wrong flag, and the error about it must be JSON also when --json follows.
+func readJSONFlag(args []string) {
+	for _, a := range args {
+		switch a {
+		case "--":
+			return
+		case "--json", "--json=true":
+			G.JSON = true
+		}
+	}
+}
+
 // flagError is the root's flag error function: pflag's parse errors
 // rewritten with suggestions and examples. A value given to a secret-prompt
 // flag or to a -stdin switch (--password-stdin=hunter2) is never echoed.
@@ -764,6 +777,7 @@ func flagError(c *cobra.Command, err error) error {
 	if err == nil || errors.Is(err, pflag.ErrHelp) {
 		return err
 	}
+	readJSONFlag(invocationArgs)
 	help := fmt.Sprintf("Run %q to see its flags.", c.CommandPath()+" --help")
 	var inv *pflag.InvalidValueError
 	if errors.As(err, &inv) {

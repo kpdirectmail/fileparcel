@@ -16,6 +16,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+
+	"fileparcel/internal/home"
 )
 
 // Flag annotations.
@@ -306,13 +308,20 @@ func parseExpiry(s string, now time.Time, allowNever bool) (t *time.Time, never 
 // checkInvocation is the root's PersistentPreRunE: it runs before every
 // command (no command may set its own PersistentPreRun(E): cobra would then
 // skip this one). It refuses a word typed right after a secret-prompt flag
-// and a second flag that reads standard input, then reads --token-file.
+// and a second flag that reads standard input, then reads --token-file. A home
+// whose fileparcel.toml an interrupted restore has moved away gets it back
+// first: every command would call it no home and advise a new installation.
 func checkInvocation(cmd *cobra.Command, args []string) error {
 	if err := checkSecretPrompts(cmd, invocationArgs); err != nil {
 		return err
 	}
 	if err := checkStdinReaders(cmd); err != nil {
 		return err
+	}
+	if h, err := home.Resolve(G.Home); err == nil && !h.Exists() && G.Server == "" {
+		if err := undoInterruptedRestore(h, cmd.ErrOrStderr()); err != nil {
+			return err
+		}
 	}
 	return G.resolveToken(cmd)
 }

@@ -368,7 +368,8 @@ func scanJob(sc interface{ Scan(...any) error }) (*core.Job, error) {
 }
 
 // Get implements core.Jobs. Progress of a job running in this process is
-// taken from memory (the stored value lags by up to a second).
+// taken from memory (the stored value lags by up to a second), and so is a
+// result that could not be written yet (see finish).
 func (s *Service) Get(ctx context.Context, id string) (*core.Job, error) {
 	if !ids.Valid(ids.PrefixJob, id) {
 		return nil, core.NotFoundf("job not found")
@@ -390,8 +391,14 @@ func (s *Service) overlay(j *core.Job) {
 	}
 	s.mu.Lock()
 	rj := s.running[j.ID]
+	i := slices.IndexFunc(s.unsaved, func(r jobResult) bool { return r.id == j.ID })
+	if i >= 0 {
+		r := s.unsaved[i]
+		j.State, j.Error, j.Result, j.Note, j.FinishedAt = r.state, r.msg, r.result, r.note, &r.at
+		j.ProgressDone, j.ProgressTotal = r.done, r.total
+	}
 	s.mu.Unlock()
-	if rj != nil {
+	if rj != nil && i < 0 {
 		rj.mu.Lock()
 		j.ProgressDone, j.ProgressTotal, j.Note = rj.done, rj.total, rj.note
 		rj.mu.Unlock()

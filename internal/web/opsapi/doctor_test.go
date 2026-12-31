@@ -645,6 +645,22 @@ func TestDoctorBackupHealth(t *testing.T) {
 		t.Errorf("only an import: %+v", c)
 	}
 
+	// Made while the clock was a year ahead: retention keeps it until then, and
+	// it must not hide what became of the backups since.
+	ahead := core.Backup{ID: "bak_a", State: core.BackupReady, Trigger: core.TriggerSchedule, Scope: core.BackupFull, CreatedAt: te.now.Add(365 * 24 * time.Hour)}
+	te.backups.items = []core.Backup{ahead,
+		{ID: "bak_f", State: core.BackupFailed, Trigger: core.TriggerSchedule, Error: "disk full", CreatedAt: te.now.Add(-time.Hour)},
+		{ID: "bak_old", State: core.BackupReady, Trigger: core.TriggerSchedule, Scope: core.BackupFull, CreatedAt: te.now.Add(-30 * 24 * time.Hour)},
+	}
+	if c := recent(); c.Status != CheckWarn || !strings.Contains(c.Message, "30 days old") || !strings.Contains(c.Message, "disk full") {
+		t.Errorf("a backup from the future hides a stale, failing schedule: %+v", c)
+	}
+	// With the clock behind, all of them are: still not "no backup yet".
+	te.backups.items = []core.Backup{ahead}
+	if c := recent(); c.Status != CheckOK {
+		t.Errorf("only a backup from the future: %+v", c)
+	}
+
 	// The list cannot be read: say so (info), not "create a backup".
 	te.backups.items = []core.Backup{{ID: "bak_1", State: core.BackupReady, CreatedAt: te.now.Add(-time.Hour)}}
 	te.backups.listErr = core.Errorf(core.ErrUnavailable, "database is locked")

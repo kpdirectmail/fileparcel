@@ -508,6 +508,9 @@ type gcEstimate struct {
 func estimateGC(ctx context.Context, d *dbHandle, minAge time.Duration) (*gcEstimate, error) {
 	q := d.reader()
 	cutoff := time.Now().Add(-max(minAge, blobstore.GCFloor))
+	if err := blobstore.CheckListed(ctx, q); err != nil {
+		return nil, err
+	}
 	var e gcEstimate
 	const sum = `SELECT count(*), coalesce(sum(coalesce(stored_size, size)), 0) FROM blobs WHERE `
 	if err := q.QueryRowContext(ctx, sum+blobstore.StaleStagingCond, db.Ms(cutoff)).Scan(&e.StagingBlobs, &e.StagingBytes); err != nil {

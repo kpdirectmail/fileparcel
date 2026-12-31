@@ -303,16 +303,10 @@ func TestMemoryLimit(t *testing.T) {
 	}
 }
 
-// TestServeAfterAnInterruptedRestore: a restore was cut short after it had
-// moved the whole installation away, its configuration included. The next
-// start puts it back and serves it; before, there was no home any more, or,
-// with --init-if-missing, a new and empty one.
-func TestServeAfterAnInterruptedRestore(t *testing.T) {
-	h, _ := lcInitTestHome(t)
-	key, err := os.ReadFile(h.KeysFile())
-	if err != nil {
-		t.Fatal(err)
-	}
+// interruptRestore moves everything a restore replaces away, as one that is
+// cut short half-way does, and returns the directory it is in now.
+func interruptRestore(t *testing.T, h *home.Home) string {
+	t.Helper()
 	pre := h.Path("pre-restore-20261227-120000")
 	if err := os.Mkdir(pre, 0o700); err != nil {
 		t.Fatal(err)
@@ -326,6 +320,34 @@ func TestServeAfterAnInterruptedRestore(t *testing.T) {
 		[]byte(`{"pre":"pre-restore-20261227-120000","items":["data","keys","certs","`+home.ConfigName+`"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return pre
+}
+
+// TestCommandAfterAnInterruptedRestore: the same for the other commands, which
+// called the home no installation and advised to make a new one.
+func TestCommandAfterAnInterruptedRestore(t *testing.T) {
+	lcIsolateHost(t)
+	h, _ := lcInitTestHome(t)
+	interruptRestore(t, h)
+	if r := lcRun(t, "", "status", "--home", h.Dir()); r.code != 0 || !strings.Contains(r.err, "a restore was interrupted") {
+		t.Errorf("status: exit %d\n%s", r.code, r.err)
+	}
+	if !h.Exists() {
+		t.Error("the configuration was not put back")
+	}
+}
+
+// TestServeAfterAnInterruptedRestore: a restore was cut short after it had
+// moved the whole installation away, its configuration included. The next
+// start puts it back and serves it; before, there was no home any more, or,
+// with --init-if-missing, a new and empty one.
+func TestServeAfterAnInterruptedRestore(t *testing.T) {
+	h, _ := lcInitTestHome(t)
+	key, err := os.ReadFile(h.KeysFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pre := interruptRestore(t, h)
 	if h.Exists() {
 		t.Fatal("the configuration is still there")
 	}

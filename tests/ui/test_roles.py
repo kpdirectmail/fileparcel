@@ -267,8 +267,12 @@ def test_role_group_membership(new_page, server, admin_state, finance, request, 
     pick_files(page, lambda: page.get_by_role("button", name=SEL["upload_button"], exact=True).click(), [report])
     start_upload(page)
     expect(page.get_by_text(report.name, exact=True).first).to_be_visible(timeout=30000)
-    listed = finance.holder.api.ok("GET", f"/api/v1/nodes/{root}/children")
-    items = listed["items"] if isinstance(listed, dict) else listed
+    for _ in range(50):  # the name shows in the upload panel first
+        listed = finance.holder.api.ok("GET", f"/api/v1/nodes/{root}/children")
+        items = listed["items"] if isinstance(listed, dict) else listed
+        if items:
+            break
+        page.wait_for_timeout(200)
     assert any(n["name"] == report.name for n in items), f"{report.name} is not in the team folder: {items}"
     shot(page, request, "team-folder")
     watch.assert_clean()
@@ -283,6 +287,7 @@ def test_role_group_membership(new_page, server, admin_state, finance, request, 
     expect(member.get_by_text(f"Role: {finance.role['name']}", exact=True)).to_be_visible()
     expect(member.get_by_role("button", name=f"Remove {finance.holder.username} from the group")).to_be_disabled()
     shot(admin, request, "group")
+    admin.wait_for_load_state("networkidle")  # Firefox reports scripts that the next page cuts off as errors
     admin.goto(f"/admin/users?role_id={finance.role['id']}")
     expect(admin.locator("tbody tr")).to_have_count(1)
     expect(admin.locator("tbody tr").first).to_contain_text(finance.holder.username)

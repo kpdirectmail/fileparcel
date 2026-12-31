@@ -99,6 +99,21 @@ const (
 	keyDenyCIDRs  = "network.deny_cidrs"
 )
 
+// Client certificate requirement (registered by certs); see clientCertGuard.
+const (
+	keyMTLSMode  = "mtls.mode"
+	mtlsRequired = "required"
+)
+
+// keyBind lists the listen addresses (registered by settings); see bindGuard.
+const keyBind = "server.bind"
+
+// Backup encryption (registered by backup); see backupWarnings.
+const (
+	keyBackupEncryption = "backup.encryption"
+	keyBackupPassphrase = "backup.passphrase"
+)
+
 // Passkey setting keys (registered by auth, mdns and settings); see
 // passkeyGuard: the WebAuthn switch and the settings that decide the RP ID.
 const (

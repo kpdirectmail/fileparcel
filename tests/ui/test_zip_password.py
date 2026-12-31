@@ -29,6 +29,7 @@ import zipfile
 
 import pytest
 from conftest import (
+    ENGINE,
     MOBILE_DEVICES,
     SEL,
     TAP_TARGETS_JS,
@@ -301,7 +302,8 @@ def test_zip_password_upload(new_page, server, zipper, request, tmp_path):
     """Rules, Enter to the confirmation, the generator and its saved tick; the result is a real AES-256 archive."""
     _, _, _, state = zipper
     page, watch = new_page(storage_state=state)
-    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=server.base)
+    if ENGINE == "chromium":  # the only one with these permissions
+        page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=server.base)
     goto_files(page)
     notes = tmp_path / "notes.txt"
     notes.write_bytes(b"Quarterly numbers, very compressible. " * 400)
@@ -349,7 +351,8 @@ def test_zip_password_upload(new_page, server, zipper, request, tmp_path):
     dlg.get_by_role("button", name="Copy password").click()
     expect(page.get_by_text("Password copied to clipboard").first).to_be_visible()
     expect(saved).to_be_checked()
-    assert page.evaluate("() => navigator.clipboard.readText()") == secret
+    if ENGINE == "chromium":
+        assert page.evaluate("() => navigator.clipboard.readText()") == secret
     shot(page, request, "dialog")
 
     submit(dlg)

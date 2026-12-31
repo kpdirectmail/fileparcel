@@ -297,3 +297,21 @@ func TestDeleteRemovesStagingAndRetries(t *testing.T) {
 	}
 	errIs(t, ts.Delete(ctx, ""), core.ErrNotFound, "empty id")
 }
+
+// TestGCWithALostDatabase: the database is gone, or on a disk that is not
+// mounted, and an empty one was made in its place. Every stored file counted
+// as garbage and was deleted.
+func TestGCWithALostDatabase(t *testing.T) {
+	ts := newStore(t)
+	b := ts.putStream(t, []byte("x"))
+	_, rel, _ := blobPaths(b.ID)
+	ts.exec(t, `DELETE FROM blobs`)
+	ts.exec(t, `DELETE FROM keyring`)
+	ts.clock.advance(100 * time.Hour)
+	if n, _, err := ts.GC(ctx, time.Hour); n != 0 || !errors.Is(err, core.ErrPrecondition) {
+		t.Errorf("removed %d, error %v", n, err)
+	}
+	if _, err := ts.root.Stat(rel); err != nil {
+		t.Errorf("the stored file: %v", err)
+	}
+}
