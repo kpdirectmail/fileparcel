@@ -27,6 +27,7 @@ All three are shipped in every release (`docs/`) and copied into the installatio
 - [Quick start](#quick-start)
 - [Installation](#installation)
 - [Using FileParcel](#using-fileparcel)
+  - [The home screen](#the-home-screen)
   - [Files and folders](#files-and-folders)
   - [Upload files and folders](#upload-files-and-folders)
   - [Password-protecting the .zip](#password-protecting-the-zip)
@@ -53,6 +54,8 @@ All three are shipped in every release (`docs/`) and copied into the installatio
   - [Open other people's files as an administrator](#open-other-peoples-files-as-an-administrator)
   - [Confirming your identity (step-up)](#confirming-your-identity-step-up)
   - [The admin settings pages](#the-admin-settings-pages)
+  - [Set up the home screen](#set-up-the-home-screen)
+  - [Switch messages on or off](#switch-messages-on-or-off)
   - [Send e-mail (invitations and notifications)](#send-e-mail-invitations-and-notifications)
 - [Network, VPNs and the access policy](#network-vpns-and-the-access-policy)
   - [Access over a VPN](#access-over-a-vpn)
@@ -225,6 +228,21 @@ desktops, tablets and phones. Everything described here can also be done on the 
 `fileparcel share …` for links, `fileparcel request …` for file requests; see
 [Files & sharing](COMMANDS.md#files--sharing) and [access](COMMANDS.md#access--give-users-groups-or-roles-access-to-folders)
 in the command guide).
+
+### The home screen
+
+**Home** is the first page after you sign in:
+
+- **Announcements**: the newest ones, unread and important ones first.
+- **Notifications**: files that came in through your links and file requests, what others shared with you, unread messages,
+  wrong passwords for your links, and changes to your account such as a new passkey or a password an administrator set.
+  It also says when your storage is nearly full. Administrators see the warnings about the server.
+- **Functions**: a button for everything you can use, such as *Upload files*, *My files* and your team folders.
+
+**Clear all** removes the events from the list. Unread messages, a full storage and warnings stay until they are dealt with.
+Events are listed for 30 days.
+
+An administrator decides what the page shows ([Set up the home screen](#set-up-the-home-screen)), so yours can look different.
 
 ### Files and folders
 
@@ -658,7 +676,7 @@ On the server: `fileparcel announcement create "Maintenance on Sunday" "From 10 
 ### Use it on phones and tablets, or as an app
 
 The web app adapts to the screen: a sidebar on desktops, an icon rail on tablets, and on phones a bottom
-tab bar (Files, Shared, the ⊕ upload button, Messages, More), bottom sheets for actions and large touch
+tab bar (Home, Files, the ⊕ upload button, Messages, More), bottom sheets for actions and large touch
 targets. On phones, long-press an item for its actions.
 
 FileParcel can be **installed as an app** (PWA): Chrome/Edge/Android → *Install app* / *Add to home
@@ -677,7 +695,7 @@ Press `?` to see all shortcuts.
 | `?` | Show the keyboard shortcuts |
 | `u` | Upload files |
 | Shift+N | New folder |
-| `g` then `f` / `s` / `m` / `n` / `l` / `r` / `*` / `t` / `p` / `a` | Go to My files / Shared with me / Messages / Announcements / My links / Recent / Starred / Trash / Settings / Admin |
+| `g` then `h` / `f` / `s` / `m` / `n` / `l` / `r` / `*` / `t` / `p` / `a` | Go to Home / My files / Shared with me / Messages / Announcements / My links / Recent / Starred / Trash / Settings / Admin |
 | `v` | Switch between list and grid |
 | `i` | Show or hide the details panel |
 | Alt+↑, Backspace | Parent folder (*Shared with me* from the top of a folder shared with you) |
@@ -1164,6 +1182,7 @@ authenticator app, or resetting their two-factor authentication, avoids the ques
 | Section | What it controls |
 |---|---|
 | General | Instance name, accent colour, default theme and view, sign-in message |
+| Home screen | Whether there is one, its title, text, blocks and functions; messages on or off ([below](#set-up-the-home-screen)) |
 | Sign-in & security | Password length, 2FA requirement, passkeys, session lifetimes, lockout, step-up window, admin file access |
 | Sharing | Share links, file requests, password requirement, expiry limits, guest sharing |
 | Messages | Messages on or off, the public chat, after how many days messages are deleted |
@@ -1186,6 +1205,33 @@ Every setting, its default and its meaning is listed in the
 [Configuration reference](#runtime-settings). The same settings are available on the command line:
 `fileparcel config list`, `fileparcel config get auth.require_2fa`,
 `fileparcel config set storage.trash_days 60`, `fileparcel config unset storage.trash_days`.
+
+### Set up the home screen
+
+Admin → Settings → **Home screen**, or **Customize** on the home screen itself. It looks the same for everybody, with each
+person's own things in it, and open pages follow at once.
+
+| Setting | What it does |
+|---|---|
+| Home screen | Off: people start in *My files*, guests in *Shared with me* |
+| Title | Replaces *Welcome, …* |
+| Text under the title | For everybody who signs in, for example who to ask for help |
+| Blocks | Tick what is shown, and use the arrows for the order. Besides the three of the beginning there are *Recent files*, *Starred* and *Storage* |
+| Functions | The same for the buttons of the *Functions* block |
+
+A button appears only for people who may use the function. Leaving one out does not forbid it: it stays in the menu. What
+people may do is decided by their [role](#roles-and-permissions).
+
+On the server: `fileparcel config set home.title "The harbour office"`, and for a list
+`fileparcel config set home.sections '["functions","announcements"]'`.
+
+### Switch messages on or off
+
+Admin → Settings → **Home screen** or **Messages** → *Messages*, or `fileparcel config set messages.enabled false`.
+
+When messages are off, nobody can read or write any, the public chat included. They disappear from the menu and the home screen
+of everybody, also on pages that are open. Nothing is deleted: when you switch them on again, all conversations are there.
+Announcements keep working. To switch off only the public chat, use `messages.public_chat`.
 
 ### Send e-mail (invitations and notifications)
 
@@ -2216,6 +2262,16 @@ sections (Admin → Settings → *section*).
 | `ui.default_view` | `list` | **Default file view.** Initial layout of folder listings for users who have not chosen one. One of: `list`, `grid`. |
 | `maintenance.enabled` | `false` | **Maintenance mode.** Keep users out while you work on the server: the web UI shows a notice and requests for files, shares and uploads are answered with 503. Administrators (and roles allowed to operate the server), this server's own CLI, signing in and every user's own account settings (profile, password, two-factor, sessions, tokens) keep working; invitations cannot be accepted until it is switched off again. |
 | `maintenance.message` | `""` | **Maintenance notice.** Text shown while maintenance mode is on (plain text; a default is used when empty). |
+
+#### Home screen
+
+| Key | Default | Description |
+|---|---|---|
+| `home.enabled` | `true` | **Home screen.** The first page after signing in. When it is off, people start in their files. |
+| `home.title` | `""` | **Title.** Shown at the top. Leave empty to greet each person by name. |
+| `home.message` | `""` | **Text under the title.** Plain text for everybody who signs in, for example who to ask for help. Web addresses become links. |
+| `home.sections` | `["announcements", "notifications", "functions"]` | **Blocks.** What the home screen shows, in this order. Any of: `announcements`, `notifications`, `functions`, `recent`, `starred`, `storage`. List. |
+| `home.functions` | `["upload", "files", "teams", "shared", "messages", "announcements", "links", "requests", "recent", "starred", "trash", "activity", "settings", "admin"]` | **Functions.** The tiles of the functions block, in this order. People only see what their role and the server allow. Any of: `upload`, `files`, `teams`, `shared`, `messages`, `announcements`, `links`, `requests`, `recent`, `starred`, `trash`, `activity`, `settings`, `admin`. List. |
 
 #### Network
 

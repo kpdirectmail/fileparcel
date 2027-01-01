@@ -29,6 +29,7 @@ import { toast } from '../../components/toast.js';
 import { setInstanceName } from '../../nav.js';
 import { forbidden, pathAllowed } from '../../routes.js';
 import { settingsForm } from '../../components/settings-form.js';
+import { SECTIONS as HOME_SECTIONS, FUNCTIONS as HOME_FUNCTIONS } from '../../components/home-parts.js';
 import { emptyState } from '../../components/empty-state.js';
 import { skeleton } from '../../components/progress.js';
 import { adminHeader, errorPanel, alertEl, restartBanner, onEvents, debounce } from './common.js';
@@ -37,12 +38,15 @@ export const title = 'Settings';
 
 /** Display names, icons and order for known sections (§11.2); unknown sections are appended alphabetically. */
 const SECTIONS = /** @type {[string, string, string][]} */ ([
-  ['general', 'General', 'sliders'], ['auth', 'Sign-in & security', 'shield'], ['sharing', 'Sharing', 'link'], ['messages', 'Messages', 'message'], ['storage', 'Storage', 'hard-drive'],
+  ['general', 'General', 'sliders'], ['home', 'Home screen', 'home'], ['auth', 'Sign-in & security', 'shield'], ['sharing', 'Sharing', 'link'], ['messages', 'Messages', 'message'], ['storage', 'Storage', 'hard-drive'],
   ['network', 'Network', 'network'], ['mdns', 'Local name (mDNS)', 'radio'], ['tls', 'TLS', 'lock'], ['acme', 'ACME certificates', 'certificate'],
   ['tailscale', 'Tailscale', 'tailscale'], ['funnel', 'Tailscale Funnel', 'globe'], ['mtls', 'Client certificates', 'certificate'],
   ['ratelimit', 'Rate limits', 'gauge'], ['keys', 'Encryption', 'key'], ['backup', 'Backups', 'archive'], ['email', 'Email', 'mail'],
   ['audit', 'Audit', 'scroll'], ['server', 'Server', 'server'],
 ]);
+
+/** How the words of some settings are shown. */
+const WORDS = { 'home.sections': HOME_SECTIONS, 'home.functions': HOME_FUNCTIONS };
 
 /** Keys managed on another page (never shown in the generic form). */
 const MANAGED_ELSEWHERE = new Set(['network.access_mode', 'network.allow_cidrs', 'network.deny_cidrs']);
@@ -87,6 +91,8 @@ function sectionPanel(section) {
       return alertEl('warning', 'Careful with the passkey server name', 'Changing the WebAuthn RP ID makes every existing passkey stop working. Users can still sign in with their password and authenticator app.');
     case 'server':
       return alertEl('info', 'Stored in fileparcel.toml', 'These values live in the bootstrap configuration file. Ports, bind addresses and the public URL take effect after a restart. Without an mDNS name, the server name is also the local name and so the passkey domain: renaming it makes existing passkeys stop working, and the new <name>.local is announced at once — the certificate keeps the old name until the restart, after which the old <name>.local address stops working.');
+    case 'home':
+      return alertEl('info', 'Everybody’s first page', 'Each person sees their own notifications, and only the functions their role and the server allow.', link('/home', 'Open it', 'home'));
     case 'messages':
       return alertEl('info', 'What the server can read', 'Messages between people and in groups are encrypted in the browser: nobody else can read them, you neither. The public chat and announcements are encrypted on the disk, and the server can read them.');
     case 'storage':
@@ -210,6 +216,7 @@ export async function mount(root, ctx) {
       ? h('div', { class: 'card' }, settingsForm({
         section,
         keys,
+        words: WORDS,
         onSaved: (res, changes) => {
           const rr = Array.isArray(res?.restart_required) ? res.restart_required : [];
           if (rr.length) replace(restartSlot, restartBanner(rr) || '');
@@ -222,7 +229,11 @@ export async function mount(root, ctx) {
           refreshRestart();
         },
       }))
-      : h('p', { class: 'muted', text: 'Everything in this section is managed on its own page.' }));
+      : h('p', { class: 'muted', text: 'Everything in this section is managed on its own page.' }),
+    // the other big choice about what people find here
+    section === 'home' && catalog.some((s) => s.key === 'messages.enabled')
+      ? h('div', { class: 'card' }, settingsForm({ section: 'messages', keys: ['messages.enabled'] }))
+      : null);
 
   const refresh = debounce(refreshRestart, 500);
   const off = onEvents(['settings.changed'], refresh);

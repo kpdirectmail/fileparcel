@@ -22,8 +22,9 @@ everything can also be done from the command line.
 - **A place for everyone**: a public workspace all accounts are in, with view, edit or manage access per role.
 - **Sharing**: with people, groups and roles, or with a link that has a password, an end date and a QR code.
 - **File requests**: people without an account can upload files to you.
+- **Home screen**: announcements, notifications and everything you can use on one page, set up by the administrator.
 - **Messages**: write to each other, in your groups and in a public chat. Messages between people and in groups are
-  end-to-end encrypted, so not even the administrator can read them.
+  end-to-end encrypted, so not even the administrator can read them. They can be switched off for the whole server.
 - **Announcements**: tell everyone or a group something.
 - **Roles and permissions**: the built-in Owner, Admin, Member and Guest roles, plus roles of your own, for
   example a helpdesk that may reset passwords, with access to folders and groups.
@@ -51,11 +52,11 @@ FileParcel runs on Linux (64-bit PC, 64-bit ARM and ARMv7, including the Raspber
 macOS (Intel and Apple silicon); on Windows, use Docker Desktop or WSL 2.
 
 From the [latest release](https://github.com/kpdirectmail/fileparcel/releases/latest), download
-`fileparcel-v11.zip` and its checksum file `fileparcel-v11.zip.sha256` into one folder, then:
+`fileparcel-v12.zip` and its checksum file `fileparcel-v12.zip.sha256` into one folder, then:
 
 ```sh
-sha256sum -c fileparcel-v11.zip.sha256    # check the download (macOS: shasum -a 256 -c fileparcel-v11.zip.sha256)
-unzip fileparcel-v11.zip && cd fileparcel-v11
+sha256sum -c fileparcel-v12.zip.sha256    # check the download (macOS: shasum -a 256 -c fileparcel-v12.zip.sha256)
+unzip fileparcel-v12.zip && cd fileparcel-v12
 ./install.sh                             # asks a few questions; ./install.sh -y takes all the defaults
 ```
 

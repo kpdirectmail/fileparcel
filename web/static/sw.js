@@ -25,6 +25,7 @@ const STATIC_CACHE = `fp-static-${BUILD}`;
 const PRECACHE = [
   'css/app.css', 'css/reset.css', 'css/tokens.css', 'css/base.css', 'css/layout.css', 'css/components.css', 'css/utilities.css',
   'css/pages/files.css', 'css/pages/auth.css', 'css/pages/share.css', 'css/pages/settings.css', 'css/pages/admin.css',
+  'css/pages/home.css',
   'js/app.js', 'js/routes.js', 'js/nav.js',
   'js/core/dom.js', 'js/core/api.js', 'js/core/router.js', 'js/core/store.js', 'js/core/format.js', 'js/core/keys.js',
   'js/components/index.js', 'icons/sprite.svg', 'icons/logo.svg',

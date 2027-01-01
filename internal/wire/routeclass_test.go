@@ -56,7 +56,7 @@ var routeClasses = map[routeClass][]string{
 		"PATCH /api/v1/chat/identity", "POST /api/v1/chat/identity/unlock", "GET /api/v1/chat/conversations/{id}",
 		"PATCH /api/v1/chat/conversations/{id}", "POST /api/v1/chat/conversations/{id}/epochs",
 		"GET /api/v1/chat/conversations/{id}/messages", "POST /api/v1/chat/conversations/{id}/messages",
-		"DELETE /api/v1/chat/messages/{id}",
+		"DELETE /api/v1/chat/messages/{id}", "GET /api/v1/home",
 	},
 	forStepUp: {
 		"POST /api/v1/me/passkeys/begin", "POST /api/v1/me/passkeys/finish", "DELETE /api/v1/me/passkeys/{id}",

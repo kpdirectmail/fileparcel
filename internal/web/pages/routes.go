@@ -22,7 +22,7 @@ import (
 // SPARoutes are the app-shell routes (DESIGN §13.2); SPASubtrees also match
 // every path below them.
 var (
-	SPARoutes   = []string{"/files", "/shared", "/messages", "/announcements", "/links", "/requests", "/starred", "/recent", "/trash", "/activity", "/search", "/settings", "/admin"}
+	SPARoutes   = []string{"/home", "/files", "/shared", "/messages", "/announcements", "/links", "/requests", "/starred", "/recent", "/trash", "/activity", "/search", "/settings", "/admin"}
 	SPASubtrees = []string{"/files/*", "/messages/*", "/settings/*", "/admin/*"}
 )
 
@@ -79,10 +79,10 @@ func signedIn(p *core.Principal) bool {
 }
 
 // root redirects "/" to /unlock (keys locked), /setup (no users), /login
-// (not signed in) or /files.
+// (not signed in) or the page the account starts on (landing).
 func root(d *app.Deps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		target := "/files"
+		target := landing(d, mw.Principal(r))
 		switch {
 		case keysState(d) == core.KeyStateLocked:
 			target = "/unlock"
@@ -119,7 +119,7 @@ func login(d *app.Deps) http.HandlerFunc {
 			return
 		}
 		if signedIn(mw.Principal(r)) {
-			redirect(w, r, SafeNext(r.URL.Query().Get("next"), "/files"))
+			redirect(w, r, SafeNext(r.URL.Query().Get("next"), landing(d, mw.Principal(r))))
 			return
 		}
 		Render(w, r, "login", map[string]any{"setup_needed": needed})

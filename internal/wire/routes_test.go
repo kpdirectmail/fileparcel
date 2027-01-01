@@ -107,6 +107,9 @@ var designRoutes = []string{
 	"GET /api/v1/announcements", "POST /api/v1/announcements", "POST /api/v1/announcements/read",
 	"PATCH /api/v1/announcements/{id}", "DELETE /api/v1/announcements/{id}",
 
+	// homeapi
+	"GET /api/v1/home",
+
 	// securityapi (F)
 	"GET /api/v1/admin/certs", "POST /api/v1/admin/certs/renew", "POST /api/v1/admin/certs/ca/regenerate",
 	"PUT /api/v1/admin/certs/custom", "DELETE /api/v1/admin/certs/custom",
@@ -146,7 +149,7 @@ var designRoutes = []string{
 	"GET /api/v1/jobs/{id}", "GET /api/v1/events",
 
 	// pages / static (I)
-	"GET /", "GET /files", "GET /files/*", "GET /shared", "GET /messages", "GET /messages/*", "GET /announcements", "GET /links", "GET /requests",
+	"GET /", "GET /home", "GET /files", "GET /files/*", "GET /shared", "GET /messages", "GET /messages/*", "GET /announcements", "GET /links", "GET /requests",
 	"GET /starred", "GET /recent", "GET /trash", "GET /activity", "GET /search",
 	"GET /settings", "GET /settings/*", "GET /admin", "GET /admin/*",
 	"GET /login", "GET /invite/{token}", "GET /setup", "GET /unlock", "GET /trust",
@@ -315,6 +318,10 @@ func TestSettingsCatalogMatchesDesign(t *testing.T) {
 		"sharing.max_expiry_days": `0`, "sharing.default_expiry_days": `7`,
 		"sharing.requests_enabled": `true`, "sharing.allow_guests_share": `false`,
 		"sharing.access_log_days": `365`,
+		// home (homepage)
+		"home.enabled": `true`, "home.title": `""`, "home.message": `""`,
+		"home.sections":  `["announcements","notifications","functions"]`,
+		"home.functions": `["upload","files","teams","shared","messages","announcements","links","requests","recent","starred","trash","activity","settings","admin"]`,
 		// messages (chat)
 		"messages.enabled": `true`, "messages.public_chat": `true`, "messages.retention_days": `0`,
 		// keys (A)

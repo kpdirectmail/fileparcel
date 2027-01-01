@@ -23,6 +23,7 @@ const SETTINGS_PERMS = ['settings.manage', 'network.manage', 'certs.manage', 'sy
 /** @type {AppRoute[]} */
 export const routes = [
   // ---- workspace ----
+  { path: '/home', nav: 'home', title: 'Home', load: () => import('./pages/home.js') },
   { path: '/files', nav: 'files', title: 'My files', load: () => import('./pages/files.js') },
   { path: '/files/:nodeId', nav: 'files', title: 'Files', load: () => import('./pages/files.js') },
   { path: '/shared', nav: 'shared', title: 'Shared with me', load: () => import('./pages/shared.js') },

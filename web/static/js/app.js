@@ -57,7 +57,7 @@ import { register } from './core/keys.js';
 import { spaces as loadSpaces } from './core/nodes.js';
 import { routes, forbidden, routeAllowed } from './routes.js';
 import { startInbox } from './chat/state.js';
-import { renderShell, openCommandPalette, triggerUpload, dispatchUpload, canUpload, adminItems } from './nav.js';
+import { renderShell, openCommandPalette, triggerUpload, dispatchUpload, canUpload, adminItems, navItem } from './nav.js';
 import { toast } from './components/toast.js';
 import { showShortcuts } from './components/palette.js';
 
@@ -176,8 +176,14 @@ function wireServerEvents(/** @type {ReturnType<typeof renderShell>} */ shell) {
       const link = /** @type {HTMLLinkElement | null} */ (qs('link[href^="/theme.css"]'));
       if (link) link.href = `/theme.css?t=${Date.now()}`;
     }
-    // features.maintenance (the maintenance banner, accountBanners)
-    if (keys.includes('maintenance.enabled')) refreshMe();
+    // everything else may turn a feature on or off (GET /me, pages.Features): messages, the home screen, maintenance…
+    if (keys.some((k) => !String(k).startsWith('ui.'))) refreshMe();
+  });
+  // Without the stream a change may have been missed: after the first time it opens, it was away.
+  let opened = false;
+  events.on('sse.open', () => {
+    if (opened) refreshMe();
+    opened = true;
   });
   // a group got another name or other members: its folder comes, goes or is called differently
   events.on('chat.changed', (d) => { if (d?.kind === 'members') events.emit('spaces.changed', {}); });
@@ -206,6 +212,31 @@ function wireServerEvents(/** @type {ReturnType<typeof renderShell>} */ shell) {
     offlineToast?.close();
     offlineToast = null;
     toast.success('Back online', { timeout: 2500 });
+  });
+}
+
+/** Pages that exist only with a feature: features key → navigation id. */
+const FEATURE_PAGES = { home: 'home', messages: 'messages' };
+
+/**
+ * Features follow the session: what reads the boot data sees them too, and a page that is on screen while an
+ * administrator switches it on or off is mounted again (it says so, or leaves).
+ */
+function followFeatures() {
+  /** @type {Record<string, boolean>} */
+  let before = { ...(boot().features || {}) };
+  effect(() => {
+    const now = /** @type {any} */ (session.value)?.features;
+    if (!now) return;
+    const was = before;
+    before = { ...before, ...now };
+    Object.assign(boot().features ||= {}, now);
+    untracked(() => {
+      const nav = /** @type {any} */ (current().route)?.nav;
+      for (const [feature, page] of Object.entries(FEATURE_PAGES)) {
+        if (nav === page && (was[feature] !== false) !== (before[feature] !== false)) reload();
+      }
+    });
   });
 }
 
@@ -256,10 +287,11 @@ function registerShortcuts() {
   register('?', showShortcuts, { description: 'Show keyboard shortcuts', group: 'General' });
   register('u', () => triggerUpload('files'), { description: 'Upload files', group: 'Files', when: () => canUpload.peek() });
   register('shift+n', () => triggerUpload('new-folder'), { description: 'New folder', group: 'Files', when: () => canUpload.peek() });
-  const go = /** @type {[string, string, string][]} */ ([
+  const go = /** @type {[string, string, string, (() => boolean)?][]} */ ([
+    ['g h', '/home', 'Go to Home', () => !!navItem('home')],
     ['g f', '/files', 'Go to My files'],
     ['g s', '/shared', 'Go to Shared with me'],
-    ['g m', '/messages', 'Go to Messages'],
+    ['g m', '/messages', 'Go to Messages', () => !!navItem('messages')],
     ['g n', '/announcements', 'Go to Announcements'],
     ['g l', '/links', 'Go to My links'],
     ['g r', '/recent', 'Go to Recent'],
@@ -267,7 +299,7 @@ function registerShortcuts() {
     ['g t', '/trash', 'Go to Trash'],
     ['g p', '/settings/profile', 'Go to Settings'],
   ]);
-  for (const [combo, path, label] of go) register(combo, () => navigate(path), { description: label, group: 'Navigation' });
+  for (const [combo, path, label, when] of go) register(combo, () => navigate(path), { description: label, group: 'Navigation', when });
   // the first admin page this account may open (the Dashboard, or "Your admin areas" for a delegate)
   register('g a', () => navigate(adminItems()[0]?.href || '/admin'), { description: 'Go to Admin', group: 'Navigation', when: () => isStaff() });
 }
@@ -452,6 +484,7 @@ async function main() {
   session.value = me;
   applyAppearance();
 
+  followFeatures(); // before the shell, which reads them
   const shell = renderShell(root);
   wireServerEvents(shell);
   registerShortcuts();

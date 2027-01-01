@@ -87,9 +87,9 @@ export function authCard(opts) {
  * resolves to the same origin with the pathname "//evil.example", which a browser reads as protocol-relative once
  * it is returned as a bare path. Such pathnames are rejected, and the result is the absolute same-origin URL, so
  * it can never be read relative to anything else.
- * @param {string} [fallback]
+ * @param {string} [fallback] "/": the server knows where the account starts
  */
-export function nextPath(fallback = '/files') {
+export function nextPath(fallback = '/') {
   const n = new URLSearchParams(location.search).get('next') || '';
   if (!n.startsWith('/')) return fallback;
   /** @type {URL} */

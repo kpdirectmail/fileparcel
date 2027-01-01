@@ -14,6 +14,7 @@ import (
 	"fileparcel/internal/web/authapi"
 	"fileparcel/internal/web/chatapi"
 	"fileparcel/internal/web/filesapi"
+	"fileparcel/internal/web/homeapi"
 	"fileparcel/internal/web/httpx"
 	"fileparcel/internal/web/meapi"
 	"fileparcel/internal/web/mw"
@@ -36,7 +37,7 @@ import (
 //	         → per-route guards (in the modules)
 //
 // Module order: authapi, meapi, usersapi, filesapi, uploadapi, sharesapi,
-// chatapi, securityapi, settingsapi, opsapi; then the root mounts of sharesapi and
+// chatapi, homeapi, securityapi, settingsapi, opsapi; then the root mounts of sharesapi and
 // securityapi; pages and static last (SPA routes and the 404 page).
 //
 // HEAD: chi does not route HEAD to GET handlers by itself, so
@@ -85,6 +86,7 @@ func NewRouter(d *app.Deps) http.Handler {
 	uploadapi.Mount(api, d)
 	sharesapi.Mount(api, d)
 	chatapi.Mount(api, d)
+	homeapi.Mount(api, d)
 	securityapi.Mount(api, d)
 	settingsapi.Mount(api, d)
 	opsapi.Mount(api, d)

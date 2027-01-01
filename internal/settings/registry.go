@@ -70,9 +70,9 @@ const (
 type Def struct {
 	// Key is "section.name" (lowercase, dotted), e.g. "storage.trash_days".
 	Key string
-	// Section groups settings in the UI (general, network, mdns, tls, acme,
-	// tailscale, funnel, mtls, auth, ratelimit, storage, sharing, keys,
-	// backup, email, audit, server). See SectionOrder.
+	// Section groups settings in the UI (general, home, network, mdns, tls,
+	// acme, tailscale, funnel, mtls, auth, ratelimit, storage, sharing,
+	// messages, keys, backup, email, audit, server). See SectionOrder.
 	Section string
 	// Order sorts settings within a section (ascending).
 	Order int
@@ -86,7 +86,8 @@ type Def struct {
 	Restart bool
 	// Secret values are sealed at rest and masked in the catalog/audit.
 	Secret bool
-	// Enum lists the allowed values of TypeEnum.
+	// Enum lists the allowed values of TypeEnum. With TypeStrings it makes the
+	// setting an ordered choice: each entry one of Enum, none twice.
 	Enum []string
 	// Label and Description are shown in the admin UI.
 	Label, Description string
@@ -107,7 +108,7 @@ type Def struct {
 
 // SectionOrder is the UI order of sections; unknown sections sort after these.
 var SectionOrder = []string{
-	"general", "network", "mdns", "tls", "acme", "tailscale", "funnel", "mtls", "auth", "ratelimit",
+	"general", "home", "network", "mdns", "tls", "acme", "tailscale", "funnel", "mtls", "auth", "ratelimit",
 	"storage", "sharing", "messages", "keys", "backup", "email", "audit", "server",
 }
 
@@ -320,7 +321,19 @@ func (d Def) decode(raw json.RawMessage) (any, error) {
 	case TypeString, TypeSecret:
 		return str()
 	case TypeStrings:
-		return list()
+		l, err := list()
+		if err != nil || len(d.Enum) == 0 {
+			return l, err
+		}
+		for i, v := range l {
+			switch {
+			case !slices.Contains(d.Enum, v):
+				return nil, fmt.Errorf("%q is not one of: %s", v, strings.Join(d.Enum, ", "))
+			case slices.Contains(l[:i], v):
+				return nil, fmt.Errorf("%q is listed twice", v)
+			}
+		}
+		return l, nil
 	case TypeDuration:
 		s, err := str()
 		if err != nil {

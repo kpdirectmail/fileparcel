@@ -87,7 +87,7 @@ import sys
 # Section titles as in Admin -> Settings: the SECTIONS labels of
 # web/static/js/pages/admin/settings.js (tests/docs checks the two agree).
 TITLES = {
-    "general": "General", "network": "Network", "mdns": "Local name (mDNS)", "tls": "TLS",
+    "general": "General", "home": "Home screen", "network": "Network", "mdns": "Local name (mDNS)", "tls": "TLS",
     "acme": "ACME certificates", "tailscale": "Tailscale", "funnel": "Tailscale Funnel", "mtls": "Client certificates",
     "auth": "Sign-in & security", "ratelimit": "Rate limits", "storage": "Storage", "sharing": "Sharing", "messages": "Messages",
     "keys": "Encryption", "backup": "Backups", "email": "Email", "audit": "Audit",
@@ -119,7 +119,7 @@ def row(s):
         parts.append(desc if desc.endswith((".", ")", "!", "?")) else desc + ".")
     kind = s.get("type")
     if s.get("enum"):
-        parts.append("One of: " + ", ".join("`" + e + "`" for e in s["enum"]) + ".")
+        parts.append(("Any of: " if kind == "strings" else "One of: ") + ", ".join("`" + e + "`" for e in s["enum"]) + ".")
     if kind == "int" and s.get("min") is not None and s.get("max") is not None:
         parts.append("Range %d–%d." % (s["min"], s["max"]))
     parts.append({"strings": "List.", "cidrs": "List of CIDRs/IPs.",

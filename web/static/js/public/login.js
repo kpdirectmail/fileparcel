@@ -65,7 +65,7 @@ async function start() {
         renderMFA(methodsFromStatus(me.mfa, !!(state.passkeys ?? b.features.passkeys)), state);
         return;
       }
-      location.replace(nextPath((me?.user?.role || b.user.role) === 'guest' ? '/shared' : '/files'));
+      location.replace(nextPath());
       return;
     } catch { /* stale cookie: sign in again */ }
   }
@@ -130,7 +130,7 @@ function finish(res) {
   if (res && typeof res.csrf === 'string') setCsrf(res.csrf);
   if (res?.must_change_password || res?.user?.must_change_password) location.assign('/settings/security?must_change=1');
   else if (res?.enroll_required) location.assign('/settings/security?enroll=1');
-  else location.assign(nextPath(res?.user?.role === 'guest' ? '/shared' : '/files')); // guests have no "My files"
+  else location.assign(nextPath());
 }
 
 /**

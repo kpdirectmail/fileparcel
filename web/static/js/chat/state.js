@@ -15,6 +15,9 @@ export const chatState = signal(null);
 /** GET /announcements (core.AnnouncementList, the first page). @type {import('../core/store.js').Signal<any>} */
 export const announcements = signal(null);
 
+/** The page shows the unread important announcements itself (the home screen): no banner then. */
+export const newsOnPage = signal(false);
+
 /** Unread messages, without muted conversations. */
 export const unreadMessages = computed(() => Number(chatState.value?.unread) || 0);
 /** Unread announcements. */
@@ -74,7 +77,7 @@ export async function readAnnouncements(ids) {
 }
 
 /**
- * Keeps both up to date and shows unread important announcements above the page (not on the announcements page).
+ * Keeps both up to date and shows unread important announcements above the page (not where the page shows them).
  * @param {HTMLElement} banners
  */
 export function startInbox(banners) {
@@ -89,15 +92,23 @@ export function startInbox(banners) {
       quietly(refreshAnnouncements());
     });
   }
+  // messages.enabled reaches the app with GET /me (app.js), which the session then holds
+  let on = messagesOn();
+  effect(() => {
+    session.value;
+    if (messagesOn() === on) return;
+    on = !on;
+    quietly(refreshChat());
+  });
   events.on('settings.changed', (d) => {
-    if (Array.isArray(d?.keys) && d.keys.some((/** @type {string} */ k) => k.startsWith('messages.'))) quietly(refreshChat());
+    if (Array.isArray(d?.keys) && d.keys.includes('messages.public_chat')) quietly(refreshChat());
   });
 
   const box = h('div', { class: 'stack-sm', hidden: true });
   banners.appendChild(box);
   effect(() => {
     const list = (announcements.value?.items || []).filter((/** @type {any} */ a) => a.important && !a.read);
-    box.hidden = !list.length || route.value.path === '/announcements';
+    box.hidden = !list.length || route.value.path === '/announcements' || newsOnPage.value;
     box.replaceChildren(...list.slice(0, 2).map((/** @type {any} */ a) => h('div', { class: 'alert alert--warning', attrs: { role: 'status' } },
       icon('megaphone'),
       h('div', { class: 'alert-body' }, h('strong', { attrs: { dir: 'auto' }, text: a.title }), h('span', { text: a.group_name ? `Announcement in ${a.group_name}` : 'Announcement for everyone' })),

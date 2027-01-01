@@ -222,7 +222,7 @@ func TestRedirects(t *testing.T) {
 		want               string
 	}{
 		{"root anonymous", "/", "", nil, "/login"},
-		{"root signed in", "/", "full", nil, "/files"},
+		{"root signed in", "/", "full", nil, "/home"},
 		{"root mfa pending", "/", "mfa", nil, "/login"},
 		{"root no users", "/", "", func() { e.users.count = 0 }, "/setup"},
 		{"root locked", "/", "full", func() { e.keys.state = core.KeyStateLocked }, "/unlock"},
@@ -231,7 +231,7 @@ func TestRedirects(t *testing.T) {
 		{"spa no users", "/files", "", func() { e.users.count = 0 }, "/setup"},
 		{"spa locked", "/files", "full", func() { e.keys.state = core.KeyStateLocked }, "/unlock?next=%2Ffiles"},
 		{"login signed in", "/login?next=/shared", "full", nil, "/shared"},
-		{"login signed in evil next", "/login?next=//evil.example/", "full", nil, "/files"},
+		{"login signed in evil next", "/login?next=//evil.example/", "full", nil, "/home"},
 		{"login no users", "/login", "", func() { e.users.count = 0 }, "/setup"},
 		{"setup with users", "/setup", "", nil, "/login"},
 		{"unlock while unlocked", "/unlock?next=/files/x", "", nil, "/files/x"},

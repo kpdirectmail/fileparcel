@@ -335,6 +335,8 @@ type Files interface {
 	Grants(ctx context.Context, p *Principal, id string) ([]Grant, error)
 	SetGrant(ctx context.Context, p *Principal, id string, in GrantInput) (*Grant, error)
 	RemoveGrant(ctx context.Context, p *Principal, id, grantID string) error
+	// SharedSince lists what others gave the caller access to after since, newest first.
+	SharedSince(ctx context.Context, p *Principal, since time.Time, limit int) ([]SharedItem, error)
 	SharedWithMe(ctx context.Context, p *Principal, q ListQuery) (Page[Node], error)
 	Stats(ctx context.Context, p *Principal, id string) (*FolderStats, error)
 	Usage(ctx context.Context, userID string) (*Usage, error)

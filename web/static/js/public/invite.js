@@ -124,7 +124,7 @@ async function main() {
       try {
         const me = await api.get('/me', { handle: false });
         if (me?.mfa?.enroll_required || res?.enroll_required) location.assign('/settings/security?enroll=1');
-        else location.assign((me?.user?.role || res?.user?.role || invite.role) === 'guest' ? '/shared' : '/files');
+        else location.assign('/');
       } catch {
         location.assign(`/login?username=${encodeURIComponent(name)}`);
       }

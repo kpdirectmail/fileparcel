@@ -61,7 +61,7 @@ def test_wrong_password_is_rejected(new_page, server):
 def test_admin_login_with_totp(new_page, server, request):
     page, watch = new_page()
     login(page, server, server.admin, server.admin_password, server.admin_totp)
-    expect(page).to_have_url(re.compile(r"/(files|admin)"))
+    expect(page).to_have_url(re.compile(r"/home$"))
     shot(page, request, "after-login")
     watch.assert_clean()
 

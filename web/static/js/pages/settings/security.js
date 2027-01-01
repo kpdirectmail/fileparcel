@@ -36,6 +36,7 @@ import { skeleton } from '../../components/progress.js';
 import { confirm, prompt } from '../../components/dialog.js';
 import { passkeysAvailable, toCreateOptions, credentialToJSON } from '../../core/webauthn.js';
 import { settingsHeader, refreshMe, passwordForm } from './common.js';
+import { startHref } from '../../nav.js';
 import { alertEl, errorPanel, showSecretOnce, timeEl, describeUA, moreMenu, ensureElevated } from '../admin/common.js';
 
 export const title = 'Security';
@@ -127,7 +128,7 @@ export async function mount(root, ctx) {
         'Your administrator requires a second sign-in step. Set up an authenticator app or add a passkey below — the rest of FileParcel unlocks as soon as you finish.'));
     } else if (ctx.query.enroll === '1' && mfaOn()) {
       items.push(alertEl('success', 'You are all set', 'Two-factor authentication is on for your account.',
-        button({ label: 'Continue to your files', icon: 'arrow-right', size: 'sm', variant: 'primary', onClick: () => navigate('/files') })));
+        button({ label: 'Continue', icon: 'arrow-right', size: 'sm', variant: 'primary', onClick: () => navigate(startHref()) })));
     }
     replace(banners, ...items);
   };

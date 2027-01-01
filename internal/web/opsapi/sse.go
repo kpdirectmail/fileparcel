@@ -17,6 +17,7 @@ import (
 	"fileparcel/internal/events"
 	"fileparcel/internal/web/httpx"
 	"fileparcel/internal/web/mw"
+	"fileparcel/internal/web/pages"
 )
 
 // GET /events streams bus events as Server-Sent Events (DESIGN §5.3, §9.4):
@@ -35,9 +36,12 @@ import (
 //     a files scope and the shares scope;
 //   - keys.state — everyone (the state is public through GET /system/status
 //     and the app redirects to /unlock when the server locks);
+//   - settings.changed — every key for holders of a permission that changes
+//     settings; everybody else (API tokens excepted) learns of the settings
+//     they see the effect of anyway (pages.PublicSettings), so that an open
+//     page follows when messages or the home screen are switched on or off;
 //   - the server topics of topicCaps — holders of one of the listed
-//     permissions: settings.changed for anyone who may change some settings,
-//     network.changed, mdns.changed and ingress.changed (Tailscale
+//     permissions: network.changed, mdns.changed and ingress.changed (Tailscale
 //     Funnel/Serve) for network.manage, certs.changed for certs.manage,
 //     backup.finished for backups.run;
 //   - authz.changed (a role was assigned, edited or deleted, or its group
@@ -77,17 +81,20 @@ const (
 // principals with server access (Principal.ServerAccess) also to the
 // topics of topicCaps; deliverable then decides per event.
 var sseUserTopics = []string{"job.*", "upload.*", events.TopicShareAccessed, events.TopicKeysState,
-	events.TopicAuthzChanged, "chat.*", events.TopicAnnouncementChanged}
+	events.TopicAuthzChanged, "chat.*", events.TopicAnnouncementChanged, events.TopicSettingsChanged}
+
+// settingsCaps are the permissions that change settings: their holders
+// receive settings.changed in full.
+var settingsCaps = []core.Capability{core.CapSettingsManage, core.CapNetworkManage, core.CapCertsManage, core.CapSystemManage}
 
 // topicCaps are the server topics and the permissions that receive them
 // (any of them).
 var topicCaps = map[string][]core.Capability{
-	events.TopicSettingsChanged: {core.CapSettingsManage, core.CapNetworkManage, core.CapCertsManage, core.CapSystemManage},
-	events.TopicNetworkChanged:  {core.CapNetworkManage},
-	events.TopicMDNSChanged:     {core.CapNetworkManage},
-	events.TopicIngressChanged:  {core.CapNetworkManage},
-	events.TopicCertsChanged:    {core.CapCertsManage},
-	events.TopicBackupFinished:  {core.CapBackupsRun},
+	events.TopicNetworkChanged: {core.CapNetworkManage},
+	events.TopicMDNSChanged:    {core.CapNetworkManage},
+	events.TopicIngressChanged: {core.CapNetworkManage},
+	events.TopicCertsChanged:   {core.CapCertsManage},
+	events.TopicBackupFinished: {core.CapBackupsRun},
 }
 
 // sseServerTopics are the keys of topicCaps, sorted.
@@ -170,6 +177,12 @@ func deliverable(p *core.Principal, e events.Event) bool {
 			return false
 		}
 		return slices.Contains(ev.Users, p.UserID) || ev.Users == nil && e.Topic == events.TopicAnnouncementChanged
+	case e.Topic == events.TopicSettingsChanged:
+		if p.CanAny(settingsCaps...) {
+			return true
+		}
+		ev, ok := e.Data.(core.SettingsChangedEvent)
+		return ok && p.UserID != "" && p.Via != core.ViaToken && len(pages.PublicSettings(ev.Keys)) > 0
 	case e.Topic == events.TopicAuthzChanged:
 		ev, ok := authzEvent(e)
 		return ok && (affected(p, ev) || p.Can(core.CapUsersView))
@@ -209,8 +222,15 @@ func affected(p *core.Principal, ev core.AuthzChangedEvent) bool {
 
 // redact trims what p may not see from e: an authz.changed event names
 // other accounts only to holders of users.view; an affected account without
-// it learns that its own permissions changed, nothing about the others.
+// it learns that its own permissions changed, nothing about the others. A
+// settings.changed event names to accounts that change no settings only
+// those they see anyway.
 func redact(p *core.Principal, e events.Event) events.Event {
+	if ev, ok := e.Data.(core.SettingsChangedEvent); ok && !p.CanAny(settingsCaps...) {
+		ev.Keys = pages.PublicSettings(ev.Keys)
+		e.Data = ev
+		return e
+	}
 	ev, ok := authzEvent(e)
 	if !ok || e.Topic != events.TopicAuthzChanged || p.Can(core.CapUsersView) {
 		return e

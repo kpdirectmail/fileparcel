@@ -24,4 +24,5 @@
 @import url("pages/settings.css") layer(pages);
 @import url("pages/admin.css") layer(pages);
 @import url("pages/messages.css") layer(pages);
+@import url("pages/home.css") layer(pages);
 @import url("utilities.css") layer(utilities);

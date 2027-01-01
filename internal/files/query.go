@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
@@ -552,6 +553,54 @@ func (svc *Service) SharedWithMe(ctx context.Context, p *core.Principal, q core.
 		return nil
 	})
 	return page, err
+}
+
+// SharedSince implements core.Files: the items somebody else gave the actor
+// access to after since (directly, through a group or through the role),
+// newest first and each item once. It shows what SharedWithMe shows: nothing
+// of the actor's own space and groups, nothing in the trash and nothing in a
+// folder locked with a password.
+func (svc *Service) SharedSince(ctx context.Context, p *core.Principal, since time.Time, limit int) ([]core.SharedItem, error) {
+	out := []core.SharedItem{}
+	err := svc.read(ctx, p, func(o *op) error {
+		if err := o.checkScope(core.PermView); err != nil {
+			return err
+		}
+		if o.a.userID == "" {
+			return nil
+		}
+		gcond, gargs := o.grantCond("g")
+		lcond, largs := o.lockCond()
+		args := append([]any{db.Ms(since), o.a.userID}, gargs...)
+		args = append(append(args, o.a.userID, o.a.userID), largs...)
+		rows, err := o.q.QueryContext(o.ctx, `SELECT g.id, MAX(g.created_at), g.role,
+			COALESCE(NULLIF(u.display_name, ''), u.username, ''), n.id, n.kind, n.name
+			FROM node_grants g JOIN nodes n ON n.id = g.node_id JOIN spaces s ON s.id = n.space_id
+			LEFT JOIN users u ON u.id = g.created_by
+			WHERE g.created_at > ? AND COALESCE(g.created_by, '') <> ? AND `+gcond+` AND n.trashed_at IS NULL
+			AND NOT (s.kind = 'user' AND s.owner_user_id = ?)
+			AND NOT (s.kind = 'group' AND s.group_id IN (SELECT group_id FROM effective_group_members WHERE user_id = ?))
+			AND `+lcond+`
+			GROUP BY n.id ORDER BY 2 DESC, 1 DESC LIMIT ?`, append(args, limit)...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var it core.SharedItem
+			var at int64
+			if err := rows.Scan(&it.GrantID, &at, &it.Role, &it.By, &it.Node.ID, &it.Node.Kind, &it.Node.Name); err != nil {
+				return err
+			}
+			it.At = db.FromMs(at)
+			out = append(out, it)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // Stats implements core.Files: recursive counts and bytes of the live

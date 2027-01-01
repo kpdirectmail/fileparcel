@@ -3,6 +3,34 @@
 What changed in each version, newest first. To upgrade, see
 [Upgrade to a new version](docs/INSTALL.md#upgrade-to-a-new-version).
 
+## v12 (2027-01-01)
+
+A home screen, and messages can be switched on and off for everybody at once.
+
+### After the upgrade
+
+- **People start on the new home screen** instead of *My files*. To keep it as it was, turn it off:
+  Admin → Settings → Home screen, or `fileparcel config set home.enabled false`.
+- On phones, *Home* takes the place of *Shared* in the bar at the bottom. *Shared with me* is now under *More*.
+- **Reload every FileParcel page that is still open in a browser.** Until then it goes on running v11, without the home screen, and
+  does not notice when messages are switched off.
+- Nothing else to do: files, accounts, messages and settings stay as they are, and the database does not change.
+
+### New
+
+- **Home screen** with the newest announcements, your notifications and a button for everything you can use.
+- **Notifications**: files that came in through your links, what others shared with you, unread messages, wrong passwords for your
+  links, changes to your account and a storage that is nearly full. Administrators also see the warnings about the server.
+- **Administrators set it up** under Admin → Settings → Home screen: a title, a text for everybody, which blocks and functions
+  appear, and their order. A function appears only for people who may use it.
+- **Messages on or off** is now there as well. When you switch them off, they disappear at once for everybody who is signed in, also
+  on pages that are open. Before, those pages went on showing them until they were reloaded. Nothing is deleted.
+- `g` then `h` goes to the home screen.
+
+### Changed
+
+- Open pages also follow other settings that decide what people see, for example when share links are switched off.
+
 ## v11 (2027-01-01)
 
 A second look at the messages and announcements of v10. The server part is unchanged; all of this is in the web app.

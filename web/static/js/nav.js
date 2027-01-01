@@ -104,6 +104,7 @@ export const NAV = [
     id: 'workspace',
     label: 'Workspace',
     items: [
+      { id: 'home', label: 'Home', icon: 'home', href: '/home', feature: 'home', keywords: 'start notifications' },
       { id: 'files', label: 'My files', icon: 'folder', href: '/files', needsSpace: true },
       { id: 'shared', label: 'Shared with me', icon: 'folder-shared', href: '/shared' },
       { id: 'starred', label: 'Starred', icon: 'star', href: '/starred' },
@@ -173,9 +174,10 @@ export const SETTINGS_NAV = [
  * @type {NavItem[]}
  */
 const TAB_CANDIDATES = [
+  { id: 'home', label: 'Home', icon: 'home', href: '/home', feature: 'home' },
   { id: 'files', label: 'Files', icon: 'folder', href: '/files', needsSpace: true },
-  { id: 'shared', label: 'Shared', icon: 'folder-shared', href: '/shared' },
   { id: 'messages', label: 'Messages', icon: 'message', href: '/messages', feature: 'messages' },
+  { id: 'shared', label: 'Shared', icon: 'folder-shared', href: '/shared' },
   { id: 'links', label: 'Links', icon: 'link', href: '/links', feature: 'links' },
   { id: 'recent', label: 'Recent', icon: 'clock', href: '/recent' },
   { id: 'starred', label: 'Starred', icon: 'star', href: '/starred' },
@@ -193,7 +195,7 @@ function visibleTabs() {
 }
 
 /** Top-level destinations (no back button on mobile). */
-const TOP_LEVEL = new Set(['/files', '/shared', '/messages', '/announcements', '/links', '/requests', '/starred', '/recent', '/trash', '/activity', '/search', '/admin']);
+const TOP_LEVEL = new Set(['/home', '/files', '/shared', '/messages', '/announcements', '/links', '/requests', '/starred', '/recent', '/trash', '/activity', '/search', '/admin']);
 
 /** @param {NavItem} it */
 function visible(it) {
@@ -203,6 +205,19 @@ function visible(it) {
   if (it.needsSpace && !hasSpace()) return false;
   return pathAllowed(it.href);
 }
+
+/**
+ * A page of the navigation, null when this account does not get to see it.
+ * @param {string} id
+ * @returns {NavItem | null}
+ */
+export function navItem(id) {
+  const it = NAV.flatMap((g) => g.items).find((x) => x.id === id);
+  return it && visible(it) ? it : null;
+}
+
+/** Where this account starts: the home screen, else its files, else what was shared with it (as the server's "/"). */
+export const startHref = () => (navItem('home') || navItem('files') || { href: '/shared' }).href;
 
 /** Visible groups for the current user (a group without a visible item is left out). */
 export function navGroups() {
@@ -519,7 +534,7 @@ export function renderShell(root) {
   }, icon('chevrons-left'));
 
   const brandName = h('span', { class: 'brand-name', text: instanceName.peek() });
-  const brandLink = h('a', { class: 'brand', href: '/files', title: instanceName.peek() },
+  const brandLink = h('a', { class: 'brand', href: startHref(), title: instanceName.peek() },
     h('img', { class: 'brand-logo', src: asset('icons/logo.svg'), alt: '', attrs: { width: 32, height: 32 } }),
     brandName);
   const sidebar = h('aside', { class: 'app-sidebar', id: 'fp-sidebar', attrs: { 'aria-label': 'Sidebar' } },
@@ -681,7 +696,7 @@ export function renderShell(root) {
     else {
       const parts = location.pathname.split('/').filter(Boolean);
       parts.pop();
-      navigate(parts.length ? `/${parts.join('/')}` : '/files');
+      navigate(parts.length ? `/${parts.join('/')}` : startHref());
     }
   }
 
@@ -691,7 +706,7 @@ export function renderShell(root) {
     navEl.replaceChildren(...groups.map((g) => {
       const items = g.items.map((it) => h('li', null, navLink(it, () => setDrawer(false))));
       if (g.id === 'workspace' && teams.length) {
-        items.splice(1, 0, ...teams.map((t) => h('li', null,
+        items.splice(g.items.findIndex((it) => it.id === 'shared'), 0, ...teams.map((t) => h('li', null,
           navLink({ id: `team:${t.id}`, label: t.name, icon: t.icon, href: t.href }, () => setDrawer(false)))));
       }
       const labelId = `nav-g-${g.id}`;
@@ -778,6 +793,7 @@ export function renderShell(root) {
     const u = me?.user || b.user;
     avatarEl.textContent = initials(u?.display_name || u?.username || '?');
     avatarBtn.title = u ? `${u.display_name || u.username} (${u.role_name || u.role})` : 'Account';
+    brandLink.setAttribute('href', startHref());
     renderTabs();
     renderNav();
     syncUnread();

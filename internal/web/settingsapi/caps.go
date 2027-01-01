@@ -33,7 +33,7 @@ var keyPrefixCaps = []struct {
 // sectionCaps maps the settings sections a delegate may change to the
 // permission they need ("funnel" is the Tailscale Funnel/Serve section).
 var sectionCaps = map[string]core.Capability{
-	"general": core.CapSettingsManage, "storage": core.CapSettingsManage, "sharing": core.CapSettingsManage,
+	"general": core.CapSettingsManage, "home": core.CapSettingsManage, "storage": core.CapSettingsManage, "sharing": core.CapSettingsManage,
 	"messages": core.CapSettingsManage,
 	"network":  core.CapNetworkManage, "mdns": core.CapNetworkManage, "funnel": core.CapNetworkManage,
 	"tls": core.CapCertsManage, "acme": core.CapCertsManage, "tailscale": core.CapCertsManage, "mtls": core.CapCertsManage,

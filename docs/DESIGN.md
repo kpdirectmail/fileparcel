@@ -99,7 +99,7 @@ fileparcel/
 │       ├── mw/              middleware (headers/CSP, CSRF, auth, roles, elevation, limits, host, sealed gate, logging)
 │       ├── static/          embedded asset server (hash prefix, zstd/gzip precompression, ETag)
 │       ├── pages/           HTML shells via html/template; /sw.js, manifest, theme.css, well-known, health
-│       ├── authapi/ meapi/ usersapi/ filesapi/ uploadapi/ sharesapi/ chatapi/
+│       ├── authapi/ meapi/ usersapi/ filesapi/ uploadapi/ sharesapi/ chatapi/ homeapi/
 │       ├── securityapi/     certs, client certs, keys, /system/unlock|status, /trust/*
 │       ├── settingsapi/     settings catalog, network, mdns, qr
 │       └── opsapi/          backups, jobs, events (SSE), system, dashboard, audit
@@ -847,6 +847,7 @@ where needed, `func MountRoot(r chi.Router, d *app.Deps)` (root router). `intern
 | uploadapi (E) | `/upload-batches*`, `/uploads*` | |
 | sharesapi (E) | `/shares*`, `/admin/shares` | `/s/{token}` and `/s/{token}/*` |
 | chatapi | `/chat*`, `/announcements*` | |
+| homeapi | `/home` | |
 | securityapi (F) | `/admin/certs*`, `/admin/client-certs*`, `/admin/keys*`, `/me/client-certs*`, `/system/unlock`, `/system/status` | `/trust/ca.crt`, `/trust/ca.pem`, `/trust/ca.mobileconfig` |
 | settingsapi (G) | `/admin/settings*`, `/admin/network*` (incl. `/admin/network/tailscale*`, `/admin/network/funnel`, `/admin/network/serve`), `/admin/mdns*`, `/network/urls`, `/qr.svg` | |
 | opsapi (H) | `/admin/backups*`, `/admin/jobs*`, `/admin/system*`, `/admin/dashboard`, `/admin/audit*`, `/jobs/{id}`, `/events` | |
@@ -1790,7 +1791,7 @@ Never in a custom role — built-in owners and admins only (`mw.RequireAdmin`, o
 - acting on owner accounts (owners only) and admin accounts (owners and admins), and giving the owner or admin role.
 
 **Settings** (`internal/web/settingsapi/caps.go`): keys starting with `maintenance.`, `log.` or `runtime.` need
-`system.manage`; otherwise the section decides: `general`, `storage`, `sharing`, `messages` → `settings.manage`; `network`, `mdns`,
+`system.manage`; otherwise the section decides: `general`, `home`, `storage`, `sharing`, `messages` → `settings.manage`; `network`, `mdns`,
 `funnel` → `network.manage`; `tls`, `acme`, `tailscale`, `mtls` → `certs.manage`; every other section is admin-only
 (`TestSettingsSectionsHaveCap` fails for a registered section that is not listed). `GET /admin/settings` lists only the
 keys the caller may change; `PATCH` and `DELETE` answer 403 with `field` = the key (`only administrators can change
@@ -1803,7 +1804,8 @@ holders of `system.view` can read it. **Dashboard**: `recent_audit` only with `a
 
 **Events** (`internal/web/opsapi/sse.go`): `keys.state` to everyone; `upload.*` and `share.accessed` to the user they
 concern; `job.*` to the job's creator and to `system.view`; `settings.changed` to any of `settings.manage`,
-`network.manage`, `certs.manage`, `system.manage`; `network.changed`, `mdns.changed` and `ingress.changed` to
+`network.manage`, `certs.manage`, `system.manage`, and to everybody else who is signed in only with the keys every page shows the
+effect of (`pages.PublicSettings`; never the values, and nothing when there is no such key); `network.changed`, `mdns.changed` and `ingress.changed` to
 `network.manage`; `certs.changed` to `certs.manage`; `backup.finished` to `backups.run`; `system.restart` to nobody;
 `chat.*` to the accounts the event names and never to an API token; `announcement.changed` to the accounts it names, or to
 everyone when it names none (a token needs the admin scope).
@@ -2400,6 +2402,42 @@ keys others had when they were last seen. Locking and signing out also close wha
 the shell; the rest loads with the page. Text is displayed with `linkedText` (text nodes and `http(s)` links, `noopener noreferrer
 nofollow`).
 
+**Switching messages off** (`messages.enabled`) closes `/chat*` (403) and leaves announcements alone. Open pages follow: the event
+`settings.changed` names public keys to everybody (§6a.3), the app reads `GET /me` again, and its `features` decide about the
+navigation, the home screen and the page on screen. Nothing is deleted.
+
+---
+
+## 8c. Home screen
+
+`/home` is the first page after signing in. `internal/homepage` has its settings (section `home`) and the notifications,
+`internal/web/homeapi` the route, `web/static/js/pages/home.js` the page. An administrator chooses its title, a text, its blocks
+and the tiles of the functions block, all with their order (Admin → Settings → Home screen). It is the same choice for everybody;
+what a block holds is each person's own.
+
+| Block | Content | From |
+|---|---|---|
+| `announcements` | 3: unread important ones, unread ones, then the newest | `GET /announcements` |
+| `notifications` | the events below, unread messages per conversation (never their text), storage from 90 % of the limit on, and for `system.view` the warnings of the dashboard | `GET /home`, `/chat`, `/me/usage`, `/admin/dashboard` |
+| `functions` | tiles named like the navigation; `teams` is one per team folder | the app: what its navigation shows (§13.5) |
+| `recent`, `starred` (not by default) | the newest 6 | `GET /recent`, `/starred` |
+| `storage` (not by default) | used, limit, trash | `GET /me/usage` |
+
+- **No tile gives access to anything.** A function that the role, a setting or the server does not allow is left out, whatever was
+  chosen; the routes check as always.
+- **Events** are read from what is recorded anyway, there is no table for them: uploads through one's own links and file requests and
+  wrong passwords for them, items other people shared with the account, and for the account itself a lockout, a password or second
+  factor reset by an administrator, a new passkey and a new API token. The last 30 days, at most 30. A name inside a folder that is
+  locked for the caller is withheld (`name_hidden`, §7.9); what is in the trash is left out. The page shows the first 6 and the rest on
+  request.
+- **Clear all** stores the time of the newest one in the preference `home_cleared_at`; older ones are not returned again. The audit log is
+  not touched.
+- `GET /home` is not for API tokens (403). With `home.enabled` off it is 404, and the first page is `/files`, or `/shared` for an
+  account without a personal space.
+- While the announcements block is on screen, the banner for important ones is not shown above it. Seeing one there does not mark it
+  as read.
+- The title and the text are plain text, displayed with `linkedText`, for everybody who signed in and nobody else.
+
 ---
 
 ## 9. HTTP surface
@@ -2717,6 +2755,8 @@ Cap(audit.view): `GET /admin/system/logs?n=` (+ `missing`, `file_logging`: an em
 log.file = false) · `GET /admin/audit` · `GET /admin/audit/verify` ·
 `GET /admin/audit/export?format=csv|jsonl`. (F) `GET /jobs/{id}` (own jobs; any job with system.view) · `GET /events` (SSE; per-user
 filtering; a principal with `ServerAccess()` also gets the admin topics, each only with its permission (§5.3, §6a.3); heartbeat every 25 s).
+
+**homeapi** (§8c) — (F, never an API token) `GET /home` → `{title, message, sections, functions, notices}`.
 
 **chatapi** (§8b) — (F, never an API token) `GET /chat` (conversations, unread counts, the caller's public message keys) ·
 `GET /chat/people?q=` · `POST /chat/direct {user_id}` · `POST /chat/identity` (409 when there are keys already; with `replace` E) ·
@@ -3254,6 +3294,7 @@ path other than `/` (the web app is served from the root of its host), no query 
 | Section | Keys (default) | Owner unit |
 |---|---|---|
 | general | `ui.instance_name`("FileParcel"), `ui.accent_color`("#2b7ad6"), `ui.default_theme`(system: light/dark/system), `ui.login_message`(""), `ui.default_view`(list: list/grid), `maintenance.enabled`(false), `maintenance.message`("") | I (pages); maintenance.* : web/mw |
+| home | `home.enabled`(true), `home.title`(""), `home.message`(""), `home.sections`(["announcements","notifications","functions"]; also recent, starred, storage), `home.functions`(["upload","files","teams","shared","messages","announcements","links","requests","recent","starred","trash","activity","settings","admin"]) | homepage |
 | network | `network.access_mode`(allowlist), `network.allow_cidrs`([]), `network.deny_cidrs`([]), `network.strict_host`(false), `network.extra_hosts`([]), `network.iface_roles`([]: `"<ifname>=<role>"`, role `mesh`/`unknown`/`access`/`egress`/`overlay`/`local`/`none`, ≤ 64 entries, later entries win) | G |
 | mdns | `mdns.mode`(auto), `mdns.name`("" = server.name), `mdns.interfaces`(lan), `mdns.zerotier`(false) | G |
 | tls | `tls.extra_sans`([]), `tls.hsts`(auto: auto/on/off), `tls.min_version`("1.2"), `tls.leaf_days`(397) | F |
@@ -3585,7 +3626,7 @@ No build step, zero npm. ES modules + modern CSS (`@layer`, nesting, `light-dark
 ### 13.2 Route map
 | Public (server template + one module) | App shell (SPA, History API) |
 |---|---|
-| `/login` (password → TOTP/recovery step; passkey button + `mediation:'conditional'` autofill) | `/files`, `/files/:nodeId` (personal & team folders), `/messages`, `/messages/:id`, `/announcements`, `/shared`, `/links`, `/requests`, `/starred`, `/recent`, `/trash`, `/activity`, `/search?q=` |
+| `/login` (password → TOTP/recovery step; passkey button + `mediation:'conditional'` autofill) | `/home` (§8c), `/files`, `/files/:nodeId` (personal & team folders), `/messages`, `/messages/:id`, `/announcements`, `/shared`, `/links`, `/requests`, `/starred`, `/recent`, `/trash`, `/activity`, `/search?q=` |
 | `/invite/:token` | `/settings/profile`, `/settings/security`, `/settings/sessions`, `/settings/tokens`, `/settings/appearance`, `/settings/devices` |
 | `/setup` (setup token from terminal/logs) | `/admin` (dashboard), `/admin/users`, `/admin/users/:id`, `/admin/invites`, `/admin/groups`, `/admin/groups/:id`, `/admin/files`, `/admin/roles`, `/admin/roles/:id` |
 | `/unlock`, `/trust` | `/admin/settings` (→ the first section the account may change), `/admin/settings/:section`, `/admin/network`, `/admin/certificates`, `/admin/encryption`, `/admin/backups`, `/admin/audit`, `/admin/jobs`, `/admin/system` |
@@ -3672,7 +3713,7 @@ committed under `web/static/icons/`, rendered from `icons/logo.svg`; if the logo
 rasteriser and commit them (there is no generator in the repository).
 
 ### 13.5 Navigation & responsiveness
-- **Desktop ≥ 1024 px**: collapsible left sidebar — *Workspace* (My files, Team folders…, Shared with me, Starred, Recent), *Talk*
+- **Desktop ≥ 1024 px**: collapsible left sidebar — *Workspace* (Home, My files, Team folders…, Shared with me, Starred, Recent), *Talk*
   (Messages, Announcements, both with the number of unread ones), *Sharing* (My links, File requests), Trash, Activity, *Admin* group (Dashboard, Users, Groups, Roles, Invites, Settings, Network & VPN,
   Certificates, Encryption, Backups, Audit log, Jobs, System); footer: storage meter, lock/cert status dot, version. Top bar: search
   (Ctrl/Cmd+K command palette), **Upload split button** (Files / Folder / New folder / New file request), jobs indicator, help,
@@ -3712,8 +3753,8 @@ rasteriser and commit them (there is no generator in the repository).
   `tokens.create` to create tokens and offers the admin scope to staff; Profile names the role and opens **What can I do?**
   (the role's permissions as chips). The invitation page says "You will join as <role>".
 - **Tablet 640–1023 px**: icon rail + slide-over drawer.
-- **Mobile < 640 px**: top app bar (back, title/breadcrumb, overflow); **bottom tab bar**: Files, Shared, centre **Upload FAB**, Messages
-  (Links while messages are switched off), More (sheet with the rest); file actions via long-press or ⋮ → bottom sheet; multi-select mode with a sticky bottom selection bar;
+- **Mobile < 640 px**: top app bar (back, title/breadcrumb, overflow); **bottom tab bar**: Home, Files, centre **Upload FAB**, Messages, More
+  (sheet with the rest). What is switched off or not for the role is replaced by the next of Shared, Links, Recent, Starred; file actions via long-press or ⋮ → bottom sheet; multi-select mode with a sticky bottom selection bar;
   touch targets ≥ 44 px; text fields ≥ 16 px on touch screens (iOS zooms into smaller ones on focus); `env(safe-area-inset-*)`
   (the sidebar rail widens by the left inset in landscape); no horizontal overflow at 320 px.
 - **File view**: virtualized list & grid (thumbnails), sort, keyboard nav (arrows, Enter, Del, F2, Ctrl+A), shift/ctrl multi-select,

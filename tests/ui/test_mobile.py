@@ -50,7 +50,7 @@ def test_mobile_files_bottom_nav(new_page, server, sample_state, request, device
     page.goto("/files")
     tabbar = page.locator(SEL["tabbar"])
     expect(tabbar).to_be_visible()
-    for label in ("Files", "Shared", "Messages", "More"):
+    for label in ("Home", "Files", "Messages", "More"):
         expect(tabbar.get_by_text(label, exact=True)).to_be_visible()
     expect(page.locator(SEL["fab"])).to_be_visible()
     # the sidebar is not shown on phones

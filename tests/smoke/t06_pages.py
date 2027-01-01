@@ -87,7 +87,7 @@ r = anon.api("GET", "/auth/invite/nosuchtoken")
 check("the invite API refuses the unknown token", r.status == 404, "%d %s" % (r.status, r.text()[:150]))
 
 # ---------- SPA routes (authenticated) ----------
-for p, name in [("/files", "files"), ("/admin", "admin"), ("/settings", "settings"),
+for p, name in [("/home", "home"), ("/files", "files"), ("/admin", "admin"), ("/settings", "settings"),
                 ("/shared", "shared"), ("/links", "links"), ("/requests", "requests"),
                 ("/starred", "starred"), ("/recent", "recent"), ("/trash", "trash"),
                 ("/activity", "activity"), ("/search", "search")]:
@@ -97,6 +97,12 @@ for p, name in [("/files", "files"), ("/admin", "admin"), ("/settings", "setting
 page(c, "/files/%s" % st["smoke"], "files/<id>")
 page(c, "/admin/users", "admin/users")
 page(c, "/settings/security", "settings/security")
+
+r = c.get("/")
+check("GET / signed in -> /home", r.status in (302, 303) and r.header("Location") == "/home", "%d %s" % (r.status, r.header("Location")))
+r = c.api("GET", "/home")
+check("GET /home lists blocks, functions and notices", r.status == 200 and "functions" in r.json().get("sections", []) and isinstance(r.json().get("notices"), list),
+      "%d %s" % (r.status, r.text()[:200]))
 
 # The app shell is served to anonymous visitors too (the SPA then redirects);
 # it must never leak data.

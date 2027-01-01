@@ -6,6 +6,7 @@
  * Each catalog entry (SettingView) is expected to look like:
  *   {key, section, order, type, label, description, value, default, restart, secret, is_set, enum, min, max, overridden_by_env}
  * Types (§5.3): bool, int, string, strings, duration, enum, cidrs, secret, cron, color, email, url.
+ * A `strings` setting with an `enum` is an ordered choice among its words (components/choice-list.js).
  * Free-text notices that may span lines (MULTILINE) are edited in a <textarea>, other strings in an <input>.
  * Saving sends only changed keys with PATCH /admin/settings {key: value} (elevation is prompted automatically for
  * sensitive sections) and shows a "Restart now" banner for keys listed in `restart_required`.
@@ -20,6 +21,7 @@ import { h, icon } from '../core/dom.js';
 import { api, itemsOf, errorMessage, ApiError } from '../core/api.js';
 import { button, setBusy } from './button.js';
 import { field, select, toggle } from './field.js';
+import { choiceList } from './choice-list.js';
 import { badge } from './badge.js';
 import { toast } from './toast.js';
 import { skeleton } from './progress.js';
@@ -55,7 +57,7 @@ function normType(t) {
  * Free-text string settings that may span lines (their validators allow \n; the sign-in page shows them with
  * `white-space: pre-line`), so they get a <textarea>: an <input> drops the line breaks from its value.
  */
-const MULTILINE = new Set(['ui.login_message', 'maintenance.message']);
+const MULTILINE = new Set(['ui.login_message', 'maintenance.message', 'home.message']);
 
 /**
  * Whether the admin edited a text control. It compares with the value the control was built with (`defaultValue`,
@@ -75,10 +77,12 @@ function managedLink(s) {
   return { href: serve ? '/admin/network#serve' : '/admin/network#funnel', label: serve ? 'Change in Tailscale Serve' : 'Change in Tailscale Funnel' };
 }
 
-/** @param {any} v */
-function display(v) {
+/** Names and icons for the words of enums: key → word → {label, icon}. @typedef {Record<string, Record<string, {label: string, icon?: string}>>} Words */
+
+/** @param {any} v @param {Record<string, {label: string}>} [words] */
+function display(v, words) {
   if (v === null || v === undefined || v === '') return '(empty)';
-  if (Array.isArray(v)) return v.length ? v.join(', ') : '(none)';
+  if (Array.isArray(v)) return v.length ? v.map((x) => words?.[x]?.label || x).join(', ') : '(none)';
   if (typeof v === 'boolean') return v ? 'On' : 'Off';
   return String(v);
 }
@@ -86,9 +90,10 @@ function display(v) {
 /**
  * Build an editor control for one setting.
  * @param {SettingView} s
+ * @param {Words[string]} [words]
  * @returns {{el: HTMLElement, read: () => {changed: boolean, value?: any, error?: string}, setError: (m: string | null) => void}}
  */
-function controlFor(s) {
+function controlFor(s, words) {
   const type = normType(s.type);
   const label = s.label || s.key;
   const disabled = !!s.overridden_by_env || !!s.managed;
@@ -118,6 +123,11 @@ function controlFor(s) {
         return { changed: n !== Number(s.value), value: n };
       },
     };
+  }
+  if (type === 'strings' && Array.isArray(s.enum) && s.enum.length) {
+    const list = Array.isArray(s.value) ? s.value : [];
+    const c = choiceList({ label, help, disabled, value: list, options: s.enum.map((id) => ({ id, label: words?.[id]?.label || id, icon: words?.[id]?.icon })) });
+    return { el: c.el, setError: c.setError, read: () => ({ changed: JSON.stringify(c.value()) !== JSON.stringify(list), value: c.value() }) };
   }
   if (type === 'strings' || type === 'cidrs') {
     const list = Array.isArray(s.value) ? s.value : [];
@@ -168,7 +178,7 @@ function controlFor(s) {
 }
 
 /**
- * @param {{section: string, keys?: string[], onSaved?: (res: any, changes: Record<string, any>) => void}} opts
+ * @param {{section: string, keys?: string[], words?: Words, onSaved?: (res: any, changes: Record<string, any>) => void}} opts
  *   `onSaved` also receives the keys that were just sent, so a page can apply a live-effective setting to the open
  *   session (e.g. ui.instance_name → the shell brand).
  * @returns {HTMLElement}
@@ -200,7 +210,7 @@ export function settingsForm(opts) {
 
   /** @param {SettingView[]} list @param {Map<string, ReturnType<typeof controlFor>>} typed controls to keep */
   const render = (list, typed) => {
-    rows = list.map((s) => ({ s, c: typed.get(s.key) || controlFor(s) }));
+    rows = list.map((s) => ({ s, c: typed.get(s.key) || controlFor(s, opts.words?.[s.key]) }));
     if (!rows.length) {
       root.replaceChildren(h('p', { class: 'muted', text: 'There are no settings in this section.' }));
       return;
@@ -224,7 +234,7 @@ export function settingsForm(opts) {
               : null,
             link ? badge({ text: 'Managed on the Network page', kind: 'info', icon: 'lock' }) : null,
             link ? h('a', { class: 'btn btn--ghost btn--sm', href: link.href }, icon('external'), h('span', { text: link.label })) : null,
-            !s.secret && s.default !== undefined ? h('span', { text: `Default: ${display(s.default)}` }) : null,
+            !s.secret && s.default !== undefined ? h('span', { text: `Default: ${display(s.default, opts.words?.[s.key])}` }) : null,
             resettable && !s.overridden_by_env && !s.managed
               ? button({ label: s.secret ? 'Clear' : 'Reset', size: 'sm', variant: 'ghost', icon: s.secret ? 'x' : 'rotate-ccw', onClick: () => reset(s) })
               : null));
@@ -307,7 +317,7 @@ export function settingsForm(opts) {
   const reset = async (s) => {
     const ok = s.secret
       ? await confirm({ title: 'Clear the saved value?', message: `The stored ${s.label || s.key} will be removed.`, confirmLabel: 'Clear', danger: true })
-      : await confirm({ title: 'Reset to default?', message: `${s.label || s.key} will go back to ${display(s.default)}.`, confirmLabel: 'Reset' });
+      : await confirm({ title: 'Reset to default?', message: `${s.label || s.key} will go back to ${display(s.default, opts.words?.[s.key])}.`, confirmLabel: 'Reset' });
     if (!ok) return;
     const path = `/admin/settings/${encodeURIComponent(s.key)}`;
     try {

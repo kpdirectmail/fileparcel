@@ -102,7 +102,7 @@ def test_invite_names_the_inviter_and_follows_password_min(new_page, server):
         page.locator("input[name=confirm]").fill(short)
         expect(page.locator(".pw-meter")).not_to_contain_text("Too short")
         page.get_by_role("button", name="Create account").click()
-        page.wait_for_url(re.compile(r"/(files|shared|settings)"))
+        page.wait_for_url(re.compile(r"/(home|settings)"))
     finally:
         api.request("DELETE", "/api/v1/admin/settings/auth.password_min")
     watch.assert_clean()

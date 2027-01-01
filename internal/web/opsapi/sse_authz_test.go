@@ -43,6 +43,7 @@ func TestSSEDeliverable(t *testing.T) {
 		"own job":       job("usr_otto"),
 		"other job":     job("usr_bob"),
 		"settings":      {Topic: events.TopicSettingsChanged, Data: core.SettingsChangedEvent{Keys: []string{"x"}}},
+		"public":        {Topic: events.TopicSettingsChanged, Data: core.SettingsChangedEvent{Keys: []string{"x", "messages.enabled"}}},
 		"network":       {Topic: events.TopicNetworkChanged},
 		"mdns":          {Topic: events.TopicMDNSChanged},
 		"ingress":       {Topic: events.TopicIngressChanged},
@@ -56,26 +57,26 @@ func TestSSEDeliverable(t *testing.T) {
 		"authz other":   authz(core.AuthzChangedEvent{UserIDs: []string{"usr_zed"}, Reason: core.AuthzRoleAssigned}),
 		"authz no data": {Topic: events.TopicAuthzChanged},
 	}
-	all := []string{"own job", "other job", "settings", "network", "mdns", "ingress", "certs", "backup", "keys",
+	all := []string{"own job", "other job", "settings", "public", "network", "mdns", "ingress", "certs", "backup", "keys",
 		"authz user", "authz role", "authz other"}
 	for who, want := range map[string][]string{
-		"alice":    {"keys"},
+		"alice":    {"public", "keys"},
 		"admin":    all,
 		"system":   all,
 		"adminTok": all,
 		"token":    {"keys"}, // an admin's token without the admin scope
 		// operator (otto): system.manage → system.view; its role is the
 		// delegate role of every delegate() principal.
-		"operator":              {"own job", "other job", "settings", "keys", "authz user", "authz role"},
+		"operator":              {"own job", "other job", "settings", "public", "keys", "authz user", "authz role"},
 		"operator files token":  {"own job", "keys", "authz user", "authz role"},
-		"networker":             {"settings", "network", "mdns", "ingress", "keys", "authz role"},
+		"networker":             {"settings", "public", "network", "mdns", "ingress", "keys", "authz role"},
 		"networker files token": {"keys", "authz role"},
-		"networker admin token": {"settings", "network", "mdns", "ingress", "keys", "authz role"},
-		"certifier":             {"settings", "certs", "keys", "authz role"},
-		"settings":              {"settings", "keys", "authz role"},
-		"backupper":             {"backup", "keys", "authz role"},
-		"helpdesk":              {"keys", "authz user", "authz role", "authz other"},
-		"holder":                {"keys"},
+		"networker admin token": {"settings", "public", "network", "mdns", "ingress", "keys", "authz role"},
+		"certifier":             {"settings", "public", "certs", "keys", "authz role"},
+		"settings":              {"settings", "public", "keys", "authz role"},
+		"backupper":             {"public", "backup", "keys", "authz role"},
+		"helpdesk":              {"public", "keys", "authz user", "authz role", "authz other"},
+		"holder":                {"public", "keys"},
 	} {
 		p := principals[who]
 		var got []string

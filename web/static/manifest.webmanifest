@@ -5,7 +5,7 @@
   "description": "Self-hosted, encrypted file sharing for your home and team.",
   "lang": "en",
   "dir": "auto",
-  "start_url": "/files",
+  "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
