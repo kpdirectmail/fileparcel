@@ -117,7 +117,7 @@ func runServe(cmd *cobra.Command, o serveOptions) error {
 	}
 	if !h.Exists() {
 		if !o.initIfMissing {
-			return fmt.Errorf("%s is not a FileParcel home (no %s); run \"fileparcel init --home DIR\" or \"fileparcel install\"", h.Dir(), home.ConfigName)
+			return fmt.Errorf("%w; run \"fileparcel init --home DIR\" or \"fileparcel install\"", home.NotAHome(h.Dir()))
 		}
 		if err := serveInitHome(ctx, cmd, h); err != nil {
 			return fmt.Errorf("initialise %s: %w", h.Dir(), err)

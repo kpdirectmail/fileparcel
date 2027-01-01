@@ -7,6 +7,7 @@ import (
 	"fileparcel/internal/app"
 	"fileparcel/internal/core"
 	"fileparcel/internal/homepage"
+	"fileparcel/internal/web/mw"
 )
 
 // homeFeatures adds "home": there is a home screen (home.enabled).
@@ -31,7 +32,7 @@ func landing(d *app.Deps, p *core.Principal) string {
 // anyway, in Features, on the home screen or in the theme.
 var publicSettings = []string{"messages.enabled", "messages.public_chat", "auth.passkeys", "sharing.links_enabled",
 	"sharing.requests_enabled", "sharing.require_password", "sharing.allow_guests_share", "storage.thumbnails",
-	"mtls.self_service"}
+	settingZipLegacyEncryption, "mtls.self_service", mw.KeyMaintenanceEnabled}
 
 // PublicSettings returns those of keys that an account without any server
 // permission may be told about, so that its open pages can follow the change

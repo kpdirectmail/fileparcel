@@ -34,12 +34,39 @@ type UninstallOptions struct {
 	DryRun      bool
 }
 
+// removeHome deletes the home dir. What makes it a home goes last, the
+// uninstaller just before: a deletion that fails or is cut off can be
+// repeated with the same command.
+func removeHome(dir string) error {
+	last := []string{"bin", "uninstall.sh", home.ConfigName}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !slices.Contains(last, e.Name()) {
+			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	for _, name := range last {
+		if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+			return err
+		}
+	}
+	return os.RemoveAll(dir)
+}
+
 // Uninstall removes the service registration, linger (when the installer
 // enabled it and nothing else needs it), the command symlink (only when it
 // points into HOME) and — with Purge — the home itself, after crypto-erasing
 // the master key and certificate keys.
 func (in *Installer) Uninstall(ctx context.Context, o UninstallOptions) error {
 	h := o.Home
+	if h != nil && h.Unfinished() {
+		return fmt.Errorf("%w, or delete the directory: nothing else was installed yet", home.NotAHome(h.Dir()))
+	}
 	if h == nil || !h.Exists() {
 		return errors.New("no FileParcel installation found (no fileparcel.toml)")
 	}
@@ -292,8 +319,8 @@ func (in *Installer) Uninstall(ctx context.Context, o UninstallOptions) error {
 			if !h.Exists() || dangerous {
 				return fmt.Errorf("refusing to delete %s", h.Dir())
 			}
-			if err := os.RemoveAll(dir); err != nil {
-				return err
+			if err := removeHome(dir); err != nil {
+				return fmt.Errorf("%w (run the uninstaller again to delete the rest)", err)
 			}
 			return os.RemoveAll(h.Dir()) // the link, if it was one
 		})
@@ -395,7 +422,7 @@ func (in *Installer) Uninstall(ctx context.Context, o UninstallOptions) error {
 // backups/ (path.Match patterns); not_ours in uninstall.sh has the same list.
 var (
 	homeDirs = []string{"bin", "docs", "data", "data/blobs", "keys", "certs", "backups", "logs", "tmp", "run", "service"}
-	ownNames = append([]string{"uninstall.sh", ".uninstall.sh.tmp*", "VERSION", ".VERSION.tmp*", home.ConfigName, home.ConfigName + ".tmp",
+	ownNames = append([]string{"uninstall.sh", ".uninstall.sh.tmp*", "VERSION", ".VERSION.tmp*", home.ConfigName, home.ConfigName + ".tmp", home.InitMarker,
 		"." + home.ConfigName + ".edit-*", "docs.old", "docs.new", ".docs.new*", "pre-restore-*",
 		"data/fileparcel.db*", "backups/*.fpbak", "backups/.*.partial"}, homeDirs...)
 )

@@ -185,23 +185,32 @@ func (p *Prepared) Remove() error {
 	if p == nil || p.Home == nil {
 		return nil
 	}
-	if p.Created {
-		return os.RemoveAll(p.Home.Dir())
-	}
 	var errs []error
 	entries, err := os.ReadDir(p.Home.Dir())
 	if err != nil {
+		if p.Created && errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		return err
 	}
 	for _, e := range entries {
-		if p.existed[e.Name()] {
+		if p.existed[e.Name()] || e.Name() == home.InitMarker {
 			continue
 		}
-		if layoutNames[e.Name()] || e.Name() == home.ConfigName {
+		if p.Created || layoutNames[e.Name()] || e.Name() == home.ConfigName {
 			errs = append(errs, os.RemoveAll(p.Home.Path(e.Name())))
 		}
 	}
-	return errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return err // the marker of Initialize stays: the next one goes on
+	}
+	if err := os.Remove(p.Home.Path(home.InitMarker)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if p.Created {
+		return os.RemoveAll(p.Home.Dir())
+	}
+	return nil
 }
 
 // Options configure Provision.

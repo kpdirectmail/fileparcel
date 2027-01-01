@@ -456,6 +456,30 @@ func TestUninstallFallbackPurgeNamesForeignFiles(t *testing.T) {
 	}
 }
 
+// A deletion that fails is an error, and the script can be run again.
+func TestUninstallFallbackPurgeCanBeRepeated(t *testing.T) {
+	linuxNonRoot(t)
+	u := newUninstallEnv(t)
+	dir := filepath.Join(u.root, "fileparcel")
+	u.install(t, dir, dir)
+	write(t, filepath.Join(dir, "bin", "fileparcel.prev"), "x", 0o600) // every installation has bin/
+	stuck := filepath.Join(dir, "zz-stuck")
+	write(t, filepath.Join(stuck, "f"), "x", 0o600)
+	must(t, os.Chmod(stuck, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(stuck, 0o700) })
+	args := []string{filepath.Join(repoRoot(t), "uninstall.sh"), "--dir", dir, "--purge", "-y"}
+	if _, errOut, code := run(t, u.root, u.env, args...); code == 0 {
+		t.Fatalf("a deletion that failed ends with 0:\n%s", errOut)
+	}
+	must(t, os.Chmod(stuck, 0o700))
+	if _, errOut, code := run(t, u.root, u.env, args...); code != 0 {
+		t.Fatalf("second run: exit %d:\n%s", code, errOut)
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Errorf("%s is still there: %v", dir, err)
+	}
+}
+
 // A server started by hand is stopped before the home goes, also where ps is
 // BusyBox's (Alpine), which has no -p.
 func TestUninstallFallbackStopsHandServer(t *testing.T) {

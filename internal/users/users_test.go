@@ -460,6 +460,24 @@ func TestUpdateFieldsAndAudit(t *testing.T) {
 	if len(te.audit.actions()) != 0 {
 		t.Fatalf("prefs audited: %v", te.audit.actions())
 	}
+	// A change keeps what it does not name: another device may have set it.
+	for _, c := range []struct{ change, want string }{
+		{`{"density":"compact"}`, `{"density":"compact","theme":"dark"}`},
+		{`{"theme":null,"view":"grid"}`, `{"density":"compact","view":"grid"}`},
+		{`{"density":null,"view":null,"gone":null}`, `{}`},
+	} {
+		if got, err := te.svc.Update(ctx, as(u), u.ID, core.UserUpdate{Prefs: json.RawMessage(c.change)}); err != nil || string(got.Prefs) != c.want {
+			t.Errorf("prefs after %s: %s %v, want %s", c.change, got.Prefs, err, c.want)
+		}
+	}
+	// … and many small changes do not get past the limit.
+	pad := strings.Repeat("x", 9000)
+	if _, err := te.svc.Update(ctx, as(u), u.ID, core.UserUpdate{Prefs: json.RawMessage(`{"a":"` + pad + `"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := te.svc.Update(ctx, as(u), u.ID, core.UserUpdate{Prefs: json.RawMessage(`{"b":"` + pad + `"}`)}); !errors.Is(err, core.ErrInvalid) {
+		t.Errorf("preferences over the limit: %v", err)
+	}
 	// A failing audit aborts the change.
 	te.audit.failTx.Store(true)
 	if _, err := te.svc.Update(ctx, as(admin), u.ID, core.UserUpdate{DisplayName: ptr("Nope")}); err == nil {

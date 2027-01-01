@@ -121,7 +121,7 @@ const homeHint = `pass --home DIR or set FILEPARCEL_HOME (usual places: ~/.local
 
 // notAHomeError is the error for a directory without fileparcel.toml.
 func notAHomeError(dir string) error {
-	return &hintError{fmt.Errorf("%s is not a FileParcel home (no %s)", dir, home.ConfigName), homeHint}
+	return &hintError{home.NotAHome(dir), homeHint}
 }
 
 // socketAccessError explains an admin socket this user may not connect to:

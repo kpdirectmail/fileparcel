@@ -239,8 +239,8 @@ in the command guide).
   It also says when your storage is nearly full. Administrators see the warnings about the server.
 - **Functions**: a button for everything you can use, such as *Upload files*, *My files* and your team folders.
 
-**Clear all** removes the events from the list. Unread messages, a full storage and warnings stay until they are dealt with.
-Events are listed for 30 days.
+**Clear all** removes the events from the list, on all your devices. Unread messages, a full storage and warnings stay until they
+are dealt with. Events are listed for 30 days. When you can no longer open a file or folder, its name is not shown either.
 
 An administrator decides what the page shows ([Set up the home screen](#set-up-the-home-screen)), so yours can look different.
 

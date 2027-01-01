@@ -157,7 +157,7 @@ func (d *lcDoctor) run(ctx context.Context) *lcDoctorReport {
 func (d *lcDoctor) checkHome() bool {
 	c := lcCheck{ID: "home", Name: "Home directory"}
 	if !d.h.Exists() {
-		c.Status, c.Message = lcFail, d.h.Dir()+" contains no "+home.ConfigName
+		c.Status, c.Message = lcFail, home.NotAHome(d.h.Dir()).Error()
 		c.Hint = "Run \"fileparcel install\" or \"fileparcel init --home DIR\", or point --home at the installation."
 		d.add(c)
 		return false

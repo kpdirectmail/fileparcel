@@ -130,6 +130,9 @@ func (in *Installer) Install(ctx context.Context, o InstallOptions) error {
 	if err != nil {
 		return err
 	}
+	if h.Unfinished() {
+		in.infof("An earlier installation in %s was interrupted before it was finished: it starts again from the beginning.", h.Dir())
+	}
 	if h.Exists() {
 		return in.Upgrade(ctx, UpgradeOptions{Home: h, Binary: in.Executable, SourceDir: o.SourceDir, Force: o.Force,
 			DryRun: o.DryRun, Yes: o.Yes, SkipBackup: o.SkipBackup, Install: &o})
@@ -520,11 +523,12 @@ func (in *Installer) fresh(ctx context.Context, p *installParams, o InstallOptio
 		}, d...)
 	}
 	// record writes installed.json; incomplete marks an install that failed
-	// after initialising the home (the rerun repairs it, see Upgrade).
-	record := func(incomplete bool) error {
+	// after initialising the home (the rerun repairs it, see Upgrade), or
+	// whose summary with the credentials was not shown yet.
+	record := func(incomplete, unshown bool) error {
 		rec = &svc.Installed{Kind: p.kind, Boot: p.boot, LingerEnabledByUs: lingerOurs, Symlink: p.symlink,
 			CreatedUser: createdUser, ServiceUser: p.svcUser, Home: h.Dir(), HTTPSPort: p.https, HTTPPort: p.http,
-			Version: in.Build.Version, InstalledAt: in.now(), Incomplete: incomplete}
+			Version: in.Build.Version, InstalledAt: in.now(), Incomplete: incomplete, Unshown: unshown}
 		if mgr != nil {
 			rec.UnitPath = mgr.RegistrationPath()
 		}
@@ -538,7 +542,7 @@ func (in *Installer) fresh(ctx context.Context, p *installParams, o InstallOptio
 		return in.writeRecord(h, rec)
 	}
 	plan.Add("Record the installation in "+svc.InstalledPath(h), func(ctx context.Context) error {
-		return record(false)
+		return record(true, true) // until the summary is out, below
 	})
 	if mgr != nil && p.start {
 		plan.Add(fmt.Sprintf("Check https://127.0.0.1:%d/healthz (up to %s)", p.https, in.healthTimeout()), func(ctx context.Context) error {
@@ -586,7 +590,7 @@ func (in *Installer) fresh(ctx context.Context, p *installParams, o InstallOptio
 		// linger and account this run created (uninstall must undo them),
 		// and show the credentials, recovery key and backup identity, which
 		// exist only here.
-		if rerr := record(true); rerr != nil {
+		if rerr := record(true, false); rerr != nil {
 			in.warnf("could not record the incomplete installation: %v", rerr)
 		}
 		sum := in.installSummary(ctx, p, res, started, healthy)
@@ -604,7 +608,13 @@ func (in *Installer) fresh(ctx context.Context, p *installParams, o InstallOptio
 	}
 	sum := in.installSummary(ctx, p, res, started, healthy)
 	sum.Warnings = append(sum.Warnings, warnings...)
-	return sum.Print(in.Out, in.JSON)
+	if err := sum.Print(in.Out, in.JSON); err != nil {
+		return err
+	}
+	if err := record(false, false); err != nil {
+		in.warnf("could not record that the installation is complete (%v); run it again to do that", err)
+	}
+	return nil
 }
 
 // anyAccessWarning is the summary's warning of --access any.

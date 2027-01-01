@@ -59,20 +59,18 @@ export function currentPrefs() {
 let saveChain = Promise.resolve();
 
 /**
- * Merge `patch` into the user's preferences and save them (PATCH /me/profile replaces the whole prefs object, so
- * the merged object is sent). Updates the session store.
- * Saves run one after the other, each merging into the prefs the previous one left in the store: two overlapping
- * saves (a debounced change while the last one is still in flight) would otherwise each send the other's key at its
- * old value, and whichever landed last would win.
- * Known keys: theme (light|dark|system), density (comfortable|compact), view (list|grid).
+ * Changes some of the user's preferences (an empty value removes one) and updates the session store with the answer.
+ * Only the change is sent, and the server merges it: the copy in this page may be older than what another device has
+ * saved since. Saves run one after the other, so that the answers arrive in order.
+ * Known keys: theme (light|dark|system), density (comfortable|compact), view (list|grid), home_cleared_at (§8c).
  * @param {Record<string, any>} patch
  * @returns {Promise<Record<string, any>>} the saved prefs
  */
 export function savePrefs(patch) {
   const run = saveChain.catch(() => {}).then(async () => {
-    const prefs = { ...currentPrefs(), ...patch };
-    for (const [k, v] of Object.entries(prefs)) if (v === undefined || v === null || v === '') delete prefs[k];
-    const res = await api.patch('/me/profile', { prefs });
+    const change = Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, v === undefined || v === '' ? null : v]));
+    const res = await api.patch('/me/profile', { prefs: change });
+    const prefs = res?.prefs || {};
     const me = /** @type {any} */ (session.peek());
     if (me) {
       const user = res && res.id ? { ...me.user, ...res, prefs } : { ...me.user, prefs };

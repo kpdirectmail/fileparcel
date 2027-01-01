@@ -41,11 +41,12 @@ type HomeNotice struct {
 
 	ShareKind  string `json:"share_kind,omitempty"`  // upload, link_password: link or request
 	ShareTitle string `json:"share_title,omitempty"` // its title
-	// NodeID is what the link leads to, or the shared item.
+	// NodeID is what the link leads to, or the shared item ("" with NoAccess).
 	NodeID     string `json:"node_id,omitempty"`
 	NodeKind   string `json:"node_kind,omitempty"`
 	NodeName   string `json:"node_name,omitempty"`
 	NameHidden bool   `json:"name_hidden,omitempty"` // the item is in a locked folder
+	NoAccess   bool   `json:"no_access,omitempty"`   // the caller may not see the item any more
 }
 
 // SharedItem is an item somebody gave the caller access to, and when.

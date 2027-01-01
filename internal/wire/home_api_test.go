@@ -2,8 +2,11 @@ package wire
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -13,6 +16,8 @@ import (
 
 	"fileparcel/internal/core"
 	"fileparcel/internal/homepage"
+	"fileparcel/internal/settings"
+	"fileparcel/internal/web/pages"
 )
 
 // TestHomeOverHTTP: what each person finds on the home screen, and that it
@@ -249,5 +254,98 @@ func TestHomeOverHTTP(t *testing.T) {
 	}
 	if a, b := start(mel), start(gus); a != "/files" || b != "/shared" {
 		t.Errorf("people start at %s and %s without a home screen", a, b)
+	}
+}
+
+// TestHomeForgetsLostItems: a link stays with the person who made it, the
+// name of what it leads to does not when they may not see that any more.
+func TestHomeForgetsLostItems(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a server")
+	}
+	fs := startFunnelServer(t)
+	id := fs.people(map[string]string{"mel": "member", "bob": "member"})
+	var team core.Group
+	if code, raw := fs.adminCall(http.MethodPost, "/admin/groups", core.GroupInput{Name: "Team"}, &team); code != http.StatusCreated {
+		t.Fatalf("group: %d %s", code, raw)
+	}
+	for _, n := range []string{"mel", "bob"} {
+		if code, raw := fs.adminCall(http.MethodPut, "/admin/groups/"+team.ID+"/members/"+id[n], map[string]string{"role": "manager"}, nil); code >= 300 {
+			t.Fatalf("member: %d %s", code, raw)
+		}
+	}
+	mel, bob := fs.signIn("mel"), fs.signIn("bob")
+	root := ""
+	for _, s := range mel.spaces() {
+		if s.GroupID == team.ID {
+			root = s.RootID
+		}
+	}
+	folder := mel.mkdir(root, "Harbour")
+	var s core.Share
+	if code, raw := mel.do(http.MethodPost, "/api/v1/shares", map[string]any{"node_id": folder, "kind": "link", "password": "violet kettle 47"}, &s); code >= 300 {
+		t.Fatalf("share: %d %s", code, raw)
+	}
+	u, err := url.Parse(s.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	visitor := &v4Client{fs: fs, name: "visitor"}
+	if code, _ := visitor.do(http.MethodPost, u.Path+"/api/password", map[string]string{"password": "wrong"}, nil); code != http.StatusUnauthorized {
+		t.Fatalf("a wrong link password: %d", code)
+	}
+	notices := func() []core.HomeNotice {
+		var h core.HomePage
+		if code, raw := mel.do(http.MethodGet, "/api/v1/home", nil, &h); code != http.StatusOK {
+			t.Fatalf("home: %d %s", code, raw)
+		}
+		return h.Notices
+	}
+	if got := notices(); len(got) != 1 || got[0].NodeName != "Harbour" || got[0].NodeID != folder || got[0].NoAccess {
+		t.Errorf("as a member: %+v", got)
+	}
+	if code, raw := fs.adminCall(http.MethodDelete, "/admin/groups/"+team.ID+"/members/"+id["mel"], nil, nil); code >= 300 {
+		t.Fatalf("remove: %d %s", code, raw)
+	}
+	if code, raw := bob.do(http.MethodPatch, "/api/v1/nodes/"+folder, map[string]string{"name": "Layoffs 2027"}, nil); code >= 300 {
+		t.Fatalf("rename: %d %s", code, raw)
+	}
+	if got := notices(); len(got) != 1 || got[0].NodeName != "" || got[0].NodeID != "" || !got[0].NoAccess {
+		t.Errorf("after leaving the group: %+v", got)
+	}
+}
+
+// TestFeatureSettingsArePublic: an open page follows every setting that turns
+// something on or off for the account (GET /me), so the event about it must
+// reach people who change no settings (pages.PublicSettings).
+func TestFeatureSettingsArePublic(t *testing.T) {
+	d := buildForAudit(t)
+	ctx := context.Background()
+	sys := core.SystemPrincipal(core.ViaOffline)
+	mel := &core.Principal{UserID: "usr_mel", Username: "mel", Role: core.RoleMember, Via: core.ViaSession, AuthLevel: core.AuthLevelFull}
+	mel.Caps = core.BuiltinCaps(core.RoleMember, false)
+	found := 0
+	for _, def := range settings.Defs() {
+		if def.Type != settings.TypeBool {
+			continue
+		}
+		before := pages.Features(d, mel)
+		flip, _ := json.Marshal(!d.Settings.Bool(def.Key))
+		if _, err := d.Settings.Set(core.WithPrincipal(ctx, sys), sys, map[string]json.RawMessage{def.Key: flip}); err != nil {
+			continue // not on its own (it needs another setting first)
+		}
+		changed := !maps.Equal(before, pages.Features(d, mel))
+		if changed {
+			found++
+		}
+		if changed && len(pages.PublicSettings([]string{def.Key})) == 0 {
+			t.Errorf("%s changes the features of a member, who does not hear of it", def.Key)
+		}
+		if err := d.Settings.Reset(core.WithPrincipal(ctx, sys), sys, def.Key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if found < 8 {
+		t.Errorf("only %d settings change a feature", found)
 	}
 }

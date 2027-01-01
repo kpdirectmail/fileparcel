@@ -97,21 +97,38 @@ func cleanEmail(s string) (string, error) {
 	return s, nil
 }
 
-// cleanPrefs validates a preferences object (nil → "{}").
-func cleanPrefs(raw json.RawMessage) (string, error) {
-	if len(raw) == 0 {
-		return "{}", nil
-	}
+// cleanPrefs validates a change of the preferences: a JSON object with the
+// ones to change, null for those to remove.
+func cleanPrefs(raw json.RawMessage) (map[string]json.RawMessage, error) {
 	if len(raw) > maxPrefsBytes {
-		return "", core.Invalid("prefs", "preferences are too large")
+		return nil, core.Invalid("prefs", "preferences are too large")
 	}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
-		return "", core.Invalid("prefs", "preferences must be a JSON object")
+		return nil, core.Invalid("prefs", "preferences must be a JSON object")
+	}
+	return m, nil
+}
+
+// mergePrefs applies change to the preferences cur.
+func mergePrefs(cur json.RawMessage, change map[string]json.RawMessage) (string, error) {
+	m := map[string]json.RawMessage{}
+	if err := json.Unmarshal(cur, &m); err != nil || m == nil {
+		m = map[string]json.RawMessage{} // none yet, or unreadable
+	}
+	for k, v := range change {
+		if string(v) == "null" {
+			delete(m, k)
+		} else {
+			m[k] = v
+		}
 	}
 	b, err := json.Marshal(m)
 	if err != nil {
 		return "", core.Invalid("prefs", "preferences must be a JSON object")
+	}
+	if len(b) > maxPrefsBytes {
+		return "", core.Invalid("prefs", "preferences are too large")
 	}
 	return string(b), nil
 }

@@ -114,11 +114,37 @@ func Resolve(flag string) (*Home, error) {
 	return nil, ErrNoHome
 }
 
-// IsHome reports whether dir contains a regular fileparcel.toml file.
+// IsHome reports whether dir contains a regular fileparcel.toml file and was
+// initialised to the end (no InitMarker).
 func IsHome(dir string) bool {
 	st, err := os.Stat(filepath.Join(dir, ConfigName))
-	return err == nil && st.Mode().IsRegular()
+	return err == nil && st.Mode().IsRegular() && !unfinished(dir)
 }
+
+// InitMarker is a file that a home holds while it is being initialised
+// (provision.Initialize). One that stays was left by an initialisation that
+// was killed: the keys, the owner or the backup identity may be missing, and
+// nobody was shown a password. Such a directory is not a home: nothing
+// serves or changes it, and the next initialisation starts again.
+const InitMarker = ".initialising"
+
+func unfinished(dir string) bool {
+	_, err := os.Lstat(filepath.Join(dir, InitMarker))
+	return err == nil
+}
+
+// NotAHome is the error for a directory that is not a home (Exists).
+func NotAHome(dir string) error {
+	if unfinished(dir) {
+		return fmt.Errorf("the installation in %s was interrupted before it was finished; run the same installation command again "+
+			"(it starts again from the beginning)", dir)
+	}
+	return fmt.Errorf("%s is not a FileParcel home (no %s)", dir, ConfigName)
+}
+
+// Unfinished reports whether an initialisation of this home was started and
+// did not end (it may still be running: it holds the lock).
+func (h *Home) Unfinished() bool { return unfinished(h.dir) }
 
 // Exists reports whether this home is initialised (contains fileparcel.toml).
 func (h *Home) Exists() bool { return IsHome(h.dir) }

@@ -3,6 +3,34 @@
 What changed in each version, newest first. To upgrade, see
 [Upgrade to a new version](docs/INSTALL.md#upgrade-to-a-new-version).
 
+## v13 (2027-01-02)
+
+A review of v12. One of the faults showed a name to somebody who should no longer see it.
+
+### After the upgrade
+
+- **Reload every FileParcel page that is still open in a browser.** Until then it goes on running v12, without these fixes.
+- Nothing else to do: files, accounts, messages and settings stay as they are, and the database does not change.
+
+### Fixed: security
+
+- **The home screen showed names of files and folders people can no longer open.** Somebody who had made a link to a team folder and
+  was then taken out of the team still saw the folder's name in their notifications, also a new name it was given later. The content
+  was never accessible. They now see *a folder you can no longer open*.
+
+### Fixed: faults
+
+- Cleared notifications came back, and the theme or other preferences changed back, when a second device or tab still had an older
+  copy open. Every page now saves only what you changed.
+- **An installation that was cut off** (a power failure, a closed terminal) left a half-made folder that the next try took for a
+  complete installation. It then failed, or ended without an owner account or without ever showing the password. The installer now
+  starts again, or finishes the job and says how to set a new password. This also applies to `fileparcel init` and Docker.
+- Open pages of ordinary accounts did not notice when maintenance mode or the older zip encryption was switched on or off.
+- A notification about an upload to a locked folder had a garbled sentence.
+- If deleting everything with `uninstall --purge` was cut off, the rest was no longer recognised as an installation, and the
+  uninstaller refused to finish. It can be run again now.
+- An upgrade now removes the temporary copies that an interrupted installation or upgrade left behind in `bin/`.
+
 ## v12 (2027-01-01)
 
 A home screen, and messages can be switched on and off for everybody at once.

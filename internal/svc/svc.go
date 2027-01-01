@@ -122,6 +122,9 @@ type Installed struct {
 	// registers the service and the link again from its own options instead
 	// of only replacing the binary.
 	Incomplete bool `json:"incomplete,omitempty"`
+	// Unshown: the first installation has not shown its summary with the
+	// owner's password and the backup identity yet.
+	Unshown bool `json:"unshown,omitempty"`
 	// FirewallSubnets, FirewallIfaces and FirewallAnywhere (access mode any:
 	// the ports open to every source) are what the firewall hints were
 	// computed from, so uninstall prints the matching removal commands.

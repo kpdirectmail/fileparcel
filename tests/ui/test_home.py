@@ -374,3 +374,36 @@ def test_phone(server, someone, roles_admin, settings, request, device, scheme):
     assert_tap_targets(page)
     page.set_viewport_size({"width": 320, "height": 640})
     assert_no_overflow(page)
+
+
+def test_two_devices(server, someone, new_page):
+    """What one device clears, or chooses for the looks, a page that was open on another one does not undo."""
+    api, first, user = someone("Ida ")
+    second, watch = new_page(storage_state=cookie_state(server, api))
+    api.ok("POST", "/api/v1/me/tokens", {"name": "Laptop", "scopes": ["files:read"]})
+    first.goto("/home")
+    expect(block(first, "notifications")).to_contain_text("Laptop")
+    then = api.ok("GET", "/api/v1/home")
+    second.route("**/api/v1/home", lambda route: route.fulfill(json=then))  # it does not read them again
+    second.goto("/home")
+    expect(block(second, "notifications")).to_contain_text("Laptop")
+    api.ok("POST", "/api/v1/me/tokens", {"name": "Phone", "scopes": ["files:read"]})
+    first.reload()
+    expect(block(first, "notifications")).to_contain_text("Phone")
+    first.get_by_role("button", name="Clear all").click()
+    expect(block(first, "notifications")).to_contain_text("Nothing new.")
+    # the other one knows only of the older one: clearing that does not bring back the newer one
+    expect(block(second, "notifications")).not_to_contain_text("Phone")
+    second.unroute("**/api/v1/home")
+    second.get_by_role("button", name="Clear all").click()
+    expect(block(second, "notifications")).to_contain_text("Nothing new.")
+    first.reload()
+    expect(block(first, "notifications")).to_contain_text("Nothing new.")
+    # the looks chosen there, without having heard of the density chosen here
+    api.ok("PATCH", "/api/v1/me/profile", {"prefs": {"density": "compact"}})
+    with second.expect_response(lambda r: r.url.endswith("/me/profile")) as saved:
+        second.evaluate("import(document.querySelector('script[type=module][src*=\"/js/\"]').src.replace(/\\/js\\/.*/, '/js/nav.js')).then((m) => m.setTheme('dark'))")
+    assert saved.value.ok
+    prefs = api.ok("GET", "/api/v1/me")["prefs"]
+    assert prefs["density"] == "compact" and prefs["theme"] == "dark" and prefs["home_cleared_at"], prefs
+    watch.assert_clean()

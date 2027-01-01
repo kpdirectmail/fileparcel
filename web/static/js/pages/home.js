@@ -21,7 +21,7 @@ import { pageHeader } from '../components/page-header.js';
 import { skeleton } from '../components/progress.js';
 import { toast } from '../components/toast.js';
 import { alertEl, debounce, linkFor, onEvents } from './admin/common.js';
-import { savePrefs } from './settings/common.js';
+import { currentPrefs, refreshMe, savePrefs } from './settings/common.js';
 import { announcements, chatState, messagesOn, newsOnPage, unreadAnnouncements, unreadMessages } from '../chat/state.js';
 import { nameOf } from '../chat/people-ui.js';
 import { adminItems, canUpload, navItem, startHref, teamFolders, triggerUpload } from '../nav.js';
@@ -55,12 +55,12 @@ const named = (s) => h('bdi', { text: `“${s}”` });
 function notice(n) {
   const at = String(n.at);
   const key = JSON.stringify(n);
-  const where = n.share_title ? named(n.share_title) : n.name_hidden || !n.node_name ? 'a locked folder' : named(n.node_name);
+  const where = n.share_title ? named(n.share_title) : n.name_hidden ? 'a locked folder' : n.node_name ? named(n.node_name) : `a ${n.node_kind === 'folder' ? 'folder' : 'file'} you can no longer open`;
   const times = n.count > 1 ? ` (${number(n.count)} times)` : '';
   switch (n.kind) {
     case 'upload':
-      return { key, at, icon: 'inbox', href: n.node_kind === 'folder' ? `/files/${encodeURIComponent(n.node_id)}` : '/requests',
-        text: [`${plural(n.files, 'file')} (${bytes(n.bytes)}) came in through ${n.share_kind === 'request' ? 'your file request' : 'your link'} `, where, n.who ? [' from ', h('bdi', { text: n.who })] : null] };
+      return { key, at, icon: 'inbox', href: n.node_id && n.node_kind === 'folder' ? `/files/${encodeURIComponent(n.node_id)}` : n.share_kind === 'request' ? '/requests' : '/links',
+        text: [`${plural(n.files, 'file')} (${bytes(n.bytes)}) came in through ${n.share_kind === 'request' ? 'your file request' : 'your link'} ${typeof where === 'string' ? 'to ' : ''}`, where, n.who ? [' from ', h('bdi', { text: n.who })] : null] };
     case 'link_password':
       return { key, at, icon: 'alert-triangle', tone: 'warning', href: n.share_kind === 'request' ? '/requests' : '/links',
         text: [`Somebody entered a wrong password${times} for your ${n.share_kind === 'request' ? 'file request' : 'link'} to `, where] };
@@ -227,7 +227,10 @@ export function mount(root, ctx) {
       const newest = page?.notices?.[0]?.at;
       if (!newest) return;
       try {
-        await savePrefs({ home_cleared_at: newest });
+        // Another device may have cleared later ones, which this page has not heard of: never back.
+        await refreshMe();
+        const before = String(currentPrefs().home_cleared_at || '');
+        if (!(Date.parse(before) > Date.parse(newest))) await savePrefs({ home_cleared_at: newest });
         page = { ...page, notices: [] };
         draw();
         announce('Notifications cleared');

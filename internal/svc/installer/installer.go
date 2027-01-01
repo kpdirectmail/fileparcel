@@ -220,6 +220,17 @@ func copyFile(src, dst string, mode fs.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
+	// What a copy left behind that was killed (the binary is large). A young
+	// one may belong to another process.
+	old, _ := os.ReadDir(filepath.Dir(dst))
+	for _, e := range old {
+		if !strings.HasPrefix(e.Name(), "."+filepath.Base(dst)+".tmp") || !e.Type().IsRegular() {
+			continue
+		}
+		if st, err := e.Info(); err == nil && time.Since(st.ModTime()) > 10*time.Minute {
+			_ = os.Remove(filepath.Join(filepath.Dir(dst), e.Name()))
+		}
+	}
 	f, err := os.CreateTemp(filepath.Dir(dst), "."+filepath.Base(dst)+".tmp*")
 	if err != nil {
 		return err

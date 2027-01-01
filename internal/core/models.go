@@ -113,7 +113,7 @@ type UserUpdate struct {
 	MustChangePassword *bool   `json:"must_change_password,omitempty"`
 	// QuotaBytes: null = back to the default, 0 = unlimited, >0 = limit.
 	QuotaBytes Opt[int64] `json:"quota_bytes,omitzero"`
-	// Prefs replaces the preferences object.
+	// Prefs changes the preferences it names; null removes one.
 	Prefs json.RawMessage `json:"prefs,omitempty"`
 }
 
@@ -123,7 +123,8 @@ type UserUpdate struct {
 type ProfileUpdate struct {
 	DisplayName *string `json:"display_name,omitempty"`
 	Email       *string `json:"email,omitempty"` // "" clears
-	// Prefs replaces the preferences object (theme, density, view, …).
+	// Prefs changes the preferences it names (theme, density, view, …); null
+	// removes one. The others stay: they may come from another device.
 	Prefs json.RawMessage `json:"prefs,omitempty"`
 }
 

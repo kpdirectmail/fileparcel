@@ -183,3 +183,129 @@ func TestInitializeRefusalLeavesDirAlone(t *testing.T) {
 		t.Fatalf("refused dir changed: %v", entries)
 	}
 }
+
+// An initialisation that was killed (power failure, kill -9) leaves a
+// directory that is not a home; the next one removes what it had made, and
+// nothing else, and starts again.
+func TestInitializeAfterInterruption(t *testing.T) {
+	ctx := context.Background()
+	// interrupt runs an initialisation of dir up to the build of the
+	// services and copies what is on the disk then to a new directory.
+	interrupt := func(t *testing.T, dir string) string {
+		t.Helper()
+		cut := filepath.Join(t.TempDir(), "cut")
+		_, err := Initialize(ctx, dir, ConfigOptions{Name: "first"}, Options{Admin: "admin"},
+			func(_ context.Context, h *home.Home) (*app.Deps, func(), error) {
+				if err := os.WriteFile(h.Path("keys", "half.key"), []byte("half"), 0o600); err != nil {
+					return nil, nil, err
+				}
+				if err := os.CopyFS(cut, os.DirFS(h.Dir())); err != nil {
+					return nil, nil, err
+				}
+				return nil, nil, errors.New("killed")
+			})
+		if err == nil {
+			t.Fatal("not interrupted")
+		}
+		return cut
+	}
+	build := func(t *testing.T) Builder {
+		w := newWorld(t)
+		return func(context.Context, *home.Home) (*app.Deps, func(), error) { return w.d, nil, nil }
+	}
+
+	t.Run("starts again", func(t *testing.T) {
+		src := filepath.Join(t.TempDir(), "fp")
+		if err := os.MkdirAll(filepath.Join(src, "docs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(src, "docs", "mine.md"), []byte("mine"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dir := interrupt(t, src)
+		h, err := home.New(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Exists() || !h.Unfinished() {
+			t.Fatalf("half a home passes for a home: exists %v unfinished %v", h.Exists(), h.Unfinished())
+		}
+		res, err := Initialize(ctx, dir, ConfigOptions{Name: "second"}, Options{Admin: "admin"}, build(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Owner != "admin" || !h.Exists() || h.Unfinished() {
+			t.Fatalf("res %+v exists %v unfinished %v", res, h.Exists(), h.Unfinished())
+		}
+		if _, err := os.Stat(h.Path("keys", "half.key")); !os.IsNotExist(err) {
+			t.Fatalf("the first try's key is still there: %v", err)
+		}
+		if b, _ := os.ReadFile(h.Path("docs", "mine.md")); string(b) != "mine" {
+			t.Fatal("removed a file that was there before")
+		}
+		if b, _ := os.ReadFile(h.Config()); !strings.Contains(string(b), "second") {
+			t.Fatalf("config of the first try:\n%s", b)
+		}
+	})
+
+	t.Run("never removes files or backups", func(t *testing.T) {
+		for _, name := range []string{"data/blobs/ab/blob", "backups/a.fpbak", "service/installed.json"} {
+			dir := interrupt(t, filepath.Join(t.TempDir(), "fp"))
+			f := filepath.Join(dir, name)
+			if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Initialize(ctx, dir, ConfigOptions{}, Options{Admin: "admin"}, build(t))
+			if err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+				t.Fatalf("%s: err %v", name, err)
+			}
+			for _, keep := range []string{f, filepath.Join(dir, "keys", "half.key")} {
+				if _, err := os.Stat(keep); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	})
+
+	t.Run("marker cut off", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, home.InitMarker), []byte(`{"exis`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Initialize(ctx, dir, ConfigOptions{}, Options{Admin: "admin"}, build(t)); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("marker is a link", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Symlink("/dev/zero", filepath.Join(dir, home.InitMarker)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Initialize(ctx, dir, ConfigOptions{}, Options{Admin: "admin"}, build(t)); err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+			t.Fatalf("err %v", err)
+		}
+	})
+
+	t.Run("still at work", func(t *testing.T) {
+		dir := interrupt(t, filepath.Join(t.TempDir(), "fp"))
+		h, err := home.New(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		unlock, err := h.Lock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unlock()
+		if _, err := Initialize(ctx, dir, ConfigOptions{}, Options{Admin: "admin"}, build(t)); !errors.Is(err, home.ErrLocked) {
+			t.Fatalf("err %v", err)
+		}
+		if !h.Unfinished() {
+			t.Fatal("touched a home that another process is making")
+		}
+	})
+}

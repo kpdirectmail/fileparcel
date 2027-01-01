@@ -2428,10 +2428,12 @@ what a block holds is each person's own.
 - **Events** are read from what is recorded anyway, there is no table for them: uploads through one's own links and file requests and
   wrong passwords for them, items other people shared with the account, and for the account itself a lockout, a password or second
   factor reset by an administrator, a new passkey and a new API token. The last 30 days, at most 30. A name inside a folder that is
-  locked for the caller is withheld (`name_hidden`, §7.9); what is in the trash is left out. The page shows the first 6 and the rest on
-  request.
-- **Clear all** stores the time of the newest one in the preference `home_cleared_at`; older ones are not returned again. The audit log is
-  not touched.
+  locked for the caller is withheld (`name_hidden`, §7.9); what is in the trash is left out. The name and id of an item the caller can
+  no longer open are withheld too (`no_access`), except from holders of `shares.manage`: a link outlives its maker's access, the
+  item's current name must not. The page shows the first 6 and the rest on request.
+- **Clear all** stores the time of the newest one in the preference `home_cleared_at`; older ones are not returned again. It reads `/me`
+  first and never moves that time back, so a page left open on another device cannot bring cleared ones back. The audit log is not
+  touched.
 - `GET /home` is not for API tokens (403). With `home.enabled` off it is 404, and the first page is `/files`, or `/shared` for an
   account without a personal space.
 - While the announcements block is on screen, the banner for important ones is not shown above it. Seeing one there does not mark it
@@ -2604,7 +2606,8 @@ service still applies its own rules (escalation, PermManage on nodes, the owner 
 
 **meapi (B)** (A; F unless noted) — `GET /me` (A: user, csrf, mfa, prefs, features, space ids, groups; at AuthLevel 1 the user
 object is reduced to id/username/display_name/must_change_password/mfa_enabled and prefs is empty; `staff`, the user's
-`role_id`/`role_name`/`permissions`, and the whole `pages.Features` map, §5.3) · `PATCH /me/profile` (E when the e-mail changes) ·
+`role_id`/`role_name`/`permissions`, and the whole `pages.Features` map, §5.3) · `PATCH /me/profile` (E when the e-mail changes; `prefs` is
+merged into the stored ones in one transaction, `null` removes a key, 16 KiB in all: send only what changed) ·
 `POST /me/password` (`revoke_tokens`: also revoke the account's API tokens) · `GET /me/sessions` · `DELETE /me/sessions/{id}` · `POST /me/sessions/revoke-others` · `GET /me/mfa` (A) ·
 `POST /me/totp/begin` (E) · `POST /me/totp/confirm` (E) · `DELETE /me/totp` (E) · `POST /me/recovery-codes` (E) ·
 `GET /me/passkeys` · `POST /me/passkeys/begin` (E) · `POST /me/passkeys/finish` (E) · `PATCH /me/passkeys/{id}` · `DELETE /me/passkeys/{id}` (E) ·
@@ -3891,6 +3894,12 @@ on `ingress.changed`, `network.changed` or `mdns.changed`:
    about a replaced default port stays only when that port is used; `boot` is recorded false without a service; `--dry-run --service
    system` as a normal user prints root's plan with the note that it needs `sudo`; `--access any` is explained in the plan, warned
    about in the summary, and its firewall hint opens the ports to any source only (no redundant per-network rules).
+   **Cut off** (SIGKILL, a power failure): `provision.Initialize` writes `<dir>/.initialising` (synced; the names that were there
+   before) before anything else and removes it last. While it exists the directory is not a home (`home.IsHome`): no command
+   serves, upgrades or uninstalls it, and the next `install`, `init` or `serve --init-if-missing` takes the lock, removes what the
+   first one made and starts again; it refuses when `data/blobs`, `backups` or `service` hold anything. Later steps are repaired (step 2).
+   `service/installed.json` says `incomplete` and `unshown` until the summary is printed; a repair of such a home, or of one
+   without a record, tells how to set a new password and make a new backup identity.
 2. If `<dir>/fileparcel.toml` exists → **upgrade**: metadata backup (trigger `pre-upgrade`), copy the new binary to
    `bin/fileparcel.new` and check its hash (before the stop: a full disk leaves the server running), stop service, `bin/fileparcel` →
    `bin/fileparcel.prev`, rename `.new` into place, run migrations via start, health-check `https://127.0.0.1:<port>/healthz`
@@ -4021,7 +4030,8 @@ for launchd), refusing without changes when the recorded service cannot be manag
 installer enabled it and no other user units remain enabled; remove the symlink only if it points into HOME; `--keep-data` (default)
 leaves HOME without the service and marks `installed.json` incomplete, so the next `install` on HOME registers the service and symlink
 again; `--purge` overwrites every file under `keys/` and `certs/` — and their copies in `pre-restore-*/` and crashed restore/verify
-staging — with random bytes (SSD caveat printed) then removes HOME behind guards (marker present; HOME not `/`, `$HOME`, `/usr`,
+staging — with random bytes (SSD caveat printed) then removes HOME (`bin/`, `uninstall.sh` and `fileparcel.toml` last, so a deletion
+that was cut off can be repeated) behind guards (marker present; HOME not `/`, `$HOME`, `/usr`,
 `/etc`, `/var`, `/opt` itself, the per-user shared directories such as `~/.local/share`, `~/Library/Application Support` and the
 `$XDG_*_HOME` directories, etc.; the same list refuses them as an install directory); `--remove-user` deletes the system account; prints firewall rules to remove (including the
 open-to-everyone rule of access mode `any`, recorded in `installed.json`).
@@ -4048,6 +4058,7 @@ HEALTHCHECK CMD ["/usr/local/bin/fileparcel","healthcheck"]
 ENTRYPOINT ["/usr/local/bin/fileparcel"]
 CMD ["serve","--init-if-missing"]
 ```
+An initialisation that was killed is discarded and done again at the next start (`.initialising`, §14.2).
 `--init-if-missing` uses `FILEPARCEL_ADMIN_USER`, `FILEPARCEL_ADMIN_PASSWORD_FILE` (else generates a password and logs it once).
 `docker-compose.yml`: `network_mode: host` (mDNS + real client IPs; Docker Desktop users switch to `ports:`), env as above,
 `./fileparcel-data:/data` (chown 65532 first), optional `/var/run/dbus/system_bus_socket` (Avahi) and

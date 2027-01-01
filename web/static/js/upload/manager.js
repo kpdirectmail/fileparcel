@@ -265,9 +265,9 @@ function preUploadDialog(scan, dest, prev = null) {
     zipName.el.hidden = true;
     // ZipCrypto is offered while the server allows it (boot data, or, once refused, never again on this page). A
     // re-opened dialog whose ZipCrypto was just refused still builds the choice, so that setServerError() can show
-    // AES-256 selected next to the reason.
+    // AES-256 selected next to the reason, also when this page has heard of the change by now.
     const refusedNow = prev?.error.field === 'zip_encryption';
-    const legacy = !!boot().features.zip_legacy_encryption && (!legacyRefused || refusedNow);
+    const legacy = refusedNow || (!!boot().features.zip_legacy_encryption && !legacyRefused);
     const min = Math.min(64, Math.max(8, refusedMin || Number(boot().limits?.zip_password_min) || 12));
     const protect = toggle({ label: 'Protect the .zip with a password', help: 'People who get the .zip need this password to open the files in it.' });
     const prot = protectFields({ min, legacy, method: prev?.zipEncryption || undefined });

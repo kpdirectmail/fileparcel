@@ -419,10 +419,8 @@ export function setTheme(theme) {
   const me = session.peek();
   if (me) {
     const prefs = { ...(me.prefs || me.user?.prefs || {}), theme };
-    // PATCH /me/profile replaces the whole prefs object and savePrefs() (settings/common.js) merges into the store's
-    // copy: update the store first (as savePrefs does), or the next density/view save sends the old theme back.
     session.value = { ...me, prefs, user: { ...me.user, prefs } };
-    api.patch('/me/profile', { prefs }, { handle: false }).catch(() => { /* stored locally only */ });
+    api.patch('/me/profile', { prefs: { theme } }, { handle: false }).catch(() => { /* stored locally only */ });
   }
 }
 

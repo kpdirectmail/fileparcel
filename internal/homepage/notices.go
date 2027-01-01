@@ -74,7 +74,35 @@ func (s *Service) notices(ctx context.Context, p *core.Principal) ([]core.HomeNo
 	slices.SortStableFunc(out, func(a, b core.HomeNotice) int {
 		return cmp.Or(b.At.Compare(a.At), strings.Compare(b.ID, a.ID))
 	})
-	return out[:min(len(out), maxNotices)], nil
+	out = out[:min(len(out), maxNotices)]
+	s.hideLost(ctx, p, out)
+	return out, nil
+}
+
+// hideLost takes out of the notices about p's links what p may not see any
+// more, because it left the group or lost the access: the item could have
+// been renamed since. (Who manages everyone's links sees them all, as in the
+// list of links.) Whatever else goes wrong, no name is shown.
+func (s *Service) hideLost(ctx context.Context, p *core.Principal, list []core.HomeNotice) {
+	if s.files == nil || p.Can(core.CapSharesManage) {
+		return
+	}
+	lost := map[string]bool{}
+	for i := range list {
+		n := &list[i]
+		if n.ShareKind == "" {
+			continue // what was shared with p is read with its access
+		}
+		gone, asked := lost[n.NodeID]
+		if !asked {
+			_, err := s.files.Get(ctx, p, n.NodeID)
+			gone = err != nil && !errors.Is(err, core.ErrNodeLocked)
+			lost[n.NodeID] = gone
+		}
+		if gone {
+			n.NodeID, n.NodeName, n.NoAccess = "", "", true
+		}
+	}
 }
 
 // clearedAt reads PrefCleared (zero when it is missing or not a time).

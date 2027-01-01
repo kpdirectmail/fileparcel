@@ -356,6 +356,10 @@ export function hasSpace(me = session.peek()) {
   return u.role_id === undefined && !!u.role && u.role !== 'guest';
 }
 
+/** refreshMe() calls so far, and the last of them that got an answer. */
+let meCalls = 0;
+let meAnswered = 0;
+
 /**
  * Re-read GET /me into the session store (and the CSRF token, which rotates with the session). The navigation,
  * the route guard and every check above follow the store.
@@ -363,8 +367,11 @@ export function hasSpace(me = session.peek()) {
  * @returns {Promise<any>} the /me payload (null on failure)
  */
 export async function refreshMe(signal) {
+  const call = ++meCalls;
   try {
     const res = await api.get('/me', { signal, handle: false });
+    if (call < meAnswered) return session.peek(); // a later question was answered first: this is older
+    meAnswered = call;
     const me = res && res.user ? res : res && res.id ? { user: res } : null;
     if (!me || !adoptMe(me)) return null; // somebody else is signed in now: the page reloads
     // The answer is the whole session: what it leaves out (space_id, elevated_until) the account no longer has.

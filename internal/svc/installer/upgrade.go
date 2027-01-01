@@ -67,6 +67,8 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 	// and, when `install` runs on it, for a home that is not (or no longer)
 	// fully installed — after `uninstall --keep-data`, after an install that
 	// failed once the home was initialised, or after the home was moved.
+	// The first installation was cut off before it showed the credentials.
+	firstRun := o.Install != nil && (rec == nil || rec.Unshown)
 	repair := rec == nil || (o.Install != nil && (rec.Incomplete || movedHome(rec.Home, h.Dir())))
 	var repairNotes []string
 	if repair {
@@ -450,6 +452,13 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 		s.NextSteps = append(s.NextSteps, "restart the server: "+svc.ShellQuote(h.Binary())+" serve --home "+svc.ShellQuote(h.Dir()))
 	} else if !started {
 		s.NextSteps = append(s.NextSteps, "start the service: fileparcel service start")
+	}
+	if firstRun {
+		// It was cut off after the home was ready: what is shown only once
+		// may not have been shown.
+		s.NextSteps = append(s.NextSteps,
+			"if the first installation never showed you the password of the owner account, set a new one: fileparcel user reset-password NAME (see \"fileparcel user list\")",
+			"if it never showed you the backup identity either, make a new one: fileparcel backup identity generate")
 	}
 	s.NextSteps = append(s.NextSteps, "check everything with \"fileparcel doctor\"")
 	return s.Print(in.Out, in.JSON)

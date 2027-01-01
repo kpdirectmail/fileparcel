@@ -366,7 +366,7 @@ not_ours() {
         esac
         case $rel in
             bin | docs | data | data/blobs | keys | certs | backups | logs | tmp | run | service | \
-                uninstall.sh | .uninstall.sh.tmp* | VERSION | .VERSION.tmp* | fileparcel.toml | fileparcel.toml.tmp | \
+                uninstall.sh | .uninstall.sh.tmp* | VERSION | .VERSION.tmp* | fileparcel.toml | fileparcel.toml.tmp | .initialising | \
                 .fileparcel.toml.edit-* | docs.old | docs.new | .docs.new* | pre-restore-* | \
                 data/fileparcel.db* | backups/*.fpbak | backups/.*.partial) continue ;;
         esac
@@ -613,6 +613,10 @@ if [ "$PURGE" -eq 1 ]; then
     say "Note: on SSDs and copy-on-write file systems overwriting cannot guarantee that the old key"
     say "bytes are physically gone; full-disk encryption (LUKS/FileVault) covers that."
     say "Deleting $FP_HOME"
+    # What makes it an installation goes last, so that a deletion that fails
+    # or is cut off can be repeated with this script.
+    find "$FP_HOME/" -mindepth 1 -maxdepth 1 ! -name bin ! -name uninstall.sh ! -name fileparcel.toml -exec rm -rf -- {} +
+    rm -rf -- "$FP_HOME/bin"
     rm -rf -- "$FP_HOME"
 fi
 

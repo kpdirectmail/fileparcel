@@ -1342,6 +1342,37 @@ func TestInstallFailureAfterInitShowsCredentials(t *testing.T) {
 	}
 }
 
+// An install killed before it showed its summary: the next one finishes it
+// and says how to get a password nobody has seen. After a complete install
+// nothing of the kind is said.
+func TestInstallKilledBeforeSummary(t *testing.T) {
+	const hint = "fileparcel user reset-password"
+	for _, unshown := range []bool{true, false} {
+		e := newEnv(t, "linux", 1000)
+		dir := e.dir("fp")
+		o := InstallOptions{Dir: dir, Yes: true, NoSymlink: true}
+		must(t, e.in.Install(context.Background(), o))
+		h := mustHome(t, dir)
+		rec, err := svc.ReadInstalled(h)
+		must(t, err)
+		if rec.Incomplete || rec.Unshown {
+			t.Fatalf("a complete install is recorded as %+v", rec)
+		}
+		if unshown { // as it is on the disk until the summary is out
+			rec.Incomplete, rec.Unshown = true, true
+			must(t, e.in.writeRecord(h, rec))
+		}
+		e.out.Reset()
+		must(t, e.in.Install(context.Background(), o))
+		if got := strings.Contains(e.out.String(), hint); got != unshown {
+			t.Errorf("unshown %v: hint shown %v:\n%s", unshown, got, e.out.String())
+		}
+		if rec, _ := svc.ReadInstalled(h); rec.Incomplete || rec.Unshown {
+			t.Errorf("unshown %v: record after the second install %+v", unshown, rec)
+		}
+	}
+}
+
 // A system install whose initialisation fails removes the service account it
 // created (a rerun would not know it created it).
 func TestInstallInitFailureRemovesCreatedAccount(t *testing.T) {
@@ -1601,6 +1632,35 @@ func TestUninstallLingerKeptForOtherUnits(t *testing.T) {
 	}
 	if !strings.Contains(e.out.String(), "linger stays enabled") {
 		t.Errorf("no warning:\n%s", e.out.String())
+	}
+}
+
+// A deletion that fails half-way leaves something the uninstaller still
+// takes for an installation, so running it again finishes the job.
+func TestUninstallPurgeCanBeRepeated(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may delete everything")
+	}
+	e := newEnv(t, "linux", 1000)
+	dir := e.dir("fp")
+	must(t, e.in.Install(context.Background(), InstallOptions{Dir: dir, Yes: true, Service: "none", NoSymlink: true}))
+	h := mustHome(t, dir)
+	stuck := h.Path("zz-stuck")
+	must(t, os.Mkdir(stuck, 0o700))
+	must(t, os.WriteFile(filepath.Join(stuck, "f"), nil, 0o600))
+	must(t, os.Chmod(stuck, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(stuck, 0o700) })
+	o := UninstallOptions{Home: h, Yes: true, Purge: true}
+	if err := e.in.Uninstall(context.Background(), o); err == nil || !strings.Contains(err.Error(), "run the uninstaller again") {
+		t.Fatalf("err %v", err)
+	}
+	if !h.Exists() {
+		t.Fatal("the rest is not recognised as an installation any more")
+	}
+	must(t, os.Chmod(stuck, 0o700))
+	must(t, e.in.Uninstall(context.Background(), o))
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("home left: %v", err)
 	}
 }
 

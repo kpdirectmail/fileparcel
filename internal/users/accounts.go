@@ -287,7 +287,8 @@ func (s *Service) Update(ctx context.Context, by *core.Principal, id string, in 
 		}
 	}
 	// Validate inputs before opening the transaction.
-	var displayName, email, prefs *string
+	var displayName, email *string
+	var prefs map[string]json.RawMessage
 	if in.DisplayName != nil {
 		v, err := cleanDisplayName(*in.DisplayName)
 		if err != nil {
@@ -310,7 +311,7 @@ func (s *Service) Update(ctx context.Context, by *core.Principal, id string, in 
 		if err != nil {
 			return nil, err
 		}
-		prefs = &v
+		prefs = v
 	}
 	var quota *int64
 	if in.QuotaBytes.Set && !in.QuotaBytes.Null {
@@ -378,7 +379,11 @@ func (s *Service) Update(ctx context.Context, by *core.Principal, id string, in 
 			sets, args = append(sets, "email = ?"), append(args, db.NullString(*email)) // case-only change
 		}
 		if prefs != nil {
-			sets, args = append(sets, "prefs = ?"), append(args, *prefs)
+			merged, err := mergePrefs(cur.Prefs, prefs)
+			if err != nil {
+				return err
+			}
+			sets, args = append(sets, "prefs = ?"), append(args, merged)
 		}
 		if in.MustChangePassword != nil && *in.MustChangePassword != cur.MustChangePassword {
 			sets, args = append(sets, "must_change_password = ?"), append(args, db.Bool(*in.MustChangePassword))
