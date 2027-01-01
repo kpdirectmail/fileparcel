@@ -86,7 +86,13 @@ export function newMessageDialog() {
  */
 export async function securityCodeDialog(me, own, member) {
   const theirs = /** @type {import('./crypto.js').PublicIdentity} */ (member.identity);
-  const code = await securityCode(own, theirs);
+  let code;
+  try {
+    code = await securityCode(own, theirs);
+  } catch (err) {
+    toast.error(err);
+    return false;
+  }
   const state = await trust(me, theirs);
   const name = nameOf(member);
   return new Promise((resolve) => {

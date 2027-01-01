@@ -3,6 +3,35 @@
 What changed in each version, newest first. To upgrade, see
 [Upgrade to a new version](docs/INSTALL.md#upgrade-to-a-new-version).
 
+## v11 (2027-01-01)
+
+A second look at the messages and announcements of v10. The server part is unchanged; all of this is in the web app.
+
+### After the upgrade
+
+- **Reload every FileParcel page that is still open in a browser.** Until then it goes on running v10, without these fixes.
+- Nothing else to do: messages, keys, files, accounts and settings stay as they are, and the database does not change.
+
+### Fixed: security of messages
+
+- **The security code trusted the server with your own public key.** A server that had been tampered with could have exchanged the
+  keys of both people and still shown them matching codes. Each browser now checks the code against the keys it really uses.
+- A third person that a tampered server adds to a conversation of two is no longer accepted. Before, the first message of a new
+  conversation could have gone to them without a notice.
+- After you compared a security code, messages in that person's name that were signed with other keys are marked.
+- When keys changed twice in a short time, the warning *The security code changed* could disappear again. It stays now.
+- **Locking your messages and signing out now reach every open tab.** Other tabs went on showing what they had open.
+- A web address in a message cannot be made to look like another one with characters that reverse the direction of writing.
+
+### Fixed: faults
+
+- After you changed your message password, the new one was refused until you reloaded the page, in every tab that was open.
+- If the connection broke off while you made a recovery key, the old key could have stopped working without the new one being shown.
+- While messages came in, a click on a conversation in the list could do nothing, and the keyboard focus was lost.
+- Messages that were deleted while your browser had no connection stayed visible until you reloaded the page.
+- A message that failed while you were on another page said *Sending…* for ever when you came back.
+- With more than 50 announcements, one could be missing after *Load more*, and a change to an older one did not show.
+
 ## v10 (2027-01-01)
 
 People can now write to each other: in private, in their groups and in a public chat. Private and group messages are end-to-end

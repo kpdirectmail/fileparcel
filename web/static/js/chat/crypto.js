@@ -431,13 +431,17 @@ export async function openMessage(conversation, key, m, sender) {
 
 /**
  * The code two people compare to be sure that nobody exchanged their keys on the way: twelve groups of five digits,
- * the same on both sides.
+ * the same on both sides. Both are checked here once more: the code must be about the keys behind the ids in use, not
+ * about others that came with them.
  * @param {PublicIdentity} a @param {PublicIdentity} b
  * @returns {Promise<string[]>}
  */
 export async function securityCode(a, b) {
   const sums = [];
-  for (const p of [a, b]) sums.push(await fingerprint(p.user_id, fromBase64(p.dh), fromBase64(p.sig)));
+  for (const p of [a, b]) {
+    await checkIdentity(p);
+    sums.push(await fingerprint(p.user_id, fromBase64(p.dh), fromBase64(p.sig)));
+  }
   sums.sort((x, y) => { const i = x.findIndex((v, k) => v !== y[k]); return i < 0 ? 0 : x[i] - y[i]; });
   const d = new Uint8Array(await crypto.subtle.digest('SHA-512', frame('fileparcel-chat-code-v1', ...sums)));
   const out = [];

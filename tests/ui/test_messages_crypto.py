@@ -87,6 +87,7 @@ async (v) => {
     'a changed text': () => c.openMessage(v.conversation, key, { ...m, ciphertext: flip(m.ciphertext, 20) }, v.identity),
     'a message in the name of somebody else': () => c.openMessage(v.conversation, key, { ...m, identity: p.id }, p),
     'a changed signature': () => c.openMessage(v.conversation, key, { ...m, signature: flip(m.signature, 5) }, v.identity),
+    'a security code about other keys under the same id': () => c.securityCode({ ...v.identity, dh: p.dh, sig: p.sig }, p),
     'the key of another epoch': () => c.openMessage(v.conversation, foreign.key, m, v.identity),
   };
   const wrong = [];

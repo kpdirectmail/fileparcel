@@ -2387,7 +2387,7 @@ group, and who manages the public workspace to everyone. Whoever may announce so
 announced there. They are sealed fields, not end to end: also people who join later read them.
 
 **Live updates.** Events (§5.3) say that something happened, never what; the browser then asks for what came after the last message it
-has. The web app holds a message back when somebody it did not show as a reader can read along by the time it is sent
+has. When the stream opens again it also reads the members and the loaded messages anew: deletions may have been missed. The web app holds a message back when somebody it did not show as a reader can read along by the time it is sent
 (`NewReaderError` in `chat/client.js`).
 
 **Deleting.** A group takes its conversation and announcements with it. An account takes its private keys; its messages stay for the
@@ -2396,7 +2396,7 @@ made.
 
 **Browser side.** `chat/crypto.js` has no DOM, network or storage; `chat/client.js` checks everything before it is displayed;
 `chat/store.js` keeps the opened keys in IndexedDB (`fp-chat`) as `CryptoKey`s that cannot be exported, until sign-out, and which
-keys others had when they were last seen. Decrypted messages are never stored. `chat/state.js` (unread counts, banners) is part of
+keys others had when they were last seen. Locking and signing out also close what the other tabs show (`BroadcastChannel`). Decrypted messages are never stored. `chat/state.js` (unread counts, banners) is part of
 the shell; the rest loads with the page. Text is displayed with `linkedText` (text nodes and `http(s)` links, `noopener noreferrer
 nofollow`).
 

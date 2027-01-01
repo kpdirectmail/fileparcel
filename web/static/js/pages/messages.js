@@ -20,7 +20,7 @@ import { alertEl } from './admin/common.js';
 import { chatState, messagesOn, refreshChat } from '../chat/state.js';
 import { available } from '../chat/crypto.js';
 import { lock, onLock, openedKeys } from '../chat/client.js';
-import { conversation, dropDrafts } from '../chat/conversation.js';
+import { conversation, dropDrafts, reconcile } from '../chat/conversation.js';
 import { changePasswordDialog, keyCard, newRecoveryDialog, startOver } from '../chat/keys-ui.js';
 import { avatar, newMessageDialog } from '../chat/people-ui.js';
 
@@ -123,27 +123,57 @@ export function mount(root, ctx) {
     });
   }
 
-  /** @param {any} st core.ChatState */
-  function drawList(st) {
-    listEl.replaceChildren(...st.conversations.map((/** @type {any} */ c) => {
-      const locked = c.encrypted && !keys.peek();
-      const name = c.name || 'Former account';
-      return h('li', null, h('a', {
-        class: 'chat-item',
-        href: `/messages/${encodeURIComponent(c.id)}`,
-        attrs: { 'aria-current': c.id === openId ? 'true' : null },
-        dataset: { unread: (c.unread > 0 && !c.muted) || null },
-      },
+  /** The entries of the list, by what does not change in them. @type {Map<string, {el: HTMLElement, set: (c: any) => void}>} */
+  let entries = new Map();
+
+  /**
+   * One entry. Its elements stay when a message comes in: a click on them, or the focus, would be lost otherwise.
+   * @param {any} c core.ChatConversation
+   */
+  function entry(c) {
+    const name = c.name || 'Former account';
+    const locked = h('span', { text: '· locked' });
+    const at = h('time');
+    const muted = h('span', null, icon('bell-off', { size: 14 }));
+    const unread = h('span', { class: 'nav-badge' });
+    const link = h('a', { class: 'chat-item', href: `/messages/${encodeURIComponent(c.id)}`, attrs: { 'aria-current': c.id === openId ? 'true' : null } },
       c.kind === 'direct' ? avatar(name) : h('span', { class: 'avatar', attrs: { 'aria-hidden': 'true' } }, icon(c.kind === 'group' ? 'users' : 'globe', { size: 18 })),
       h('span', { class: 'chat-item-text' },
         h('strong', { attrs: { dir: 'auto' }, text: name }),
-        h('small', null, c.encrypted ? icon('lock', { size: 12 }) : null, h('span', { text: kindText(c) }), locked && own() ? h('span', { text: '· locked' }) : null)),
-      h('span', { class: 'chat-item-end' },
-        c.last_at ? h('time', { attrs: { datetime: c.last_at, title: dateTime(c.last_at) }, text: shortTime(c.last_at) }) : null,
-        h('span', { class: 'cluster' },
-          c.muted ? icon('bell-off', { size: 14 }) : null,
-          c.unread ? h('span', { class: 'nav-badge', attrs: { 'aria-label': `${c.unread} unread` }, text: c.unread > 99 ? '99+' : String(c.unread) }) : null))));
-    }));
+        h('small', null, c.encrypted ? icon('lock', { size: 12 }) : null, h('span', { text: kindText(c) }), locked)),
+      h('span', { class: 'chat-item-end' }, at, h('span', { class: 'cluster' }, muted, unread)));
+    return {
+      el: h('li', null, link),
+      /** @param {any} now */
+      set(now) {
+        link.toggleAttribute('data-unread', now.unread > 0 && !now.muted);
+        locked.hidden = !(now.encrypted && !keys.peek() && own());
+        at.hidden = !now.last_at;
+        if (now.last_at) {
+          at.setAttribute('datetime', now.last_at);
+          at.title = dateTime(now.last_at);
+          at.textContent = shortTime(now.last_at);
+        }
+        muted.hidden = !now.muted;
+        unread.hidden = !now.unread;
+        unread.textContent = now.unread > 99 ? '99+' : String(now.unread);
+        unread.setAttribute('aria-label', `${now.unread} unread`);
+      },
+    };
+  }
+
+  /** @param {any} st core.ChatState */
+  function drawList(st) {
+    /** @type {typeof entries} */
+    const next = new Map();
+    for (const c of st.conversations) {
+      const key = JSON.stringify([c.id, c.name, kindText(c)]);
+      const e = entries.get(key) || entry(c);
+      e.set(c);
+      next.set(key, e);
+    }
+    entries = next;
+    reconcile(listEl, [...next.values()].map((e) => e.el));
   }
 
   /** @param {any} st */
@@ -205,6 +235,7 @@ export function mount(root, ctx) {
     if (k && id && k.id !== id) openedKeys(userId, chatState.peek().identity).then((v) => { keys.value = v; });
   });
   const offLock = onLock(() => {
+    if (!keys.peek()) return;
     dropDrafts();
     keys.value = null;
     toast.success('Your messages are locked on this device');

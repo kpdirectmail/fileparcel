@@ -465,7 +465,7 @@ somebody left open is not enough to try passwords without a limit. Ten wrong gue
 each one is in the audit log (`chat.unlock_fail`). The password itself never leaves the browser.
 
 In the browser the opened keys are `CryptoKey` objects that no script can export, in IndexedDB until the person
-signs out or locks the messages, or, if they chose so, only as long as the page is open.
+signs out or locks the messages (which reaches every open tab), or, if they chose so, only as long as the page is open.
 
 ### 12.4 Messages
 
@@ -478,7 +478,9 @@ signature  = Sign(sender, frame("fileparcel-chat-signature-v1", conversation, n,
 `client_id` is 16 random bytes in hexadecimal, chosen by the browser; sending the same message twice after a
 lost answer stores it once. A reader shows the text only if the sender is one of the recipients of the epoch, the
 public keys belong to the account the server names as the sender, and signature and decryption hold. Otherwise
-the message is shown as one that could not be checked.
+the message is shown as one that could not be checked. That includes messages in one's own name that were signed with
+other keys than one's own. Once the security code of somebody was compared, messages in their name that were signed
+with other keys than the compared ones are marked.
 
 ### 12.5 Who reads along
 
@@ -487,7 +489,7 @@ somebody joined or set up new message keys between writing and sending, the mess
 decides. Changes show in the conversation ("… can read from here on") before the next message is written.
 
 Everybody's browser remembers the identities it has seen. When somebody's identity changes, the conversation says
-so; if their security code had been compared, nothing is sent until the writer has dealt with it.
+so; if their security code had been compared, nothing is sent until the writer has dealt with it. A conversation of two with a third reader is not opened at all.
 
 ### 12.6 Security code
 
@@ -498,6 +500,9 @@ person or on the phone:
 d    = SHA-512(frame("fileparcel-chat-code-v1", fingerprints of both in ascending order))
 code = uint40be(d[0:5]) mod 100000, uint40be(d[5:10]) mod 100000, … (12 groups)
 ```
+
+Both fingerprints are computed from keys that were checked against their ids (§12.1), and one's own id has to be that
+of the private keys in the browser: a server cannot make two codes match by changing both sides.
 
 ### 12.7 What this does not cover
 
@@ -511,6 +516,9 @@ code = uint40be(d[0:5]) mod 100000, uint40be(d[5:10]) mod 100000, … (12 groups
   the conversation, and what was written before stays unreadable to the new account.
 - **No forward secrecy.** Conversation keys last until the members change, and whoever gets somebody's private keys
   can read everything that was ever sealed to them.
+- **An old message password with an old backup.** Another password encrypts the same private keys again. Whoever has a
+  backup from before, its master key and the old password can still open them. If somebody knows the password, start
+  over with new message keys.
 - **A weak message password.** Whoever has both the database and the master key can try passwords without a limit;
   the slow derivation only makes that expensive.
 - **The devices themselves**, and what people do with what they read.

@@ -32,7 +32,7 @@ import { toast } from './components/toast.js';
 import { dialog } from './components/dialog.js';
 import { openPalette, showShortcuts } from './components/palette.js';
 import { unreadMessages, unreadAnnouncements } from './chat/state.js';
-import { forgetKeys } from './chat/store.js';
+import { lockAll } from './chat/store.js';
 
 /**
  * @typedef {Object} NavItem
@@ -432,7 +432,7 @@ export async function signOut() {
     const regs = await navigator.serviceWorker?.getRegistrations?.();
     regs?.forEach((r) => r.active?.postMessage({ type: 'logout' }));
   } catch { /* ignore */ }
-  await forgetKeys(); // the opened keys of private messages
+  await lockAll(); // the opened keys of private messages
   // Unfinished uploads are this user's data (file names, sizes, destination): drop them now instead of leaving them
   // in storage for whoever uses this browser next. The literal key is upload/manager.js STORE_KEY — importing it
   // here would be a cycle (manager.js imports currentFolder from this module).

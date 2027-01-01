@@ -618,12 +618,15 @@ recovery key without the old one, and wrong guesses are limited and audited (`ch
   somebody's private keys open everything that was ever encrypted for them.
 - **Weak message passwords** against somebody who has the database *and* the master key. They need at least 10 characters,
   and common ones are refused; each guess costs 1,000,000 rounds of PBKDF2.
+- **An old message password.** Changing it does not change the keys: an old backup, its master key and the old password still open
+  them. If somebody knows your password, start over with new message keys.
 - **Mistakes in the design.** No independent cryptographer has reviewed it. For messages that lives depend on, use a messenger
   that was, such as Signal.
-- **Devices.** Until sign-out or *Lock my messages*, the browser keeps the opened keys in a form that scripts can use but not copy.
+- **Devices.** Until sign-out or *Lock my messages* (in any tab), the browser keeps the opened keys in a form that scripts can use but not copy.
 
-The **public chat** and **announcements** are not end-to-end encrypted: everyone with an account can read them, also those who get
-one later. They are encrypted on the disk like other secrets, and the server can read them.
+The **public chat** and **announcements** are not end-to-end encrypted. Everyone who can see the public workspace can read the chat,
+and everyone with an account the announcements (one for a group: its members), also who comes later. They are encrypted on the disk
+like other secrets, and the server can read them.
 
 ## Tailscale Funnel, Serve and VPNs
 

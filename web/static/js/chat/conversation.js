@@ -39,6 +39,8 @@ const KEYBOARD_MIN = 200;
 const drafts = new Map();
 /** What could not be sent, by conversation: a visit to another page must not lose it. @type {Map<string, Unsent[]>} */
 const unsent = new Map();
+/** Draws the open conversation again, by its id: what is on its way may have been written on a visit before. @type {Map<string, () => void>} */
+const views = new Map();
 
 /** Somebody signed out or locked their messages: nothing of theirs stays in this page. */
 export function dropDrafts() {
@@ -47,7 +49,7 @@ export function dropDrafts() {
 }
 
 /** Make the children of parent exactly nodes, touching as few as possible (selection and focus survive). @param {HTMLElement} parent @param {Node[]} nodes */
-function reconcile(parent, nodes) {
+export function reconcile(parent, nodes) {
   /** @type {ChildNode | null} */
   let at = parent.firstChild;
   for (const n of nodes) {
@@ -67,9 +69,15 @@ function reconcile(parent, nodes) {
  */
 export function conversation(o) {
   const channel = new Channel(o.id, o.userId, o.identity);
+  /** One's own public keys, when they are the ones this browser uses: for the security code. */
+  const own = o.identity && o.own?.id === o.identity.id ? o.own : null;
   const abort = new AbortController();
   /** @type {Map<string, Message>} */
   const messages = new Map();
+  /** Deleted ones: a page that was on its way at that moment may still have their text. @type {Set<string>} */
+  const deleted = new Set();
+  /** @param {Message} m */
+  const keep = (m) => messages.set(m.id, deleted.has(m.id) ? { ...m, text: '', error: '', deleted: true } : m);
   const outbox = unsent.get(o.id) || [];
   unsent.set(o.id, outbox);
   /** The last message that was fetched in order; what I sent myself does not count, others may have been faster. */
@@ -101,7 +109,8 @@ export function conversation(o) {
   const input = h('textarea', {
     class: 'chat-input',
     value: drafts.get(o.id) || '',
-    attrs: { rows: 1, maxlength: MAX_TEXT, placeholder: 'Write a message', 'aria-label': 'Message', dir: 'auto', enterkeyhint: 'enter' },
+    // autocomplete: browsers write what is typed into other fields to the disk, to restore the page
+    attrs: { rows: 1, maxlength: MAX_TEXT, placeholder: 'Write a message', 'aria-label': 'Message', dir: 'auto', enterkeyhint: 'enter', autocomplete: 'off' },
     on: { input: onInput, keydown: onKey, focus: fitKeyboard, blur: () => window.setTimeout(fitKeyboard, 0) },
   });
   const sendBtn = iconButton({ icon: 'send', label: 'Send', variant: 'primary', onClick: () => { submit(); } });
@@ -160,7 +169,8 @@ export function conversation(o) {
       : m.error
         ? h('p', { class: 'chat-text chat-text--bad' }, icon('alert-triangle', { size: 16 }), h('span', { text: `This message could not be checked: ${m.error}.` }))
         : h('p', { class: 'chat-text', attrs: { dir: 'auto' } }, linkedText(m.text.length > MAX_TEXT ? `${m.text.slice(0, MAX_TEXT)}…` : m.text));
-    const bubble = h('div', { class: 'chat-bubble' }, body, h('time', { class: 'chat-time', attrs: { datetime: m.at, title: dateTime(m.at) }, text: time(m.at) }));
+    const doubt = m.otherKeys && !m.deleted ? h('p', { class: 'chat-text chat-text--bad' }, icon('alert-triangle', { size: 16 }), h('span', { text: 'Signed with message keys that are not the ones you compared.' })) : null;
+    const bubble = h('div', { class: 'chat-bubble' }, body, doubt, h('time', { class: 'chat-time', attrs: { datetime: m.at, title: dateTime(m.at) }, text: time(m.at) }));
     const items = () => [
       m.text ? { label: 'Copy text', icon: 'copy', onClick: () => copyText(m.text, 'Message') } : null,
       mayDelete(m) ? { label: 'Delete for everybody', icon: 'trash', danger: true, onClick: () => remove(m) } : null,
@@ -231,7 +241,7 @@ export function conversation(o) {
         }
       }
       const first = split || !prev || prev.sender?.id !== m.sender?.id || at.getTime() - (toDate(prev.at)?.getTime() || 0) > BLOCK_MS;
-      out.push(keyed(next, m.id, `${first}|${m.deleted}|${m.error}|${nameOf(m.sender)}|${channel.detail?.access}`, () => messageEl(m, first)));
+      out.push(keyed(next, m.id, `${first}|${m.deleted}|${m.error}|${m.otherKeys}|${nameOf(m.sender)}|${channel.detail?.access}`, () => messageEl(m, first)));
       prev = m;
     }
     // who will read the next message shows before it is written
@@ -267,7 +277,7 @@ export function conversation(o) {
   // ---- loading ----
   /** @param {{items: Message[]}} page */
   const add = (page) => {
-    for (const m of page.items) messages.set(m.id, m);
+    for (const m of page.items) keep(m);
     for (const u of [...outbox]) if (page.items.some((m) => m.clientId === u.clientId)) outbox.splice(outbox.indexOf(u), 1);
   };
 
@@ -347,6 +357,24 @@ export function conversation(o) {
     return syncing;
   }
 
+  /** After a time without events: who is here now, what was written, and which messages were deleted. */
+  async function catchUp() {
+    reload();
+    await sync();
+    const from = Math.min(...[...messages.values()].map((m) => m.seq));
+    try {
+      let before = 0;
+      for (let more = true; more;) {
+        const page = await channel.messages({ limit: 200, ...(before ? { before } : {}), signal: abort.signal });
+        if (destroyed) return;
+        for (const m of page.items) if (messages.has(m.id)) keep(m);
+        before = page.items[0]?.seq || 0;
+        more = page.more && before > from;
+      }
+      draw();
+    } catch { /* the next time the stream opens */ }
+  }
+
   // ---- header, notices ----
   /** @param {string} why nothing can be written, '' when it can */
   function setBlocked(why) {
@@ -356,9 +384,11 @@ export function conversation(o) {
     sendBtn.disabled = !!why || !input.value.trim();
   }
 
+  let heads = 0;
   async function drawHead() {
     const d = channel.detail;
     if (!d) return;
+    const my = ++heads;
     titleEl.textContent = d.name || 'Former account';
     faceEl.replaceChildren(d.kind === 'direct' ? avatar(d.name || '?') : h('span', { class: 'avatar', attrs: { 'aria-hidden': 'true' } }, icon(d.kind === 'group' ? 'users' : 'globe', { size: 18 })));
     const members = d.members || [];
@@ -387,12 +417,12 @@ export function conversation(o) {
       box.push(alertEl(compared ? 'danger' : 'warning', `The security code of ${nameOf(m)} changed`,
         compared ? 'You compared the old one. Most likely they started over after losing their message password, but it could also be somebody reading along. Ask them, and compare the new code.' : 'Most likely they started over after losing their message password. If you want to be sure, compare the code.',
         h('div', { class: 'cluster' },
-          button({ label: 'Compare', size: 'sm', onClick: async () => { if (o.own && (await securityCodeDialog(o.userId, o.own, m))) await drawHead(); } }),
+          button({ label: 'Compare', size: 'sm', onClick: async () => { if (own && (await securityCodeDialog(o.userId, own, m))) await drawHead(); } }),
           button({ label: compared ? 'Write anyway' : 'OK', size: 'sm', variant: 'ghost', onClick: async () => { await accept(o.userId, identity, false); await drawHead(); } }))));
     }
-    if (destroyed) return;
+    if (destroyed || my !== heads) return; // somebody's keys changed meanwhile: that is drawn by who came later
     notices.replaceChildren(...box);
-    shownReaders = channel.readers().map((p) => p.id);
+    shownReaders = members.flatMap((m) => (m.identity ? [m.identity.id] : []));
     setBlocked(why);
     composer.hidden = d.access === 'read';
     if (d.access === 'read') notices.append(h('p', { class: 'chat-note' }, icon('info', { size: 16 }), h('span', { text: why })));
@@ -411,7 +441,7 @@ export function conversation(o) {
 
   async function showMembers() {
     await reload();
-    if (channel.detail && !destroyed) await membersDialog({ me: o.userId, own: o.own, detail: channel.detail, onVerified: () => { drawHead(); } });
+    if (channel.detail && !destroyed) await membersDialog({ me: o.userId, own, detail: channel.detail, onVerified: () => { drawHead(); } });
   }
 
   /** @param {HTMLElement} anchor */
@@ -424,7 +454,7 @@ export function conversation(o) {
       align: 'end',
       title: d.name,
       items: [
-        partner && o.own ? { label: 'Security code', icon: 'shield-check', onClick: async () => { if (await securityCodeDialog(o.userId, /** @type {any} */ (o.own), partner)) drawHead(); } } : null,
+        partner && own ? { label: 'Security code', icon: 'shield-check', onClick: async () => { if (await securityCodeDialog(o.userId, own, partner)) drawHead(); } } : null,
         {
           label: d.muted ? 'Count unread messages again' : 'Mute',
           icon: d.muted ? 'bell' : 'bell-off',
@@ -456,9 +486,10 @@ export function conversation(o) {
 
   /** @param {string} id of a deleted message */
   function gone(id) {
+    deleted.add(id);
     const m = messages.get(id);
     if (!m || m.deleted) return;
-    messages.set(id, { ...m, text: '', error: '', deleted: true });
+    keep(m);
     draw();
   }
 
@@ -504,15 +535,21 @@ export function conversation(o) {
         const m = await channel.send(u.text, u.clientId, u.readers);
         const i = outbox.indexOf(u);
         if (i >= 0) outbox.splice(i, 1);
-        if (destroyed) return;
-        if (!messages.has(m.id)) messages.set(m.id, m);
+        if (destroyed) {
+          views.get(o.id)?.();
+          return;
+        }
+        if (!messages.has(m.id)) keep(m);
         draw();
         scrollToEnd();
         sync(); // in case the event stream is down, and for what others wrote in between
       } catch (err) {
         u.state = 'failed';
         u.error = errorMessage(err);
-        if (destroyed) return;
+        if (destroyed) {
+          views.get(o.id)?.();
+          return;
+        }
         if (err instanceof NewReaderError) await drawHead();
         draw();
         if (nearEnd()) scrollToEnd();
@@ -543,11 +580,14 @@ export function conversation(o) {
     events.on('chat.deleted', (d) => { if (mine(d)) gone(d.message); }),
     events.on('chat.changed', (d) => { if (mine(d) || d?.kind === 'keys') reload(); }),
     events.on('authz.changed', () => { reload(); }),
-    events.on('sse.open', () => { if (channel.detail) sync(); }),
+    events.on('sse.open', () => { if (channel.detail) catchUp(); }),
   ];
   const onVisible = () => markRead();
   document.addEventListener('visibilitychange', onVisible);
   window.visualViewport?.addEventListener('resize', fitKeyboard);
+
+  const redraw = () => { if (channel.detail) draw(); };
+  views.set(o.id, redraw);
 
   setBlocked('Loading…');
   list.append(h('li', { class: 'chat-empty' }, spinner()));
@@ -562,6 +602,7 @@ export function conversation(o) {
       document.removeEventListener('visibilitychange', onVisible);
       window.visualViewport?.removeEventListener('resize', fitKeyboard);
       if (!outbox.length) unsent.delete(o.id);
+      if (views.get(o.id) === redraw) views.delete(o.id);
       refreshChat().catch(() => {});
     },
   };

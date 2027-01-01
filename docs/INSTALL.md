@@ -107,8 +107,8 @@ FileParcel is a single program with no other dependencies: no database server, n
 
 Releases are published on the project's GitHub page, under
 [Releases](https://github.com/kpdirectmail/fileparcel/releases/latest). Each release is one zip file,
-`fileparcel-vN.zip` (for example `fileparcel-v10.zip`), with a checksum file `fileparcel-vN.zip.sha256` next
-to it. Download both into the same folder. The examples below use `fileparcel-v10.zip`; use the version you
+`fileparcel-vN.zip` (for example `fileparcel-v11.zip`), with a checksum file `fileparcel-vN.zip.sha256` next
+to it. Download both into the same folder. The examples below use `fileparcel-v11.zip`; use the version you
 downloaded.
 
 ### Check the download
@@ -116,22 +116,22 @@ downloaded.
 Check that the zip arrived complete and unchanged. On Linux:
 
 ```sh
-sha256sum -c fileparcel-v10.zip.sha256
+sha256sum -c fileparcel-v11.zip.sha256
 ```
 
 On macOS:
 
 ```sh
-shasum -a 256 -c fileparcel-v10.zip.sha256
+shasum -a 256 -c fileparcel-v11.zip.sha256
 ```
 
-Both print `fileparcel-v10.zip: OK` when the file is fine. If they print `FAILED`, download it again.
+Both print `fileparcel-v11.zip: OK` when the file is fine. If they print `FAILED`, download it again.
 
 After unpacking you can also check every file inside against the release's `SHA256SUMS` (on macOS use
 `shasum -a 256 -c SHA256SUMS`):
 
 ```sh
-cd fileparcel-v10 && sha256sum -c SHA256SUMS
+cd fileparcel-v11 && sha256sum -c SHA256SUMS
 ```
 
 You do not have to: `install.sh` checks the program it installs against `SHA256SUMS` by itself and stops
@@ -140,7 +140,7 @@ if it does not match.
 ### What is in the zip
 
 ```
-fileparcel-v10/
+fileparcel-v11/
 ├── install.sh  uninstall.sh      the installer and the uninstaller
 ├── README.md  LICENSE  NOTICE  VERSION
 ├── SHA256SUMS                    checksums of everything except src/
@@ -182,8 +182,8 @@ A Go installed this way is used even when an older one is on your `PATH`. In a r
 Unpack the zip, go into it and run the installer as your normal user (no `sudo` needed):
 
 ```sh
-unzip fileparcel-v10.zip
-cd fileparcel-v10
+unzip fileparcel-v11.zip
+cd fileparcel-v11
 ./install.sh
 ```
 
@@ -1287,7 +1287,7 @@ An upgrade is one command, but a few minutes of preparation make it safe to go b
    fileparcel backup create --wait
    ```
 
-4. **See the plan** with `fileparcel upgrade --dry-run fileparcel-v10.zip` (or let `./install.sh` show it)
+4. **See the plan** with `fileparcel upgrade --dry-run fileparcel-v11.zip` (or let `./install.sh` show it)
    and fix anything it says blocks the upgrade.
 5. **Run `fileparcel doctor`** before and after the upgrade: it lists what needs attention.
 
@@ -1300,8 +1300,8 @@ with the pre-upgrade backup.
 Download and [check](#check-the-download) the new release, unpack it, and run its installer:
 
 ```sh
-unzip fileparcel-v10.zip
-cd fileparcel-v10
+unzip fileparcel-v11.zip
+cd fileparcel-v11
 ./install.sh
 ```
 
@@ -1319,7 +1319,7 @@ For a system installation, run it with `sudo`.
 ### Upgrade with the fileparcel command
 
 ```sh
-fileparcel upgrade ~/Downloads/fileparcel-v10.zip
+fileparcel upgrade ~/Downloads/fileparcel-v11.zip
 ```
 
 Add `--dry-run` to see the plan first. It asks before it starts; without a terminal (from a script or a
@@ -1442,7 +1442,7 @@ With a **git checkout**: pull the new version, then run `docker compose build --
    and `--service none`, `--no-boot`, `--symlink PATH` or `--no-symlink` if you used them:
 
    ```sh
-   cd fileparcel-v10
+   cd fileparcel-v11
    ./install.sh --dir /mnt/ssd/fileparcel
    ```
 

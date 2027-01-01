@@ -9,13 +9,13 @@
  */
 import { api, ApiError } from '../core/api.js';
 import * as c from './crypto.js';
-import { loadKeys, saveKeys, forgetKeys, loadSeen, saveSeen } from './store.js';
+import { loadKeys, saveKeys, forgetReplaced, lockAll, onLockAll, loadSeen, saveSeen } from './store.js';
 
 /** @typedef {import('./crypto.js').PublicIdentity} PublicIdentity */
 /** @typedef {import('./crypto.js').Identity} Identity */
 /** @typedef {{id: string, username: string, display_name?: string, role?: string, identity?: PublicIdentity}} Member */
 /** @typedef {{id: string, kind: 'public' | 'group' | 'direct', name: string, partner?: Member, access: string, encrypted: boolean, last_seq: number, last_at?: string, read_seq: number, unread: number, muted: boolean, members?: Member[], epoch?: import('./crypto.js').Epoch}} Conversation */
-/** @typedef {{id: string, seq: number, clientId: string, sender?: Member, at: string, text: string, error: string, deleted: boolean, epoch: number}} Message a message as it is shown: `error` says why `text` is missing */
+/** @typedef {{id: string, seq: number, clientId: string, sender?: Member, at: string, text: string, error: string, deleted: boolean, epoch: number, otherKeys?: boolean}} Message a message as it is shown: `error` says why `text` is missing, `otherKeys` that it was not signed with the keys whose security code was compared */
 
 export const CHANGED = 'The messages were set up again somewhere else. Reload the page.';
 
@@ -23,9 +23,6 @@ export const CHANGED = 'The messages were set up again somewhere else. Reload th
 export const MAX_TEXT = 4000;
 
 // ------------------------------------------------------------------------------------------------- one's own keys
-
-/** Runs when the keys in this browser changed. @type {Set<() => void>} */
-const listeners = new Set();
 
 /**
  * The opened keys, when this browser has those the account uses now.
@@ -35,9 +32,28 @@ const listeners = new Set();
 export async function openedKeys(userId, current) {
   const k = await loadKeys(userId);
   if (!k || !current) return null;
+  await c.checkIdentity(current, userId); // it goes into the security code
   if (k.id === current.id) return k;
-  await forgetKeys(); // replaced on another device
+  await forgetReplaced(userId, k.id); // on another device
   return null;
+}
+
+/**
+ * A request failed: was it carried out all the same, and only the answer got lost? Returns when it was.
+ * @param {any} err of the request
+ * @param {() => Promise<boolean>} check asks the server
+ * @param {string} unsure what to say when that is not to be found out
+ */
+async function orArrived(err, check, unsure) {
+  const refused = (/** @type {any} */ e) => !(e instanceof ApiError) || e.aborted || (e.status > 0 && e.status < 500);
+  if (refused(err)) throw err;
+  let done = false;
+  try {
+    done = await check();
+  } catch (e) {
+    if (!refused(e)) throw new Error(unsure);
+  }
+  if (!done) throw err;
 }
 
 /**
@@ -50,14 +66,20 @@ export async function setUp(userId, password, o) {
   const kdf = c.newKDF();
   const recovery = c.newRecoveryKey();
   const id = made.publicIdentity.id;
-  await api.post('/chat/identity', {
+  const body = {
     id,
     dh: made.publicIdentity.dh,
     sig: made.publicIdentity.sig,
     password: await c.lockKeys(await c.passwordSecret(password, kdf), id, made.scalars, kdf),
     recovery: await c.lockKeys(await c.recoverySecret(recovery), id, made.scalars),
     ...(o.replace ? { replace: o.replace } : {}),
-  });
+  };
+  try {
+    await api.post('/chat/identity', body);
+  } catch (err) {
+    await orArrived(err, async () => (await api.get('/chat')).identity?.id === id,
+      'The connection broke off, and it is not certain whether this was saved. Reload the page when you are online again. If you are then asked for your message password, it was: open your messages with it and make a new recovery key in the message settings.');
+  }
   await saveKeys(made.identity, o.keep);
   return { identity: made.identity, recovery };
 }
@@ -76,7 +98,10 @@ async function secretOf(s, kdf) {
  * @param {Secret} typed
  */
 async function fetchKeys(state, typed) {
-  const { way, secret } = await secretOf(typed, state.kdf);
+  // another password has another salt, and it may have been changed since this page asked
+  const now = await api.get('/chat');
+  if (now.identity?.id !== state.identity.id) throw new Error(CHANGED);
+  const { way, secret } = await secretOf(typed, now.kdf);
   const res = await api.post('/chat/identity/unlock', { with: way, proof: c.toBase64(secret.proof) });
   if (res.id !== state.identity.id) throw new Error(CHANGED);
   return { way, secret, ...(await c.unlockKeys(secret, state.identity, res.wrapped)) };
@@ -103,29 +128,33 @@ export async function changeLocks(state, typed, change) {
   /** @type {Record<string, any>} */
   const body = { with: k.way, proof: c.toBase64(k.secret.proof) };
   let recovery = '';
+  /** @type {{with: string, proof: string}} */
+  let next = { with: '', proof: '' };
   if (change.password) {
     const kdf = c.newKDF();
     body.password = await c.lockKeys(await c.passwordSecret(change.password, kdf), state.identity.id, k.scalars, kdf);
+    next = { with: 'password', proof: body.password.proof };
   }
   if (change.recovery) {
     recovery = c.newRecoveryKey();
     body.recovery = await c.lockKeys(await c.recoverySecret(recovery), state.identity.id, k.scalars);
+    next = { with: 'recovery', proof: body.recovery.proof };
   }
-  await api.patch('/chat/identity', body);
+  try {
+    await api.patch('/chat/identity', body);
+  } catch (err) {
+    await orArrived(err, async () => !!(await api.post('/chat/identity/unlock', next)).id, change.recovery
+      ? 'The connection broke off, and it is not certain which recovery key works now. Make another one when you are online again.'
+      : 'The connection broke off, and it is not certain whether the old or the new password works now. Try again when you are online.');
+  }
   return recovery;
 }
 
-/** "Lock messages": this browser forgets the keys. */
-export async function lock() {
-  await forgetKeys();
-  for (const f of listeners) f();
-}
+/** "Lock messages": this browser forgets the keys, in every tab. */
+export const lock = lockAll;
 
-/** @param {() => void} f @returns {() => void} */
-export function onLock(f) {
-  listeners.add(f);
-  return () => listeners.delete(f);
-}
+/** Runs f when the messages were locked, here or in another tab. @param {() => void} f @returns {() => void} */
+export const onLock = onLockAll;
 
 // ---------------------------------------------------------------------------------------------- other people's keys
 
@@ -146,7 +175,12 @@ export async function trust(me, p) {
 }
 
 /** Takes the keys as theirs from now on. @param {string} me @param {PublicIdentity} p @param {boolean} verified */
-export const accept = (me, p, verified) => saveSeen(me, p.user_id, { id: p.id, verified });
+export async function accept(me, p, verified) {
+  const seen = await loadSeen(me, p.user_id);
+  const past = (seen?.past || []).filter((id) => id !== p.id);
+  if (seen?.verified && seen.id !== p.id) past.push(seen.id);
+  await saveSeen(me, p.user_id, { id: p.id, verified, past: past.slice(-20) });
+}
 
 // --------------------------------------------------------------------------------------------------- conversations
 
@@ -194,6 +228,10 @@ export class Channel {
   async load(signal) {
     /** @type {Conversation} */
     const d = await api.get(this.path, { signal });
+    // the header names one partner: nobody else may read along unseen
+    if (d.kind === 'direct' && (d.members || []).some((m) => m.id !== this.userId && m.id !== d.partner?.id)) {
+      throw new c.ChatCryptoError('Somebody is in this conversation who does not belong there, so nothing can be written in it.');
+    }
     for (const m of d.members || []) {
       if (m.identity) this.identities.set(m.identity.id, { ...(await c.checkIdentity(m.identity, m.id)), name: m.display_name || m.username });
     }
@@ -237,12 +275,18 @@ export class Channel {
       if (this.detail && e.n > (this.detail.epoch?.n || 0)) this.detail.epoch = e;
     }
     const items = [];
-    for (const m of res.items || []) items.push(await this.show(m, epochs.get(m.epoch)));
+    /** @type {Map<string, Promise<import('./store.js').Seen | undefined>>} */
+    const seen = new Map();
+    for (const m of res.items || []) items.push(await this.show(m, epochs.get(m.epoch), seen));
     return { items, more: !!res.more };
   }
 
-  /** @param {any} m core.ChatMessage @param {any} epoch @returns {Promise<Message>} */
-  async show(m, epoch) {
+  /**
+   * @param {any} m core.ChatMessage @param {any} epoch
+   * @param {Map<string, Promise<import('./store.js').Seen | undefined>>} [seen] what this browser knows of the senders, by account
+   * @returns {Promise<Message>}
+   */
+  async show(m, epoch, seen = new Map()) {
     /** @type {Message} */
     const out = { id: m.id, seq: m.seq, clientId: m.client_id, sender: m.sender, at: m.created_at, text: m.text || '', error: '', deleted: !!m.deleted_at, epoch: m.epoch || 0 };
     if (out.deleted || !this.me) return out;
@@ -250,7 +294,12 @@ export class Channel {
       const from = this.identities.get(m.identity);
       if (!from || !epoch || !epoch.recipients.includes(from.id)) throw new c.ChatCryptoError('the sender is unknown');
       if (m.sender && m.sender.id !== from.user_id) throw new c.ChatCryptoError('signed by somebody else');
+      // what these keys can open was never written with older ones of one's own
+      if (from.user_id === this.userId && from.id !== this.me.id) throw new c.ChatCryptoError('it says you wrote it, but not with your keys');
       out.text = await c.openMessage(this.id, await this.key(epoch), m, from);
+      if (!seen.has(from.user_id)) seen.set(from.user_id, loadSeen(this.userId, from.user_id));
+      const known = await seen.get(from.user_id);
+      out.otherKeys = !!known?.verified && known.id !== from.id && !known.past?.includes(from.id);
     } catch (err) {
       out.text = '';
       out.error = why(err);

@@ -21,6 +21,7 @@ import { toast } from '../components/toast.js';
 import { alertEl } from './admin/common.js';
 import { announcements, readAnnouncements, refreshAnnouncements } from '../chat/state.js';
 import { nameOf } from '../chat/people-ui.js';
+import { reconcile } from '../chat/conversation.js';
 
 export const title = 'Announcements';
 
@@ -37,8 +38,9 @@ function dayValue(at) {
  * Writes an announcement, or changes one.
  * @param {{group_id: string, name: string}[]} targets
  * @param {any} [a] core.Announcement to change
+ * @param {(a: any) => void} [changed] gets it as it is now
  */
-function editor(targets, a) {
+function editor(targets, a, changed) {
   const to = a ? null : select({ label: 'For', name: 'group_id', options: targets.map((t) => ({ value: t.group_id, label: t.name })), value: targets[0]?.group_id || '' });
   const f = form({
     fields: [
@@ -56,7 +58,7 @@ function editor(targets, a) {
       if (v.until && !(a?.expires_at && dayValue(a.expires_at) === v.until)) body.expires_at = endOfDay(v.until);
       else if (!v.until && a?.expires_at) body.clear_expiry = true;
       try {
-        if (a) await api.patch(`/announcements/${encodeURIComponent(a.id)}`, body);
+        if (a) changed?.(await api.patch(`/announcements/${encodeURIComponent(a.id)}`, body));
         else await api.post('/announcements', { ...body, group_id: v.group_id });
       } catch (err) {
         if (err instanceof ApiError && err.field === 'expires_at') f.controls.until.setError(err.message);
@@ -84,10 +86,14 @@ export function mount(root, ctx) {
   more.hidden = true;
   root.append(pageHeader({ title, subtitle: 'News for everybody here and for your groups.', actions: create }), list, h('div', { class: 'cluster load-more' }, more));
 
-  /** Older pages, which the shared list does not hold. @type {any[]} */
+  /** Older ones, which the shared list does not hold. @type {any[]} */
   let rest = [];
-  /** @type {string | null} null: take it from the first page */
+  /** The first page as it was last. @type {any[]} */
+  let first = [];
+  /** Where "Load more" goes on. @type {string | null} null: after the first page */
   let cursor = null;
+  /** What is shown, by id. @type {Map<string, {sig: string, el: HTMLElement}>} */
+  let cards = new Map();
   /** Unread when the page was opened: they keep their mark until it is left. @type {Set<string>} */
   const fresh = new Set();
 
@@ -96,7 +102,7 @@ export function mount(root, ctx) {
     h('header', { class: 'news-head' },
       h('h2', { class: 'news-title', id: `${a.id}-t`, attrs: { dir: 'auto' }, text: a.title }),
       a.can_edit ? h('div', { class: 'news-tools' },
-        iconButton({ icon: 'edit', label: `Edit “${a.title}”`, onClick: () => editor([], a) }),
+        iconButton({ icon: 'edit', label: `Edit “${a.title}”`, onClick: () => editor([], a, (now) => { rest = rest.map((x) => (x.id === now.id ? now : x)); draw(); }) }),
         iconButton({ icon: 'trash', label: `Delete “${a.title}”`, variant: 'danger', onClick: () => remove(a) })) : null),
     h('p', { class: 'news-meta' },
       fresh.has(a.id) ? badge({ text: 'New', kind: 'primary' }) : null,
@@ -126,9 +132,9 @@ export function mount(root, ctx) {
   };
 
   async function loadMore() {
-    const res = await api.get('/announcements', { query: { limit: 50, cursor }, signal: ctx.signal });
+    const res = await api.get('/announcements', { query: { limit: 50, cursor: cursor ?? announcements.peek()?.next_cursor }, signal: ctx.signal });
     cursor = res.next_cursor || '';
-    rest = rest.concat(res.items);
+    rest = rest.concat(res.items.filter((/** @type {any} */ a) => !rest.some((x) => x.id === a.id)));
     markRead(res.items);
     draw();
   }
@@ -136,21 +142,33 @@ export function mount(root, ctx) {
   function draw() {
     const st = announcements.peek();
     if (!st) return;
-    const first = new Set(st.items.map((/** @type {any} */ a) => a.id));
-    const items = st.items.concat(rest.filter((a) => !first.has(a.id)));
+    const shown = new Set(st.items.map((/** @type {any} */ a) => a.id));
+    const items = st.items.concat(rest.filter((a) => !shown.has(a.id)));
     create.hidden = !st.targets.length;
     more.hidden = !(cursor ?? st.next_cursor);
     if (!items.length) {
       list.replaceChildren(emptyState({ icon: 'megaphone', title: 'No announcements', text: st.targets.length ? 'Tell everybody, or one of your groups, what they should know.' : 'News from the people who run this server and your groups appears here.' }));
       return;
     }
-    list.replaceChildren(...items.map(card));
+    // what did not change stays as it is, with the focus on its buttons
+    /** @type {typeof cards} */
+    const next = new Map();
+    for (const a of items) {
+      const sig = JSON.stringify([{ ...a, read: null }, fresh.has(a.id), relTime(a.created_at)]);
+      const had = cards.get(a.id);
+      next.set(a.id, had?.sig === sig ? had : { sig, el: card(a) });
+    }
+    cards = next;
+    reconcile(list, [...next.values()].map((c) => c.el));
   }
 
   const stop = effect(() => {
     const st = announcements.value;
     if (!st) return;
-    cursor ??= st.next_cursor || '';
+    // new ones push the last of the first page out of it; ids are in the order of time
+    const last = st.next_cursor;
+    if (last) rest = first.filter((a) => a.id < last && !rest.some((x) => x.id === a.id)).concat(rest);
+    first = st.items;
     markRead(st.items);
     draw();
   });

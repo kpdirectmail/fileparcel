@@ -6,11 +6,15 @@
  *   seen   which message keys other people had when this browser last saw them, and whether their security code was
  *          compared: ids only, no names and no messages
  * Decrypted messages are never stored. Without IndexedDB (some private windows) everything lives as long as the page.
- * forgetKeys() is also used by the sign-in page and the sign-out, so this module imports nothing.
+ * lockAll() is also used by the sign-in page and the sign-out, so this module imports nothing.
  * @module chat/store
  */
 
 const DB = 'fp-chat';
+/** The BroadcastChannel that tells the other tabs of this browser to lock. */
+const TABS = 'fp-chat';
+/** Who wants to know of it in this tab. @type {Set<() => void>} */
+const onLock = new Set();
 /** Used while the database cannot be. @type {Record<string, Map<string, any>>} */
 const memory = { keys: new Map(), seen: new Map() };
 
@@ -87,12 +91,54 @@ export async function saveKeys(identity, keep) {
 }
 
 /** Deletes every opened key in this browser. */
-export async function forgetKeys() {
+async function forgetKeys() {
   memory.keys.clear();
   await tx('keys', 'readwrite', (s) => s.clear());
 }
 
-/** @typedef {{id: string, verified: boolean}} Seen */
+/**
+ * Deletes the keys `id` of an account, which were replaced. Newer ones may be there by now: they stay.
+ * @param {string} userId @param {string} id
+ */
+export async function forgetReplaced(userId, id) {
+  if (memory.keys.get(userId)?.id === id) memory.keys.delete(userId);
+  await tx('keys', 'readwrite', (s) => {
+    const req = s.get(userId);
+    req.addEventListener('success', () => { if (req.result?.id === id) s.delete(userId); });
+    return req;
+  });
+}
+
+/** Deletes every opened key in this browser, and has the other tabs close what they show. */
+export async function lockAll() {
+  await forgetKeys();
+  for (const f of onLock) f();
+  try {
+    const tabs = new BroadcastChannel(TABS);
+    tabs.postMessage('lock');
+    tabs.close();
+  } catch { /* an old browser: the other tabs stay open */ }
+}
+
+/** Runs f when lockAll() ran, in this tab (perhaps twice) or another one. @param {() => void} f @returns {() => void} */
+export function onLockAll(f) {
+  onLock.add(f);
+  /** @type {BroadcastChannel | null} */
+  let tabs = null;
+  try {
+    tabs = new BroadcastChannel(TABS);
+    tabs.onmessage = () => {
+      memory.keys.clear();
+      f();
+    };
+  } catch { /* an old browser */ }
+  return () => {
+    onLock.delete(f);
+    tabs?.close();
+  };
+}
+
+/** @typedef {{id: string, verified: boolean, past?: string[]}} Seen `past`: keys of before whose security code was compared */
 
 /** What this browser knows about somebody's keys. @param {string} me @param {string} userId @returns {Promise<Seen | undefined>} */
 export const loadSeen = (me, userId) => get('seen', `${me}|${userId}`);
