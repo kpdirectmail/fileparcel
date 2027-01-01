@@ -24,6 +24,7 @@ import (
 	"fileparcel/internal/blobstore"
 	"fileparcel/internal/buildinfo"
 	"fileparcel/internal/certs"
+	"fileparcel/internal/chat"
 	"fileparcel/internal/config"
 	"fileparcel/internal/core"
 	"fileparcel/internal/db"
@@ -53,7 +54,7 @@ const StopTimeout = 30 * time.Second
 //	db.Open + Migrate → events.New → env →
 //	keys.Open → settings.New → audit.New → jobs.New, ratelimit.New →
 //	blobstore.New → users.New, auth.New → files.New → uploads.New →
-//	shares.New → netinfo.New, certs.New, mdns.New, tsingress.New →
+//	shares.New → chat.New → netinfo.New, certs.New, mdns.New, tsingress.New →
 //	backup.New, notify.New → Bind hooks → RegisterJobs hooks → the public
 //	workspace (users.EnsureWorkspace).
 //
@@ -207,6 +208,12 @@ func Build(ctx context.Context, h *home.Home, mode app.Mode) (*app.Deps, func(),
 	}
 	add(sharesSvc)
 
+	chatSvc, err := chat.New(env, limiter)
+	if err != nil {
+		return fail("chat", err)
+	}
+	add(chatSvc)
+
 	netSvc, err := netinfo.New(env)
 	if err != nil {
 		return fail("netinfo", err)
@@ -254,7 +261,7 @@ func Build(ctx context.Context, h *home.Home, mode app.Mode) (*app.Deps, func(),
 		Keys: keysSvc, Settings: settingsSvc, Audit: auditSvc, Jobs: jobsSvc, Blobs: blobs,
 		Users: usersSvc, Auth: authSvc, Files: filesSvc, Uploads: uploadsSvc, Shares: sharesSvc,
 		Network: netSvc, Certs: certsSvc, MDNS: mdnsSvc, Backups: backupSvc, Notify: notifySvc,
-		Ingress: ingressSvc,
+		Ingress: ingressSvc, Chat: chatSvc,
 	}
 	for _, s := range services {
 		if b, ok := s.(core.Binder); ok {
@@ -292,6 +299,9 @@ func Build(ctx context.Context, h *home.Home, mode app.Mode) (*app.Deps, func(),
 		Ingress: ingressSvc,
 		Notify:  notifySvc,
 		Limiter: limiter,
+
+		Chat:          chatSvc,
+		Announcements: chatSvc,
 	}
 	if mode == app.ModeNetwork {
 		closers = append(closers, rewriteLater(ctx, database, log))

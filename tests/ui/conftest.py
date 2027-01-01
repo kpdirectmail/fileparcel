@@ -114,6 +114,8 @@ ADMIN_ROUTES = [
 USER_ROUTES = [
     "/files",
     "/shared",
+    "/messages",
+    "/announcements",
     "/links",
     "/requests",
     "/starred",
@@ -688,6 +690,8 @@ class Watch:
         text = msg.text
         if self._ignore and self._ignore.search(text):
             return
+        if ENGINE == "webkit" and "Importing a module script failed" in text:
+            return  # it says so about modules that were still loading when the page was left; the others catch a missing one
         if msg.type == "error" or re.search(r"Content Security Policy|Trusted ?Type|Refused to", text):
             self.errors.append(f"console.{msg.type}: {text}")
 

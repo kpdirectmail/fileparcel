@@ -56,6 +56,7 @@ import {
 import { register } from './core/keys.js';
 import { spaces as loadSpaces } from './core/nodes.js';
 import { routes, forbidden, routeAllowed } from './routes.js';
+import { startInbox } from './chat/state.js';
 import { renderShell, openCommandPalette, triggerUpload, dispatchUpload, canUpload, adminItems } from './nav.js';
 import { toast } from './components/toast.js';
 import { showShortcuts } from './components/palette.js';
@@ -68,6 +69,7 @@ const SSE_TOPICS = [
   'settings.changed', 'network.changed', 'certs.changed', 'keys.state', 'mdns.changed',
   'job.progress', 'job.done', 'upload.batch_done', 'share.accessed', 'backup.finished',
   'authz.changed', 'ingress.changed',
+  'chat.message', 'chat.deleted', 'chat.read', 'chat.changed', 'announcement.changed',
 ];
 
 /**
@@ -177,6 +179,8 @@ function wireServerEvents(/** @type {ReturnType<typeof renderShell>} */ shell) {
     // features.maintenance (the maintenance banner, accountBanners)
     if (keys.includes('maintenance.enabled')) refreshMe();
   });
+  // a group got another name or other members: its folder comes, goes or is called differently
+  events.on('chat.changed', (d) => { if (d?.kind === 'members') events.emit('spaces.changed', {}); });
   events.on('upload.batch_done', () => {
     events.emit('files.changed', {});
     shell.refreshUsage();
@@ -255,6 +259,8 @@ function registerShortcuts() {
   const go = /** @type {[string, string, string][]} */ ([
     ['g f', '/files', 'Go to My files'],
     ['g s', '/shared', 'Go to Shared with me'],
+    ['g m', '/messages', 'Go to Messages'],
+    ['g n', '/announcements', 'Go to Announcements'],
     ['g l', '/links', 'Go to My links'],
     ['g r', '/recent', 'Go to Recent'],
     ['g *', '/starred', 'Go to Starred'],
@@ -474,6 +480,7 @@ async function main() {
     bootstrapped = true;
     shell.refreshUsage();
     shell.refreshTeams();
+    startInbox(shell.banners);
   });
   registerServiceWorker();
   await uploads; // the share-target hand-off and the upload shortcut need the manager to claim fp:upload

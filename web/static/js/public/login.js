@@ -24,6 +24,7 @@ import { form } from '../components/form.js';
 import { button } from '../components/button.js';
 import { publicRoot, authCard, nextPath, alertBox, instanceName, initAppearance, focusHeading, authState, rateLimitMessage } from './common.js';
 import { passkeysAvailable, toGetOptions, credentialToJSON, conditionalMediationAvailable } from '../core/webauthn.js';
+import { forgetKeys } from '../chat/store.js';
 
 const b = boot();
 /** Over Tailscale Funnel (the server's public internet address) only accounts with a second factor can sign in. */
@@ -53,6 +54,8 @@ async function start() {
     return;
   }
   const passkeys = passkeysOn(state);
+  // nobody is signed in: the last one's session ended, and with it the opened keys of their private messages
+  if (!b.user) forgetKeys();
   if (b.user) {
     // A session exists: either fully signed in (go on) or waiting for the second factor (resume that step).
     try {

@@ -594,6 +594,26 @@ fileparcel access revoke /Team/Design --group Marketing
 Granting again changes the level; the expiry stays unless you pass `--expires` again. `access check` asks
 the server as that user, so run it on the server.
 
+### announcement — news for everyone or a group
+
+Publishes what people see under *Announcements* in the web app. `--important` also shows it at the top of every page until it is
+read. Private messages cannot be read or written here: their keys never leave the browser.
+
+| Command | What it does |
+|---|---|
+| `announcement create <title> [text]` | Publish one, for everyone or with `--group` for a group. |
+| `announcement list` | List them all, also those that have ended. |
+| `announcement delete <id>` | Delete one for everybody. |
+
+```sh
+# For everyone, at the top of every page, for one day
+fileparcel announcement create "Server off at 6 pm" "Back at 7." --important --expires 1d
+# For one group, with the text from a file
+fileparcel announcement create "Release notes" - --group Design < notes.txt
+# All of them, with their ids
+fileparcel announcement list
+```
+
 ### group — groups and their team folders
 
 A group bundles users. Every group has a team folder, `/Team/<group>`, that all its members can open.
@@ -1894,10 +1914,14 @@ Every `fileparcel` command, generated from the program itself. Run `fileparcel <
   - [`fileparcel access grant`](#fileparcel-access-grant) — Give users, groups or roles access to a file or folder
   - [`fileparcel access list`](#fileparcel-access-list) — Show who has access to a file or folder, and why
   - [`fileparcel access revoke`](#fileparcel-access-revoke) — Take back access to a file or folder
+- [`fileparcel announcement`](#fileparcel-announcement) — Tell everyone or a group something
+  - [`fileparcel announcement create`](#fileparcel-announcement-create) — Publish an announcement
+  - [`fileparcel announcement delete`](#fileparcel-announcement-delete) — Delete an announcement
+  - [`fileparcel announcement list`](#fileparcel-announcement-list) — List announcements
 - [`fileparcel group`](#fileparcel-group) — Manage groups and their team folders
   - [`fileparcel group add-member`](#fileparcel-group-add-member) — Add users to a group (or make them managers)
   - [`fileparcel group create`](#fileparcel-group-create) — Create a group and its team folder
-  - [`fileparcel group delete`](#fileparcel-group-delete) — Delete a group and its team folder with all files
+  - [`fileparcel group delete`](#fileparcel-group-delete) — Delete a group, its team folder and its chat
   - [`fileparcel group edit`](#fileparcel-group-edit) — Change a group's name or description
   - [`fileparcel group list`](#fileparcel-group-list) — List groups
   - [`fileparcel group members`](#fileparcel-group-members) — List the members of a group
@@ -2290,6 +2314,122 @@ fileparcel access revoke <path> [gnt_…] [flags]
 fileparcel access revoke /Team/Design --group Marketing
 fileparcel --as alice access revoke "/My files/Taxes" --user bob
 fileparcel access revoke /Team/Design gnt_01j9zq3x4k6m8p0r2t4v6x8z0b
+```
+
+### fileparcel announcement
+
+Tell everyone or a group something.
+
+An announcement is a notice on the Announcements page of the web app: for
+everyone who has an account, or for the members of one group. An important one
+is also shown at the top of every page until it is read. They are not sent by
+e-mail.
+
+Announcements are encrypted on the disk, but not end to end: the server can
+read them. Private messages between people can only be read and written in the
+web app, because their keys never leave the browser.
+
+**Usage**
+
+```
+fileparcel announcement [flags]
+fileparcel announcement <command>
+```
+
+**Aliases:** `announcements`, `announce`
+
+**Subcommands**
+
+| Command | Description |
+|---|---|
+| [`create`](#fileparcel-announcement-create) | Publish an announcement |
+| [`delete`](#fileparcel-announcement-delete) | Delete an announcement |
+| [`list`](#fileparcel-announcement-list) | List announcements |
+
+**Examples**
+
+```sh
+fileparcel announcement create "Maintenance on Sunday" "From 10 to 11 the server is off."
+fileparcel announcement create "Meeting at 3" --group Design --expires 1d
+fileparcel announcement list
+```
+
+#### fileparcel announcement create
+
+Publish an announcement.
+
+Publish an announcement for everyone who has an account, or with --group for
+the members of one group. It appears at once, also on pages that are open.
+
+Quote the title and the text. Use "-" as the text to read it from standard
+input, for several paragraphs. Web addresses in the text become links.
+
+**Usage**
+
+```
+fileparcel announcement create <title> [text] [flags]
+```
+
+**Flags**
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--expires` | string | `never` | when it ends: a duration (12h, 7d, 2w), a date (2026-12-31) or never |
+| `--group` | string |  | only for the members of this group (default: everyone) |
+| `--important` |  |  | also show it at the top of every page until it is read |
+
+**Examples**
+
+```sh
+fileparcel announcement create "New printer" "It is called Office and stands on the 2nd floor."
+fileparcel announcement create "Server off at 6 pm" --important --expires 12h
+fileparcel announcement create "Release notes" - --group Design < notes.txt
+```
+
+#### fileparcel announcement delete
+
+Delete an announcement.
+
+Delete an announcement for everybody. "fileparcel announcement list" shows
+the ids.
+
+It asks before doing it; -y skips the question.
+
+**Usage**
+
+```
+fileparcel announcement delete <id> [flags]
+```
+
+**Aliases:** `rm`
+
+**Examples**
+
+```sh
+fileparcel announcement delete ann_01j9zq3x4k6m8p0r2t4v6x8z0b
+fileparcel announcement delete ann_01j9zq3x4k6m8p0r2t4v6x8z0b -y
+```
+
+#### fileparcel announcement list
+
+List announcements.
+
+List the announcements for everyone and for every group, the newest first.
+Ones that have ended are listed too; people no longer see them.
+
+**Usage**
+
+```
+fileparcel announcement list [flags]
+```
+
+**Aliases:** `ls`
+
+**Examples**
+
+```sh
+fileparcel announcement list
+fileparcel announcement list --json
 ```
 
 ### fileparcel audit
@@ -5105,7 +5245,7 @@ fileparcel group <command>
 |---|---|
 | [`add-member`](#fileparcel-group-add-member) | Add users to a group (or make them managers) |
 | [`create`](#fileparcel-group-create) | Create a group and its team folder |
-| [`delete`](#fileparcel-group-delete) | Delete a group and its team folder with all files |
+| [`delete`](#fileparcel-group-delete) | Delete a group, its team folder and its chat |
 | [`edit`](#fileparcel-group-edit) | Change a group's name or description |
 | [`list`](#fileparcel-group-list) | List groups |
 | [`members`](#fileparcel-group-members) | List the members of a group |
@@ -5181,10 +5321,11 @@ fileparcel group create "Finance 2026" --description "Accounting and invoices"
 
 #### fileparcel group delete
 
-Delete a group and its team folder with all files.
+Delete a group, its team folder and its chat.
 
-Delete a group, its memberships and its team folder with all files in it.
-The members keep their accounts and their own files.
+Delete a group, its memberships, its team folder with all files in it, its
+conversation and its announcements. The members keep their accounts and their
+own files.
 
 It asks before doing it; -y skips the question.
 
@@ -5810,6 +5951,7 @@ maintenance.blob_gc
 maintenance.audit_prune
 maintenance.db_optimize
 maintenance.versions
+maintenance.messages
 certs.renew_check
 ```
 
@@ -9032,7 +9174,9 @@ fileparcel user edit carol --must-change
 Let a disabled user sign in again.
 
 Let a disabled user sign in again. Disabling signed them out everywhere, so
-they sign in anew; their files, groups and share links are as before.
+they sign in anew; their files, groups, share links and API tokens are as
+before. If somebody else may know one of the tokens, give the account a new
+password first ("fileparcel user reset-password"): that revokes them.
 
 **Usage**
 

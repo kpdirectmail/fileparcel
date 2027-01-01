@@ -22,6 +22,9 @@ everything can also be done from the command line.
 - **A place for everyone**: a public workspace all accounts are in, with view, edit or manage access per role.
 - **Sharing**: with people, groups and roles, or with a link that has a password, an end date and a QR code.
 - **File requests**: people without an account can upload files to you.
+- **Messages**: write to each other, in your groups and in a public chat. Messages between people and in groups are
+  end-to-end encrypted, so not even the administrator can read them.
+- **Announcements**: tell everyone or a group something.
 - **Roles and permissions**: the built-in Owner, Admin, Member and Guest roles, plus roles of your own, for
   example a helpdesk that may reset passwords, with access to folders and groups.
 - **Password-protected .zip on upload**: bundle an upload into one `.zip` locked with a password (AES-256
@@ -48,11 +51,11 @@ FileParcel runs on Linux (64-bit PC, 64-bit ARM and ARMv7, including the Raspber
 macOS (Intel and Apple silicon); on Windows, use Docker Desktop or WSL 2.
 
 From the [latest release](https://github.com/kpdirectmail/fileparcel/releases/latest), download
-`fileparcel-v9.zip` and its checksum file `fileparcel-v9.zip.sha256` into one folder, then:
+`fileparcel-v10.zip` and its checksum file `fileparcel-v10.zip.sha256` into one folder, then:
 
 ```sh
-sha256sum -c fileparcel-v9.zip.sha256    # check the download (macOS: shasum -a 256 -c fileparcel-v9.zip.sha256)
-unzip fileparcel-v9.zip && cd fileparcel-v9
+sha256sum -c fileparcel-v10.zip.sha256    # check the download (macOS: shasum -a 256 -c fileparcel-v10.zip.sha256)
+unzip fileparcel-v10.zip && cd fileparcel-v10
 ./install.sh                             # asks a few questions; ./install.sh -y takes all the defaults
 ```
 
@@ -91,6 +94,10 @@ once.** A Raspberry Pi, a system service, Docker, every option and uninstalling:
 | Share with people and groups | A public share page | Upload as a password-protected .zip |
 |---|---|---|
 | ![The share dialog of Q3 report.pdf: two people and a group with their access levels, and a password-protected link that expires in 7 days](docs/images/share-dialog.png) | ![The public page of a shared folder: title, who shared it, when it expires, a message and the photos as a grid](docs/images/share-page.png) | ![The upload dialog creating Tax documents 2025.zip, protected with a password and AES-256](docs/images/upload-zip-password.png) |
+
+| End-to-end encrypted messages in a group |
+|---|
+| ![The conversation of the group Design, marked as end-to-end encrypted with 3 members: messages of Sam Chen and Mia Novak, and the answers on the right](docs/images/messages-group.png) |
 
 | Admin → Users | Admin → Roles | Admin → Network & VPN |
 |---|---|---|

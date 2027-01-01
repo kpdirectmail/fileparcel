@@ -31,6 +31,8 @@ import { sheet, sheetList } from './components/sheet.js';
 import { toast } from './components/toast.js';
 import { dialog } from './components/dialog.js';
 import { openPalette, showShortcuts } from './components/palette.js';
+import { unreadMessages, unreadAnnouncements } from './chat/state.js';
+import { forgetKeys } from './chat/store.js';
 
 /**
  * @typedef {Object} NavItem
@@ -109,6 +111,14 @@ export const NAV = [
     ],
   },
   {
+    id: 'talk',
+    label: 'Talk',
+    items: [
+      { id: 'messages', label: 'Messages', icon: 'message', href: '/messages', feature: 'messages', keywords: 'chat write conversation' },
+      { id: 'announcements', label: 'Announcements', icon: 'megaphone', href: '/announcements', keywords: 'news notice' },
+    ],
+  },
+  {
     id: 'sharing',
     label: 'Sharing',
     items: [
@@ -165,10 +175,17 @@ export const SETTINGS_NAV = [
 const TAB_CANDIDATES = [
   { id: 'files', label: 'Files', icon: 'folder', href: '/files', needsSpace: true },
   { id: 'shared', label: 'Shared', icon: 'folder-shared', href: '/shared' },
+  { id: 'messages', label: 'Messages', icon: 'message', href: '/messages', feature: 'messages' },
   { id: 'links', label: 'Links', icon: 'link', href: '/links', feature: 'links' },
   { id: 'recent', label: 'Recent', icon: 'clock', href: '/recent' },
   { id: 'starred', label: 'Starred', icon: 'star', href: '/starred' },
 ];
+
+/** Nav items with a count of unread things. @type {Record<string, import('./core/store.js').Signal<number>>} */
+const UNREAD = { messages: unreadMessages, announcements: unreadAnnouncements };
+
+/** @param {number} n */
+const countText = (n) => (n > 99 ? '99+' : String(n));
 
 /** Tabs currently shown in the bottom bar. */
 function visibleTabs() {
@@ -176,7 +193,7 @@ function visibleTabs() {
 }
 
 /** Top-level destinations (no back button on mobile). */
-const TOP_LEVEL = new Set(['/files', '/shared', '/links', '/requests', '/starred', '/recent', '/trash', '/activity', '/search', '/admin']);
+const TOP_LEVEL = new Set(['/files', '/shared', '/messages', '/announcements', '/links', '/requests', '/starred', '/recent', '/trash', '/activity', '/search', '/admin']);
 
 /** @param {NavItem} it */
 function visible(it) {
@@ -345,7 +362,7 @@ function navLink(it, onNavigate) {
     attrs: { 'aria-label': it.label },
     dataset: { nav: it.id },
     on: { click: () => onNavigate?.() },
-  }, icon(it.icon), h('span', { class: 'nav-label', text: it.label }));
+  }, icon(it.icon), h('span', { class: 'nav-label', text: it.label }), UNREAD[it.id] ? h('span', { class: 'nav-badge', hidden: true }) : null);
   return a;
 }
 
@@ -415,6 +432,7 @@ export async function signOut() {
     const regs = await navigator.serviceWorker?.getRegistrations?.();
     regs?.forEach((r) => r.active?.postMessage({ type: 'logout' }));
   } catch { /* ignore */ }
+  await forgetKeys(); // the opened keys of private messages
   // Unfinished uploads are this user's data (file names, sizes, destination): drop them now instead of leaving them
   // in storage for whoever uses this browser next. The literal key is upload/manager.js STORE_KEY — importing it
   // here would be a cycle (manager.js imports currentFolder from this module).
@@ -607,9 +625,24 @@ export function renderShell(root) {
   /** (Re)build the bottom tabs for the current role/features. */
   const renderTabs = () => {
     tabs = visibleTabs();
-    const links = tabs.map((t) => h('a', { class: 'tab-item', href: t.href, dataset: { nav: t.id } }, icon(t.icon), h('span', { text: t.label })));
+    const links = tabs.map((t) => h('a', { class: 'tab-item', href: t.href, dataset: { nav: t.id } }, icon(t.icon), h('span', { text: t.label }), UNREAD[t.id] ? h('span', { class: 'nav-badge', hidden: true }) : null));
     // keep 2 destinations before the FAB so it stays centred
     tabbar.replaceChildren(links[0] || h('span'), links[1] || h('span'), fabSlot, links[2] || h('span'), moreBtn);
+  };
+
+  /** Show the unread counts on every link that has one. */
+  const syncUnread = () => {
+    for (const [id, count] of Object.entries(UNREAD)) {
+      const n = count.peek();
+      for (const a of root.querySelectorAll(`[data-nav="${id}"]`)) {
+        const badge = /** @type {HTMLElement | null} */ (a.querySelector('.nav-badge'));
+        if (!badge) continue;
+        badge.hidden = n === 0;
+        badge.textContent = countText(n);
+        const label = a.querySelector('.nav-label, span')?.textContent || '';
+        a.setAttribute('aria-label', n ? `${label}, ${countText(n)} unread` : label);
+      }
+    }
   };
 
   root.append(h('a', { class: 'skip-link', href: '#main', attrs: { 'data-native': true }, on: { click: (e) => { e.preventDefault(); main.focus(); } } }, 'Skip to content'),
@@ -689,7 +722,8 @@ export function renderShell(root) {
       if (g.label) items.push({ section: g.label });
       for (const it of g.items) {
         if (tabs.some((t) => t.id === it.id)) continue;
-        items.push({ label: it.label, icon: it.icon, href: it.href, current: it.id === id });
+        const n = UNREAD[it.id]?.peek() || 0;
+        items.push({ label: n ? `${it.label} (${countText(n)} unread)` : it.label, icon: it.icon, href: it.href, current: it.id === id });
       }
       if (g.id === 'workspace') for (const t of teamFolders.peek()) items.push({ label: t.name, icon: t.icon, href: t.href });
     }
@@ -746,6 +780,11 @@ export function renderShell(root) {
     avatarBtn.title = u ? `${u.display_name || u.username} (${u.role_name || u.role})` : 'Account';
     renderTabs();
     renderNav();
+    syncUnread();
+  });
+  effect(() => {
+    for (const count of Object.values(UNREAD)) count.value;
+    syncUnread();
   });
   effect(() => {
     route.value;

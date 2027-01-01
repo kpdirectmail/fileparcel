@@ -193,7 +193,7 @@ export async function mount(root, ctx) {
         h('div', { class: 'danger-row' },
           h('div', { class: 'stack-sm gap-1' },
             h('strong', { text: 'Delete this group' }),
-            h('span', { class: 'muted text-sm', text: 'The group and its team folder — including every file in it — are deleted.' })),
+            h('span', { class: 'muted text-sm', text: 'The group, its team folder with every file in it, its conversation and its announcements are deleted.' })),
           button({ label: 'Delete group', icon: 'trash', variant: 'danger', onClick: del }))) : null);
   };
 
@@ -436,7 +436,7 @@ export async function mount(root, ctx) {
     const ok = await confirmTyped({
       title: `Delete “${group.name}”?`,
       message: h('div', { class: 'stack-sm' },
-        alertEl('danger', 'Every file in the team folder is deleted', 'This cannot be undone. Move files you want to keep to someone’s personal folder first.'),
+        alertEl('danger', 'Every file in the team folder is deleted', 'The group’s conversation and announcements too. This cannot be undone. Move files you want to keep to someone’s personal folder first.'),
         h('p', { text: `${plural(members.length, 'member')} will lose access.${roles ? ` ${plural(roles, 'role')} ${roles === 1 ? 'is' : 'are'} removed from it.` : ''}` })),
       expected: group.name,
       confirmLabel: 'Delete group',

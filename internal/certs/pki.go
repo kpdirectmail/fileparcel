@@ -179,6 +179,12 @@ func certInfo(c *x509.Certificate, source string) *core.CertInfo {
 	for _, ip := range c.IPAddresses {
 		ci.IPs = append(ci.IPs, ip.String())
 	}
+	// Public CAs leave the subject empty nowadays: call it by its first name.
+	if ci.Subject == "" {
+		if names := append(slices.Clone(ci.DNSNames), ci.IPs...); len(names) > 0 {
+			ci.Subject = "CN=" + names[0]
+		}
+	}
 	return ci
 }
 

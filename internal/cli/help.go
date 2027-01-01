@@ -63,7 +63,7 @@ const (
 var rootSections = []helpSection{
 	{"start", "Getting started:", []string{"status", "open", "doctor", "help"}},
 	{"files", "Files & sharing:", []string{"files", "share", "request"}},
-	{"people", "People & access:", []string{"user", "invite", "group", "access", "role", "token", "whoami"}},
+	{"people", "People & access:", []string{"user", "invite", "group", "access", "role", "announcement", "token", "whoami"}},
 	{"server", "Server & network:", []string{"network", "config", "logs"}},
 	{"upkeep", "Backups & maintenance:", []string{"backup", "maintenance", "jobs", "gc", "db"}},
 	{"security", "Security:", []string{"keys", "cert", "ca", "client-cert", "audit"}},
@@ -128,6 +128,7 @@ var commandOrder = map[string][]string{
 	"access":          {"list", "grant", "revoke", "check"},
 	"group":           {"create", "list", "show", "add-member", "remove-member", "members", "edit", "rename", "workspace", "delete"},
 	"invite":          {"create", "list", "revoke"},
+	"announcement":    {"create", "list", "delete"},
 	"role":            {"list", "show", "create", "edit", "permissions", "members", "add-group", "remove-group", "delete"},
 	"token":           {"create", "list", "revoke"},
 	"config":          {"list", "get", "set", "unset", "edit", "test-email", "path"},

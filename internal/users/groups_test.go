@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"fileparcel/internal/core"
+	"fileparcel/internal/events"
 )
 
 func TestGroupLifecycle(t *testing.T) {
@@ -544,4 +545,53 @@ func TestGroupsManageDelegated(t *testing.T) {
 	}
 	_, err = te.svc.CreateGroup(ctx, as(other), core.GroupInput{Name: "Nope"})
 	wantErr(t, "member", err, core.ErrForbidden, "", "this needs the “Manage groups” permission")
+}
+
+// Who is in a group while it changes hears about it: their open pages have to
+// show or hide its folder and its conversation. In v9 a group that was added
+// to an account only appeared after a reload.
+func TestGroupChangesAreAnnounced(t *testing.T) {
+	te := newTestEnv(t)
+	ctx := context.Background()
+	ann, ben, cat := te.mkUser(t, "ann", core.RoleMember), te.mkUser(t, "ben", core.RoleMember), te.mkUser(t, "cat", core.RoleMember)
+	g, err := te.svc.CreateGroup(ctx, system(), core.GroupInput{Name: "Crew"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, cancel := te.env.Bus.Subscribe(events.TopicChatChanged)
+	defer cancel()
+	step := func(what string, err error, users ...*core.User) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		var got, want []string
+		select {
+		case e := <-ch:
+			ev := e.Data.(core.ChatEvent)
+			if ev.Kind != "members" || ev.Conversation != "cnv_"+strings.TrimPrefix(g.ID, "grp_") {
+				t.Errorf("%s: %+v", what, ev)
+			}
+			got = ev.Users
+		default:
+		}
+		for _, u := range users {
+			want = append(want, u.ID)
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: told %v, want %v", what, got, want)
+		}
+	}
+	step("ann joins", te.svc.SetMember(ctx, system(), g.ID, ann.ID, ""), ann)
+	step("ben joins", te.svc.SetMember(ctx, system(), g.ID, ben.ID, ""), ann, ben)
+	step("ben is in it already", te.svc.SetMember(ctx, system(), g.ID, ben.ID, ""))
+	step("ben leaves", te.svc.RemoveMember(ctx, system(), g.ID, ben.ID), ann, ben)
+	_, err = te.svc.UpdateGroup(ctx, system(), g.ID, core.GroupInput{Name: "Sailors"})
+	step("another name", err, ann)
+	_, err = te.svc.UpdateGroup(ctx, system(), g.ID, core.GroupInput{Name: "Sailors"})
+	step("the same name", err)
+	step("cat joins", te.svc.SetMember(ctx, system(), g.ID, cat.ID, ""), ann, cat)
+	step("the group is deleted", te.svc.DeleteGroup(ctx, system(), g.ID), ann, cat)
 }

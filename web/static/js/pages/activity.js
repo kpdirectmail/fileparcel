@@ -6,7 +6,7 @@
  */
 import { h, icon } from '../core/dom.js';
 import { api, itemsOf, errorMessage, ApiError } from '../core/api.js';
-import { date as fmtDate, toDate } from '../core/format.js';
+import { dayLabel, toDate } from '../core/format.js';
 import { pageHeader } from '../components/page-header.js';
 import { tabs } from '../components/tabs.js';
 import { button } from '../components/button.js';
@@ -22,7 +22,7 @@ const FILTERS = [
   { id: 'all', label: 'Everything', prefixes: [] },
   { id: 'files', label: 'Files', prefixes: ['file.', 'folder.', 'archive.'] },
   { id: 'sharing', label: 'Sharing', prefixes: ['share.', 'grant.', 'request.'] },
-  { id: 'security', label: 'Security', prefixes: ['auth.', 'user.', 'mfa.', 'passkey.', 'token.', 'session.'] },
+  { id: 'security', label: 'Security', prefixes: ['auth.', 'user.', 'mfa.', 'passkey.', 'token.', 'session.', 'chat.keys', 'chat.unlock'] },
 ];
 
 const PAGE = 100; // events per request
@@ -31,17 +31,6 @@ const MAX_PAGES = 5; // …or this many pages were read for one click
 
 /** @param {any} r @param {typeof FILTERS[number]} f */
 const matches = (r, f) => !f.prefixes.length || f.prefixes.some((p) => String(r.action || '').startsWith(p));
-
-/** "Today" / "Yesterday" / date. @param {Date} d */
-function dayLabel(d) {
-  const today = new Date();
-  const start = (/** @type {Date} */ x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const diff = Math.round((start(today) - start(d)) / 86_400_000);
-  if (diff === 0) return 'Today';
-  if (diff === 1) return 'Yesterday';
-  if (diff < 7) return new Intl.DateTimeFormat(undefined, { weekday: 'long' }).format(d);
-  return fmtDate(d);
-}
 
 /**
  * @param {HTMLElement} root

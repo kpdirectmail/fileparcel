@@ -97,6 +97,16 @@ var designRoutes = []string{
 	"GET /s/{token}/api/upload-batches/{id}", "POST /s/{token}/api/upload-batches/{id}/files",
 	"DELETE /s/{token}/api/upload-batches/{id}", "DELETE /s/{token}/api/uploads/{id}",
 
+	// chatapi
+	"GET /api/v1/chat", "GET /api/v1/chat/people", "POST /api/v1/chat/direct",
+	"POST /api/v1/chat/identity", "PATCH /api/v1/chat/identity", "POST /api/v1/chat/identity/unlock",
+	"GET /api/v1/chat/conversations/{id}", "PATCH /api/v1/chat/conversations/{id}",
+	"POST /api/v1/chat/conversations/{id}/epochs",
+	"GET /api/v1/chat/conversations/{id}/messages", "POST /api/v1/chat/conversations/{id}/messages",
+	"DELETE /api/v1/chat/messages/{id}",
+	"GET /api/v1/announcements", "POST /api/v1/announcements", "POST /api/v1/announcements/read",
+	"PATCH /api/v1/announcements/{id}", "DELETE /api/v1/announcements/{id}",
+
 	// securityapi (F)
 	"GET /api/v1/admin/certs", "POST /api/v1/admin/certs/renew", "POST /api/v1/admin/certs/ca/regenerate",
 	"PUT /api/v1/admin/certs/custom", "DELETE /api/v1/admin/certs/custom",
@@ -136,7 +146,7 @@ var designRoutes = []string{
 	"GET /api/v1/jobs/{id}", "GET /api/v1/events",
 
 	// pages / static (I)
-	"GET /", "GET /files", "GET /files/*", "GET /shared", "GET /links", "GET /requests",
+	"GET /", "GET /files", "GET /files/*", "GET /shared", "GET /messages", "GET /messages/*", "GET /announcements", "GET /links", "GET /requests",
 	"GET /starred", "GET /recent", "GET /trash", "GET /activity", "GET /search",
 	"GET /settings", "GET /settings/*", "GET /admin", "GET /admin/*",
 	"GET /login", "GET /invite/{token}", "GET /setup", "GET /unlock", "GET /trust",
@@ -218,7 +228,7 @@ func TestJobKindsMatchDesign(t *testing.T) {
 		core.JobBackupCreate, core.JobBackupVerify, core.JobBackupPrune,
 		core.JobKeysRotateKEK, core.JobKeysReencrypt,
 		core.JobMaintSessions, core.JobMaintUploads, core.JobMaintTrash, core.JobMaintBlobGC,
-		core.JobMaintAuditPrune, core.JobMaintDBOptimize, core.JobMaintVersions,
+		core.JobMaintAuditPrune, core.JobMaintDBOptimize, core.JobMaintVersions, core.JobMaintMessages,
 		core.JobCertsRenewCheck,
 	}
 	js, ok := d.Jobs.(*jobs.Service)
@@ -245,7 +255,7 @@ func TestJobKindsMatchDesign(t *testing.T) {
 	// §9.7 gives these a cadence; the rest run on demand or after another job.
 	for _, k := range []string{
 		core.JobMaintSessions, core.JobMaintUploads, core.JobMaintTrash, core.JobMaintBlobGC,
-		core.JobMaintAuditPrune, core.JobMaintDBOptimize, core.JobMaintVersions,
+		core.JobMaintAuditPrune, core.JobMaintDBOptimize, core.JobMaintVersions, core.JobMaintMessages,
 		core.JobCertsRenewCheck, core.JobBackupCreate,
 	} {
 		if !scheduled[k] {
@@ -305,6 +315,8 @@ func TestSettingsCatalogMatchesDesign(t *testing.T) {
 		"sharing.max_expiry_days": `0`, "sharing.default_expiry_days": `7`,
 		"sharing.requests_enabled": `true`, "sharing.allow_guests_share": `false`,
 		"sharing.access_log_days": `365`,
+		// messages (chat)
+		"messages.enabled": `true`, "messages.public_chat": `true`, "messages.retention_days": `0`,
 		// keys (A)
 		"keys.web_unlock": `"lan"`,
 		// backup (H)

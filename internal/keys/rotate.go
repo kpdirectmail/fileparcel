@@ -59,6 +59,11 @@ var sealedColumns = []sealedColumn{
 	// The private keys of password locks; the value inside is sealed with the
 	// password as well.
 	{table: "node_locks", pk: "id", col: "private_key_enc", aadPrefix: "node_locks.private_key_enc|"},
+	// Message keys (encrypted in the browser already), the public
+	// conversation and announcements.
+	{table: "chat_identities", pk: "id", col: "bundle_enc", aadPrefix: "chat_identities.bundle_enc|"},
+	{table: "chat_messages", pk: "id", col: "body_enc", aadPrefix: "chat_messages.body_enc|"},
+	{table: "announcements", pk: "id", col: "content_enc", aadPrefix: "announcements.content_enc|"},
 }
 
 // secretSettingKeys lists the registered secret settings stored in the

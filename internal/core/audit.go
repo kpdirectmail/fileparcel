@@ -71,6 +71,17 @@ const (
 	ActSharePasswordFail = "share.password_fail"
 	ActRequestUpload     = "request.upload"
 
+	// Messages and announcements: who changed keys, deleted somebody else's
+	// message or published what where; never a text.
+	ActChatKeysCreate     = "chat.keys_create"
+	ActChatKeysReplace    = "chat.keys_replace"
+	ActChatKeysPassword   = "chat.keys_password" // another message password or recovery key
+	ActChatUnlockFail     = "chat.unlock_fail"
+	ActChatMessageDelete  = "chat.message_delete" // by a manager; deleting one's own is not recorded
+	ActAnnouncementCreate = "announcement.create"
+	ActAnnouncementUpdate = "announcement.update"
+	ActAnnouncementDelete = "announcement.delete"
+
 	ActSettingsChange = "settings.change"
 	ActNetworkPolicy  = "network.policy"
 	ActNetworkFunnel  = "network.funnel" // Tailscale Funnel turned on/off or changed
@@ -127,6 +138,7 @@ const (
 	JobMaintAuditPrune = "maintenance.audit_prune"
 	JobMaintDBOptimize = "maintenance.db_optimize"
 	JobMaintVersions   = "maintenance.versions"
+	JobMaintMessages   = "maintenance.messages"
 	JobCertsRenewCheck = "certs.renew_check"
 )
 
@@ -138,5 +150,5 @@ const (
 var RunnableJobKinds = []string{
 	JobBackupCreate, JobBackupVerify, JobBackupPrune,
 	JobMaintSessions, JobMaintUploads, JobMaintTrash, JobMaintBlobGC,
-	JobMaintAuditPrune, JobMaintDBOptimize, JobMaintVersions, JobCertsRenewCheck,
+	JobMaintAuditPrune, JobMaintDBOptimize, JobMaintVersions, JobMaintMessages, JobCertsRenewCheck,
 }

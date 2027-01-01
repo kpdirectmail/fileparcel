@@ -10,12 +10,13 @@ import (
 // come from here. p is nil on anonymous pages. Each feature adds its flags in
 // its own file: baseFeatures (this file), zipFeatures (features_zip.go),
 // ingressFeatures (features_ingress.go), maintenanceFeatures
-// (features_maintenance.go).
+// (features_maintenance.go), messageFeatures (features_messages.go).
 func Features(d *app.Deps, p *core.Principal) map[string]bool {
 	f := baseFeatures(d, p)
 	zipFeatures(d, f)
 	ingressFeatures(d, p, f)
 	maintenanceFeatures(d, f)
+	messageFeatures(d, f)
 	return f
 }
 

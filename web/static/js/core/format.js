@@ -70,6 +70,19 @@ export function date(ts) {
 }
 
 /**
+ * The day as a heading: "Today", "Yesterday", a weekday within the last week, else the date.
+ * @param {Date} d
+ */
+export function dayLabel(d) {
+  const start = (/** @type {Date} */ x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((start(new Date()) - start(d)) / 86_400_000);
+  if (diff === 0) return 'Today';
+  if (diff === 1) return 'Yesterday';
+  if (diff > 1 && diff < 7) return new Intl.DateTimeFormat(LOCALE, { weekday: 'long' }).format(d);
+  return date(d);
+}
+
+/**
  * Date and time ("19 Sep 2026, 14:03").
  * @param {TimeLike} ts
  * @param {{seconds?: boolean}} [opts]

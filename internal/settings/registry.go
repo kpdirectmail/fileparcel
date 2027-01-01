@@ -108,7 +108,7 @@ type Def struct {
 // SectionOrder is the UI order of sections; unknown sections sort after these.
 var SectionOrder = []string{
 	"general", "network", "mdns", "tls", "acme", "tailscale", "funnel", "mtls", "auth", "ratelimit",
-	"storage", "sharing", "keys", "backup", "email", "audit", "server",
+	"storage", "sharing", "messages", "keys", "backup", "email", "audit", "server",
 }
 
 var (

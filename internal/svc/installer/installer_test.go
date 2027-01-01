@@ -793,6 +793,133 @@ func TestUpgradeEndsWhileStopped(t *testing.T) {
 	}
 }
 
+// An upgrade that was killed while it had the service stopped (SIGKILL, a
+// power failure) leaves a journal: the next one starts the service again and
+// rolls back a new version that does not work, with the backup of the first.
+func TestUpgradeAfterAKilledOne(t *testing.T) {
+	type killed struct{}
+	for _, tt := range []struct {
+		name    string
+		at      string // the command during which the first run is killed
+		healthy bool   // the health check of the second run
+		swapped bool
+	}{
+		{"before the new binary", "systemctl --user stop", true, false},
+		{"after it", "systemctl --user daemon-reload", true, true},
+		{"after it, and it does not work", "systemctl --user daemon-reload", false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEnv(t, "linux", 1000)
+			h := installedHome(t, e)
+			newBin := e.dir("new-fileparcel")
+			must(t, os.WriteFile(newBin, []byte("new binary"), 0o755))
+			o := UpgradeOptions{Home: h, Binary: newBin, Yes: true}
+			journal := upgradeJournalPath(h)
+			var saved []byte
+			e.runner.onRun = func(line string) {
+				if strings.HasPrefix(line, tt.at) {
+					saved, _ = os.ReadFile(journal)
+					panic(killed{})
+				}
+			}
+			func() {
+				defer func() {
+					if _, ok := recover().(killed); !ok {
+						t.Fatal("the upgrade was not killed")
+					}
+				}()
+				_ = e.in.Upgrade(context.Background(), o)
+			}()
+			// The deferred cleanup of the panic does not run on SIGKILL.
+			must(t, os.WriteFile(journal, saved, 0o644))
+			if b, _ := os.ReadFile(h.Binary()); (string(b) == "new binary") != tt.swapped {
+				t.Fatalf("binary %q", b)
+			}
+
+			e.runner.onRun, e.runner.calls = nil, nil
+			e.runner.resp["systemctl --user show"] = fakeResp{out: "LoadState=loaded\nActiveState=inactive\nSubState=dead\nMainPID=0\n"}
+			if !tt.healthy {
+				e.healthErrs = []error{errors.New("down"), errors.New("still down")}
+			}
+			err := e.in.Upgrade(context.Background(), o)
+			want := "new binary"
+			if !tt.healthy {
+				want = "old binary"
+				if err == nil || !strings.Contains(err.Error(), "rolled back") || !strings.Contains(err.Error(), "fp-20260919.fpbak") {
+					t.Fatalf("err %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if b, _ := os.ReadFile(h.Binary()); string(b) != want {
+				t.Errorf("binary %q, want %q", b, want)
+			}
+			if cmds := e.runner.joined(); !strings.Contains(cmds, "systemctl --user restart fileparcel.service") {
+				t.Errorf("the service was not started again:\n%s", cmds)
+			}
+			if _, err := os.Stat(journal); !os.IsNotExist(err) {
+				t.Error("the journal is still there")
+			}
+		})
+	}
+}
+
+// "systemctl --user disable" without --now takes the registration of a
+// service that goes on running: the upgrade registers it again.
+func TestUpgradeOfADisabledRunningService(t *testing.T) {
+	for _, same := range []bool{true, false} {
+		t.Run(fmt.Sprint("same binary ", same), func(t *testing.T) {
+			e := newEnv(t, "linux", 1000)
+			h := installedHome(t, e)
+			rec, err := svc.ReadInstalled(h)
+			must(t, err)
+			mgr, err := e.in.managerFor(h, rec, rec.Boot)
+			must(t, err)
+			must(t, os.Remove(mgr.RegistrationPath()))
+			unlock, err := h.Lock()
+			must(t, err)
+			defer unlock()
+			must(t, os.WriteFile(h.PIDFile(), []byte("4242\n"), 0o644))
+			e.runner.resp["systemctl --user show fileparcel"] = fakeResp{out: "LoadState=not-found\nActiveState=active\nSubState=running\nMainPID=4242\n"}
+			e.runner.onRun = func(line string) { // "systemctl link" and a stopping server
+				if strings.HasPrefix(line, "systemctl --user link") {
+					must(t, os.Symlink(filepath.Join(h.Dir(), "service", svc.UnitName), mgr.RegistrationPath()))
+				}
+			}
+			bin := h.Binary()
+			if same {
+				e.in.Executable = bin
+			} else {
+				bin = e.dir("new-fileparcel")
+				must(t, os.WriteFile(bin, []byte("new binary"), 0o755))
+			}
+			must(t, e.in.Upgrade(context.Background(), UpgradeOptions{Home: h, Binary: bin, Yes: true}))
+			cmds := e.runner.joined()
+			link, stop, restart := strings.Index(cmds, "systemctl --user link"), strings.Index(cmds, "systemctl --user stop"), strings.Index(cmds, "systemctl --user restart")
+			if link < 0 || restart < link || !same && (stop < link || restart < stop) {
+				t.Errorf("link, stop, start:\n%s", cmds)
+			}
+		})
+	}
+
+	// Another server of the same unit name, not of this home, is not touched.
+	e := newEnv(t, "linux", 1000)
+	h := installedHome(t, e)
+	rec, err := svc.ReadInstalled(h)
+	must(t, err)
+	mgr, err := e.in.managerFor(h, rec, rec.Boot)
+	must(t, err)
+	must(t, os.Remove(mgr.RegistrationPath()))
+	unlock, err := h.Lock()
+	must(t, err)
+	defer unlock()
+	must(t, os.WriteFile(h.PIDFile(), []byte("4242\n"), 0o644))
+	e.runner.resp["systemctl --user show fileparcel"] = fakeResp{out: "LoadState=not-found\nActiveState=active\nSubState=running\nMainPID=99\n"}
+	if err := e.in.Upgrade(context.Background(), UpgradeOptions{Home: h, Binary: e.exe, Yes: true}); err == nil || !strings.Contains(err.Error(), "outside the service manager") {
+		t.Errorf("err %v", err)
+	}
+}
+
 // The new version updated the database and failed, and the previous one
 // refuses the newer database: the message says how to get going again.
 func TestRollbackNamesTheRestoreCommand(t *testing.T) {

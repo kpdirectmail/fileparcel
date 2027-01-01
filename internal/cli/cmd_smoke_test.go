@@ -93,6 +93,14 @@ func TestSmokeUsersGroupsInvites(t *testing.T) {
 			"GET /api/v1/admin/groups/{id}/members": []core.GroupMember{{Username: "bob", Role: core.GroupRoleManager}}}, out: "manager"},
 		{name: "group remove-member", args: []string{"group", "remove-member", "Design", "alice"}, routes: map[string]any{"GET /api/v1/admin/groups": groups,
 			"DELETE /api/v1/admin/groups/{id}/members/{uid}": nil}, out: "removed"},
+		{name: "announcement list", args: []string{"announcement", "list"}, routes: map[string]any{"GET /api/v1/announcements": core.AnnouncementList{Items: []core.Announcement{
+			{ID: "ann_a", Title: "Maintenance", CreatedAt: now}, {ID: "ann_b", Title: "Meeting", GroupID: gid, GroupName: "Design", CreatedAt: now, ExpiresAt: &now}}}},
+			out: "ended", calls: []string{"GET /api/v1/announcements"}},
+		{name: "announcement create", args: []string{"announcement", "create", "Meeting", "-", "--group", "Design", "--expires", "1d"}, stdin: "At three.\n",
+			routes: map[string]any{"GET /api/v1/admin/groups": groups, "POST /api/v1/announcements": core.Announcement{ID: "ann_a", Title: "Meeting", GroupID: gid, GroupName: "Design"}},
+			out:    `published "Meeting" for Design (ann_a)`},
+		{name: "announcement delete", args: []string{"-y", "announcement", "delete", "ann_a"}, routes: map[string]any{"DELETE /api/v1/announcements/{id}": nil},
+			out: "deleted announcement ann_a", calls: []string{"DELETE /api/v1/announcements/ann_a"}},
 		{name: "invite list", args: []string{"invite", "list"}, routes: map[string]any{"GET /api/v1/admin/invites": core.Page[core.Invite]{Items: []core.Invite{
 			{ID: "inv_a", Role: core.RoleMember, Status: core.InviteActive, MaxUses: 1, ExpiresAt: now, Note: "workshop"},
 			{ID: "inv_b", Role: core.RoleGuest, Status: core.InviteExpired}}}}, out: "workshop"},

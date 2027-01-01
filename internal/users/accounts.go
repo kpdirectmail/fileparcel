@@ -607,7 +607,8 @@ func (s *Service) SetStatus(ctx context.Context, by *core.Principal, id, status 
 // a delegate also needs users.credentials and must be able to manage the
 // destination account. Grants naming the user are removed and the
 // invitations they created revoked. Nobody deletes their own account or the
-// last active owner. A refused escalation is audited as denied.
+// last active owner. A refused escalation is audited as denied. While a .zip of
+// the account's is being made in a folder that stays, it is core.ErrConflict.
 func (s *Service) Delete(ctx context.Context, by *core.Principal, id, transferTo string) error {
 	if err := requireCap(by, core.CapUsersManage); err != nil {
 		return err
@@ -677,6 +678,18 @@ func (s *Service) Delete(ctx context.Context, by *core.Principal, id, transferTo
 				details["transfer_folder"] = folder
 				details["moved_nodes"] = moved
 			}
+		}
+		// A .zip that is being made goes with the account (ON DELETE CASCADE),
+		// also one for a folder that stays: what people sent would be lost.
+		var zips int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM upload_batches b JOIN nodes n ON n.id = b.folder_id
+			JOIN spaces sp ON sp.id = n.space_id
+			WHERE b.user_id = ?1 AND b.state = 'finalizing' AND sp.owner_user_id IS NOT ?1`, id).Scan(&zips); err != nil {
+			return err
+		}
+		if zips > 0 {
+			return core.Errorf(core.ErrConflict, "files uploaded for this account are being packed into a .zip in a folder that stays; "+
+				"try again when that is done, or disable the account until then")
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM node_grants WHERE subject_type = 'user' AND subject_id = ?`, id); err != nil {
 			return err

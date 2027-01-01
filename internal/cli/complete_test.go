@@ -354,7 +354,7 @@ func TestCompletionNeverSecrets(t *testing.T) {
 // files, or is a word the user makes up; a new placeholder must be added
 // to argSource (or here, when nothing can complete it).
 func TestCompletionPlaceholdersKnown(t *testing.T) {
-	free := []string{"<name>", "<new-name>", "<query>", "<label>", "<cidr|ip>", "<name|ip>", "<path|id|name>", "<kind>",
+	free := []string{"<name>", "<new-name>", "<title>", "[text]", "<query>", "<label>", "<cidr|ip>", "<name|ip>", "<path|id|name>", "<kind>",
 		"<bash|zsh|fish|powershell>", "<private|allowlist|any>", "<auto|avahi|dnssd|builtin|off>"}
 	root := NewRootCmd()
 	walkCommands(root, func(c *cobra.Command) {

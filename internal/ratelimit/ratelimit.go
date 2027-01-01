@@ -34,6 +34,13 @@
 //	auth_funnel_stepup   wrong passwords and codes of a signed-in account confirming its identity: burst 10, 2 per hour
 //	funnel_share_pw      wrong share passwords over Funnel per share: burst 20, 20 per hour
 //
+// Messages (package chat) have fixed limits per account:
+//
+//	chat_send    messages and conversation keys: burst 30, 60 per minute
+//	chat_keys    new message keys and new direct conversations: burst 20, 30 per hour
+//	chat_rekey   keys made because the last one could not be opened: burst 5, 5 per hour
+//	chat_unlock  wrong message passwords and recovery keys: burst 10, 10 per hour
+//
 // A limit on wrong guesses has to hold for guesses made at the same time:
 // Begin sets a token aside before the (slow) check, and the Attempt takes it
 // (Spend) or gives it back (Release) when the outcome is known.
@@ -104,6 +111,12 @@ const (
 	// from BucketAuthFunnelUser, which anybody who knows a username can
 	// empty: that must not keep a signed-in person from confirming who they are.
 	BucketAuthFunnelStepUp = "auth_funnel_stepup"
+
+	// Messages, all per user id (see the package comment).
+	BucketChatSend   = "chat_send"
+	BucketChatKeys   = "chat_keys"
+	BucketChatRekey  = "chat_rekey"
+	BucketChatUnlock = "chat_unlock"
 )
 
 // Fixed allowances of the Funnel sign-in and share-password buckets: an
@@ -189,7 +202,8 @@ func New(env *core.Env) (*Registry, error) {
 		done:      make(chan struct{}),
 	}
 	r.now = func() time.Time { return env.Now() }
-	r.Protect(BucketAuthFunnelUser, BucketAuthFunnelBrowser, BucketAuthFunnelCode, BucketAuthFunnelStepUp, BucketFunnelSharePW)
+	r.Protect(BucketAuthFunnelUser, BucketAuthFunnelBrowser, BucketAuthFunnelCode, BucketAuthFunnelStepUp, BucketFunnelSharePW,
+		BucketChatSend, BucketChatKeys, BucketChatRekey, BucketChatUnlock)
 	r.ApplySettings()
 	if env != nil && env.Bus != nil {
 		ch, unsub := env.Bus.Subscribe(events.TopicSettingsChanged)
@@ -281,6 +295,10 @@ func (r *Registry) ApplySettings() {
 		r.Configure(b, AuthFunnelUserPerMin, AuthFunnelUserBurst)
 	}
 	r.Configure(BucketFunnelSharePW, FunnelSharePWPerMin, FunnelSharePWBurst)
+	r.Configure(BucketChatSend, 60, 30)
+	r.Configure(BucketChatKeys, 30.0/60, 20)
+	r.Configure(BucketChatRekey, 5.0/60, 5)
+	r.Configure(BucketChatUnlock, 10.0/60, 10)
 }
 
 // Protect keeps the limiters of the named buckets in a table of their own.

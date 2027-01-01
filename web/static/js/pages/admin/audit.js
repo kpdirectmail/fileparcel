@@ -33,6 +33,8 @@ const ACTION_GROUPS = [
   { value: '', label: 'All actions' },
   { value: 'auth.', label: 'Sign-in' },
   { value: 'user.', label: 'Users' },
+  { value: 'chat.', label: 'Messages' },
+  { value: 'announcement.', label: 'Announcements' },
   { value: 'role.', label: 'Roles' },
   { value: 'mfa.', label: 'Two-factor' },
   { value: 'passkey.', label: 'Passkeys' },

@@ -20,6 +20,7 @@ const (
 	forFilesRead  routeClass = "signed in, a token with files:read" // the others: a token needs exactly this scope
 	forFilesWrite routeClass = "signed in, a token with files:write"
 	forShares     routeClass = "signed in, a token with shares"
+	forAdminToken routeClass = "signed in, a token with admin" // the command line on another computer
 )
 
 // routeClasses is the class of every route that is not administration
@@ -51,6 +52,11 @@ var routeClasses = map[routeClass][]string{
 		"POST /api/v1/me/client-certs", "PATCH /api/v1/me/passkeys/{id}", "GET /api/v1/me/passkeys",
 		"POST /api/v1/me/password", "POST /api/v1/me/sessions/revoke-others", "DELETE /api/v1/me/sessions/{id}",
 		"GET /api/v1/me/sessions",
+		"GET /api/v1/chat", "GET /api/v1/chat/people", "POST /api/v1/chat/direct", "POST /api/v1/chat/identity",
+		"PATCH /api/v1/chat/identity", "POST /api/v1/chat/identity/unlock", "GET /api/v1/chat/conversations/{id}",
+		"PATCH /api/v1/chat/conversations/{id}", "POST /api/v1/chat/conversations/{id}/epochs",
+		"GET /api/v1/chat/conversations/{id}/messages", "POST /api/v1/chat/conversations/{id}/messages",
+		"DELETE /api/v1/chat/messages/{id}",
 	},
 	forStepUp: {
 		"POST /api/v1/me/passkeys/begin", "POST /api/v1/me/passkeys/finish", "DELETE /api/v1/me/passkeys/{id}",
@@ -75,6 +81,10 @@ var routeClasses = map[routeClass][]string{
 		"PUT /api/v1/upload-batches/{id}/small", "DELETE /api/v1/upload-batches/{id}", "GET /api/v1/upload-batches/{id}",
 		"GET /api/v1/upload-batches", "POST /api/v1/upload-batches", "POST /api/v1/uploads/{id}/complete",
 		"PUT /api/v1/uploads/{id}/parts/{n}", "DELETE /api/v1/uploads/{id}", "GET /api/v1/uploads/{id}",
+	},
+	forAdminToken: {
+		"GET /api/v1/announcements", "POST /api/v1/announcements", "POST /api/v1/announcements/read",
+		"PATCH /api/v1/announcements/{id}", "DELETE /api/v1/announcements/{id}",
 	},
 	forShares: {
 		"GET /api/v1/shares/{id}/log", "GET /api/v1/shares/{id}/qr.svg", "DELETE /api/v1/shares/{id}",

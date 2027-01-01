@@ -60,9 +60,20 @@ const ACTIONS = /** @type {Record<string, [string, string]>} */ ({
   'group.role_set': ['users', 'Made a role a member of {t}'],
   'group.role_remove': ['users', 'Removed a role from {t}'],
   'group.workspace_access': ['globe', 'Changed who can use {t}'],
+  'chat.keys_create': ['lock', 'Set up private messages'],
+  'chat.keys_replace': ['key', 'Started over with new message keys'],
+  'chat.keys_password': ['key', 'Changed the message password or recovery key'],
+  'chat.unlock_fail': ['alert-triangle', 'Entered a wrong message password'],
+  'chat.message_delete': ['trash', 'Deleted a message of somebody else in {t}'],
+  'announcement.create': ['megaphone', 'Published an announcement for {t}'],
+  'announcement.update': ['megaphone', 'Changed an announcement for {t}'],
+  'announcement.delete': ['megaphone', 'Deleted an announcement for {t}'],
   'network.funnel': ['globe', 'Changed Tailscale Funnel'],
   'network.serve': ['network', 'Changed Tailscale Serve'],
 });
+
+/** Entries whose phrase already says what went wrong, whatever their outcome. */
+const FAILURES = new Set(['auth.lockout', 'file.lock_fail', 'share.password_fail', 'chat.unlock_fail']);
 
 /**
  * The phrase of an entry whose wording depends on its details: file requests are share rows of kind "request"
@@ -112,14 +123,15 @@ export function describe(rec) {
   }
   /** @type {'' | 'danger' | 'warning'} */
   let tone = '';
-  if (rec.outcome === 'failure') {
+  if (FAILURES.has(rec.action)) {
+    tone = 'warning';
+  } else if (rec.outcome === 'failure') {
     tone = 'danger';
     text = `${text} — failed`;
   } else if (rec.outcome === 'denied') {
     tone = 'warning';
     text = `${text} — denied`;
   }
-  if (rec.action === 'share.password_fail' || rec.action === 'file.lock_fail' || rec.action === 'auth.lockout') tone = 'warning';
   return { icon: ic, text, tone };
 }
 

@@ -29,6 +29,7 @@ type Services struct {
 	MDNS     MDNS
 	Backups  Backups
 	Notify   Notify
+	Chat     Chat
 	Ingress  Ingress // Tailscale Funnel/Serve; nil until package tsingress is wired
 }
 

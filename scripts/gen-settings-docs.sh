@@ -89,7 +89,7 @@ import sys
 TITLES = {
     "general": "General", "network": "Network", "mdns": "Local name (mDNS)", "tls": "TLS",
     "acme": "ACME certificates", "tailscale": "Tailscale", "funnel": "Tailscale Funnel", "mtls": "Client certificates",
-    "auth": "Sign-in & security", "ratelimit": "Rate limits", "storage": "Storage", "sharing": "Sharing",
+    "auth": "Sign-in & security", "ratelimit": "Rate limits", "storage": "Storage", "sharing": "Sharing", "messages": "Messages",
     "keys": "Encryption", "backup": "Backups", "email": "Email", "audit": "Audit",
     "server": "Server (stored in fileparcel.toml)",
 }

@@ -537,6 +537,46 @@ func TestSetStatusRevokesSessions(t *testing.T) {
 	}
 }
 
+// The .zip a visitor's upload becomes belongs to the folder it goes to: an
+// account is not deleted while one is being made in a folder that stays.
+func TestDeleteWaitsForZips(t *testing.T) {
+	te := newTestEnv(t)
+	ctx := context.Background()
+	admin := te.mkUser(t, "admin", core.RoleAdmin)
+	bob := te.mkUser(t, "bob", core.RoleMember)
+	for i, tt := range []struct {
+		name, state   string
+		own, transfer bool
+		want          error
+	}{
+		{"own space", "finalizing", true, false, nil},
+		{"own space, transferred", "finalizing", true, true, core.ErrConflict},
+		{"another space", "finalizing", false, false, core.ErrConflict},
+		{"another space, done", "done", false, false, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			u := te.mkUser(t, fmt.Sprint("alice", i), core.RoleMember)
+			space := bob.SpaceID
+			if tt.own {
+				space = u.SpaceID
+			}
+			folder := te.mkNode(t, space, te.rootOf(t, space), core.KindFolder, fmt.Sprint("In", i), 0)
+			te.exec(t, `INSERT INTO upload_batches (id, user_id, folder_id, mode, zip_name, conflict, state, created_at, updated_at, expires_at)
+				VALUES (?, ?, ?, 'zip', 'a.zip', 'rename', ?, 1, 1, 1)`, fmt.Sprint("upb_", i), u.ID, folder, tt.state)
+			to := ""
+			if tt.transfer {
+				to = bob.ID
+			}
+			if err := te.svc.Delete(ctx, as(admin), u.ID, to); !errors.Is(err, tt.want) {
+				t.Fatalf("delete: %v, want %v", err, tt.want)
+			}
+			if n := te.count(t, `SELECT COUNT(*) FROM users WHERE id = ?`, u.ID); (n == 1) != (tt.want != nil) {
+				t.Fatalf("%d accounts", n)
+			}
+		})
+	}
+}
+
 func TestDeleteWithTransfer(t *testing.T) {
 	te := newTestEnv(t)
 	ctx := context.Background()

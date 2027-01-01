@@ -37,7 +37,7 @@ export const title = 'Settings';
 
 /** Display names, icons and order for known sections (§11.2); unknown sections are appended alphabetically. */
 const SECTIONS = /** @type {[string, string, string][]} */ ([
-  ['general', 'General', 'sliders'], ['auth', 'Sign-in & security', 'shield'], ['sharing', 'Sharing', 'link'], ['storage', 'Storage', 'hard-drive'],
+  ['general', 'General', 'sliders'], ['auth', 'Sign-in & security', 'shield'], ['sharing', 'Sharing', 'link'], ['messages', 'Messages', 'message'], ['storage', 'Storage', 'hard-drive'],
   ['network', 'Network', 'network'], ['mdns', 'Local name (mDNS)', 'radio'], ['tls', 'TLS', 'lock'], ['acme', 'ACME certificates', 'certificate'],
   ['tailscale', 'Tailscale', 'tailscale'], ['funnel', 'Tailscale Funnel', 'globe'], ['mtls', 'Client certificates', 'certificate'],
   ['ratelimit', 'Rate limits', 'gauge'], ['keys', 'Encryption', 'key'], ['backup', 'Backups', 'archive'], ['email', 'Email', 'mail'],
@@ -87,6 +87,8 @@ function sectionPanel(section) {
       return alertEl('warning', 'Careful with the passkey server name', 'Changing the WebAuthn RP ID makes every existing passkey stop working. Users can still sign in with their password and authenticator app.');
     case 'server':
       return alertEl('info', 'Stored in fileparcel.toml', 'These values live in the bootstrap configuration file. Ports, bind addresses and the public URL take effect after a restart. Without an mDNS name, the server name is also the local name and so the passkey domain: renaming it makes existing passkeys stop working, and the new <name>.local is announced at once — the certificate keeps the old name until the restart, after which the old <name>.local address stops working.');
+    case 'messages':
+      return alertEl('info', 'What the server can read', 'Messages between people and in groups are encrypted in the browser: nobody else can read them, you neither. The public chat and announcements are encrypted on the disk, and the server can read them.');
     case 'storage':
       return alertEl('info', 'Quotas', 'Per-user quotas are set on each user’s page; this is the default for everyone else.', link('/admin/users', 'Users', 'users'));
     case 'email':

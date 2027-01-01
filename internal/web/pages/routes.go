@@ -22,8 +22,8 @@ import (
 // SPARoutes are the app-shell routes (DESIGN §13.2); SPASubtrees also match
 // every path below them.
 var (
-	SPARoutes   = []string{"/files", "/shared", "/links", "/requests", "/starred", "/recent", "/trash", "/activity", "/search", "/settings", "/admin"}
-	SPASubtrees = []string{"/files/*", "/settings/*", "/admin/*"}
+	SPARoutes   = []string{"/files", "/shared", "/messages", "/announcements", "/links", "/requests", "/starred", "/recent", "/trash", "/activity", "/search", "/settings", "/admin"}
+	SPASubtrees = []string{"/files/*", "/messages/*", "/settings/*", "/admin/*"}
 )
 
 // MountRoot registers the root page routes (DESIGN §9.4 pages/static).

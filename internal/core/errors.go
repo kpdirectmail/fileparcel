@@ -75,6 +75,10 @@ var (
 	// with a password this session has not entered (DESIGN §7.9). It is not
 	// ErrKeysLocked, which is about the whole server.
 	ErrNodeLocked = &Error{Code: "node_locked", Status: http.StatusLocked, Message: "this item is locked with a password"}
+	// ErrChatKeyStale refuses a message encrypted with a key that does not fit
+	// the members of the conversation any more (somebody joined, left or has
+	// new message keys): the browser makes a new key and sends again.
+	ErrChatKeyStale = &Error{Code: "chat_key_stale", Status: http.StatusConflict, Message: "the members of this conversation changed; the message needs a new key"}
 	// ErrPasswordChangeRequired refuses a session whose password was set by an
 	// administrator or the installer until the user chooses their own
 	// (Principal.MustChangePassword, DESIGN §9.3).

@@ -34,7 +34,8 @@ var keyPrefixCaps = []struct {
 // permission they need ("funnel" is the Tailscale Funnel/Serve section).
 var sectionCaps = map[string]core.Capability{
 	"general": core.CapSettingsManage, "storage": core.CapSettingsManage, "sharing": core.CapSettingsManage,
-	"network": core.CapNetworkManage, "mdns": core.CapNetworkManage, "funnel": core.CapNetworkManage,
+	"messages": core.CapSettingsManage,
+	"network":  core.CapNetworkManage, "mdns": core.CapNetworkManage, "funnel": core.CapNetworkManage,
 	"tls": core.CapCertsManage, "acme": core.CapCertsManage, "tailscale": core.CapCertsManage, "mtls": core.CapCertsManage,
 }
 

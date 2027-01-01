@@ -610,7 +610,7 @@ func TestV4UpgradeDatabases(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer cleanup()
-		if got := migrations(t, d.DB); got != "1 init, 2 roles, 3 zip_password, 4 fts_name_key, 5 locks_public_quota, 6 known_browsers, 7 indexes" {
+		if got := migrations(t, d.DB); got != "1 init, 2 roles, 3 zip_password, 4 fts_name_key, 5 locks_public_quota, 6 known_browsers, 7 indexes, 8 messages" {
 			t.Fatalf("schema_migrations: %s", got)
 		}
 		mia := &core.Principal{UserID: miaID, Username: "mia", Role: core.RoleMember, Via: core.ViaSession, AuthLevel: core.AuthLevelFull}

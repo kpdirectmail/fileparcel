@@ -513,6 +513,15 @@ func (in *Installer) handServer(h *home.Home) int {
 	if in.HandServer != nil {
 		return in.HandServer(h)
 	}
+	if pid := serverPID(h); pid > 0 && processIsFileParcel(pid) {
+		return pid
+	}
+	return 0
+}
+
+// serverPID returns the pid in run/fileparcel.pid while a process holds h's
+// lock, else 0.
+func serverPID(h *home.Home) int {
 	if !serverRunning(h) {
 		return 0
 	}
@@ -521,7 +530,7 @@ func (in *Installer) handServer(h *home.Home) int {
 		return 0
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil || !processIsFileParcel(pid) {
+	if err != nil {
 		return 0
 	}
 	return pid

@@ -3,6 +3,55 @@
 What changed in each version, newest first. To upgrade, see
 [Upgrade to a new version](docs/INSTALL.md#upgrade-to-a-new-version).
 
+## v10 (2027-01-01)
+
+People can now write to each other: in private, in their groups and in a public chat. Private and group messages are end-to-end
+encrypted, so not even the administrator of the server can read them. New are announcements for everyone or for a group, too. The
+whole project was also checked for faults once more. Your files, accounts and settings stay as they are.
+
+### Read this before you upgrade
+
+- **Messages are on after the upgrade**, and everyone who can see the public workspace sees the public chat. To switch either off:
+  Admin → Settings → Messages, or `fileparcel config set messages.enabled false` (`messages.public_chat false`).
+- The database gets new tables. To go back to v9 you need the backup that the upgrade makes before it starts.
+- On phones, *Messages* takes the place of *Links* in the bar at the bottom. Your links are now under *More*.
+
+### New: messages
+
+- **Write to a person, in a group, or to everyone** under *Messages*. New messages appear at once, and the menu counts unread ones.
+- **End-to-end encryption** for messages between people and in groups. They are encrypted in the browser of who writes them. The server
+  stores what it cannot read, and a stolen disk or backup does not help either.
+- Everybody chooses a **message password** once, and gets a **recovery key**. If you lose both, your old messages cannot be recovered.
+- Who joins a group reads only what is written from then on. Everybody in the conversation sees that somebody can read along, also when
+  an administrator added themselves. A message that is on its way at that moment is held back until its writer has seen it.
+- Two people can compare a **security code** to be sure that nobody is in between, and are told when it changes.
+- The public chat is encrypted on the disk, but the server can read it.
+- It uses standard encryption of the browser, but no independent expert has reviewed it. The details, and what this does not
+  protect, are in [ENCRYPTION.md](docs/ENCRYPTION.md#12-private-messages-end-to-end) and
+  [SECURITY.md](docs/SECURITY.md#private-messages).
+
+### New: announcements
+
+- Owners and administrators can announce something to everyone or to a group, and managers of a group to their group. *Important* ones
+  show on every page until they are read.
+- On the server: `fileparcel announcement create "Title" "Text" --group Design --important`, and `list` and `delete`.
+
+### Fixed
+
+- **An upgrade that was killed half-way** (a power failure, for example) left the server stopped, and the next upgrade did not start it
+  again. It now does, and can still go back to the previous version.
+- An upgrade failed when the service was running although it had been disabled.
+- **Deleting an account threw away a `.zip` that was just being made** from its uploads in a folder of a group. Deleting now waits for it.
+- A group you were added to or removed from only showed after the page was loaded again.
+- The activity list and the audit log said that somebody "failed to enter a wrong password" when a folder or link password was wrong, and
+  that they were "refused: was locked out".
+- Certificates from Let's Encrypt were listed without a name.
+- The help for disabling an account did not say that its API tokens work again when it is enabled.
+
+### Checked
+
+- Automatic certificates ran against the test server of Let's Encrypt for the first time, with the HTTP and the TLS-ALPN challenge.
+
 ## v9 (2026-12-31)
 
 A fourth review, right after v8, with other methods: the disk was filled and the program stopped at every step, thousands of random

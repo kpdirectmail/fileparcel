@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -110,6 +111,9 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 	// VERSION, uninstall.sh, docs/ and the record followed (Ctrl-C, a full
 	// disk, a crash): the rest of its steps is done now.
 	unfinished := same && (firstWord(cur) != newInfo.Version || rec.Version != newInfo.Version)
+	// It was killed while it had the service stopped: what it knew then.
+	cut := readUpgradeJournal(h, cur)
+	unfinished = unfinished || same && cut != nil
 	lostLink, lostService := false, false
 	if !repair {
 		lostLink, lostService = in.lost(ctx, h, rec, o.Install)
@@ -138,10 +142,13 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 	}
 	active := false
 	if mgr != nil {
-		if st, err := mgr.Status(ctx); err == nil && st.Installed && st.Active {
+		// Without its registration ("systemctl --user disable" removes the link
+		// to the unit) the service can still run.
+		if st, err := mgr.Status(ctx); err == nil && st.Active && (st.Installed || lostService && st.PID > 0 && st.PID == serverPID(h)) {
 			active = true
 		}
 	}
+	reregister := active && lostService
 	var blockers []string // what a dry run reports instead of refusing
 	if !active && serverRunning(h) {
 		msg := "a FileParcel server or command is using this home outside the service manager; stop it (or wait for the command to finish) and run the upgrade again"
@@ -190,6 +197,9 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 	sf := in.supportFiles(newBin, o.SourceDir)
 
 	var pre preBackup
+	if cut != nil {
+		pre = preBackup{id: cut.BackupID, file: cut.BackupFile}
+	}
 	var warnings []string
 	if downgrade != "" {
 		warnings = append(warnings, "downgrade: "+downgrade)
@@ -197,6 +207,10 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 	// havePrev: the swap kept the previous binary as bin/fileparcel.prev (a
 	// home made with `init` has none), so a failed start can be rolled back.
 	started, healthy, swapped, havePrev := false, false, false, false
+	if same && cut != nil {
+		_, err := os.Stat(h.PrevBinary())
+		swapped, havePrev = true, err == nil
+	}
 	// stopping: the service was told to stop and does not run again yet; an
 	// upgrade that ends in between puts it back (undo).
 	stopping := false
@@ -232,8 +246,17 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 		if !o.DryRun {
 			defer os.Remove(staged) // left only by an upgrade that ended early
 		}
+		if reregister {
+			plan.Add("Register the "+rec.Kind.Describe()+" again", func(ctx context.Context) error {
+				return mgr.Install(ctx, false)
+			}, mgr.RegistrationPath())
+		}
 		if active {
 			plan.Add("Stop the service", func(ctx context.Context) error {
+				// For the next run, should this one be killed from here on.
+				if err := writeUpgradeJournal(h, upgradeJournal{From: firstWord(cur), BackupID: pre.id, BackupFile: pre.file}); err != nil {
+					return err
+				}
 				stopping = true
 				return mgr.Stop(ctx)
 			})
@@ -279,7 +302,7 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 	if mgr != nil {
 		// Start it again when it was running (or is being registered now,
 		// unless --no-start); a deliberately stopped service stays stopped.
-		start := active || ((repair || lostService) && (o.Install == nil || !o.Install.NoStart))
+		start := active || cut != nil || ((repair || lostService) && (o.Install == nil || !o.Install.NoStart))
 		title := "Refresh the service registration"
 		if repair || lostService {
 			title = "Register the " + rec.Kind.Describe()
@@ -409,6 +432,8 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 			return errors.New("upgrade cancelled")
 		}
 	}
+	// Whatever the outcome is, it is told and dealt with below.
+	defer os.Remove(upgradeJournalPath(h))
 	if err := plan.Execute(ctx, in.Err); err != nil {
 		if stopping {
 			if swapped && havePrev {
@@ -428,6 +453,48 @@ func (in *Installer) Upgrade(ctx context.Context, o UpgradeOptions) error {
 	}
 	s.NextSteps = append(s.NextSteps, "check everything with \"fileparcel doctor\"")
 	return s.Print(in.Out, in.JSON)
+}
+
+// upgradeJournal is bin/upgrade.json (in bin/, which root owns in a system
+// install). It exists from before an upgrade stops a running service until the
+// upgrade ends: when it is still there, that upgrade was killed (SIGKILL, a
+// power failure) and the next one starts the service again, and goes back to
+// the previous binary when the new one does not work.
+type upgradeJournal struct {
+	From       string `json:"from"` // VERSION before the upgrade
+	BackupID   string `json:"backup_id,omitempty"`
+	BackupFile string `json:"backup_file,omitempty"`
+}
+
+func upgradeJournalPath(h *home.Home) string {
+	return filepath.Join(filepath.Dir(h.Binary()), "upgrade.json")
+}
+
+func writeUpgradeJournal(h *home.Home, j upgradeJournal) error {
+	b, err := json.Marshal(j)
+	if err != nil {
+		return err
+	}
+	return svc.WriteFileAtomic(upgradeJournalPath(h), append(b, '\n'), 0o644)
+}
+
+// readUpgradeJournal returns the journal of an upgrade from the version cur
+// (VERSION) that did not end, or nil. One that names another version is older
+// than that version and says nothing about now.
+func readUpgradeJournal(h *home.Home, cur string) *upgradeJournal {
+	b, err := os.ReadFile(upgradeJournalPath(h))
+	if err != nil {
+		return nil
+	}
+	var j upgradeJournal
+	if json.Unmarshal(b, &j) != nil || j.From != firstWord(cur) {
+		return nil
+	}
+	j.BackupFile = filepath.Base(j.BackupFile) // it is shown as a path to restore from
+	if j.BackupID == "" {
+		j.BackupFile = ""
+	}
+	return &j
 }
 
 // preBackup is the backup made before an upgrade (zero: none).

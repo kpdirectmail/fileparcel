@@ -454,6 +454,8 @@ func argSource(c *cobra.Command, ph, word string) (src source, localFiles bool) 
 			return completeTokens, false
 		case "invite":
 			return completeInvites, false
+		case "announcement":
+			return completeAnnouncements, false
 		}
 	case "<remote-folder>":
 		// files put <local>... <remote-folder>: which argument is the last

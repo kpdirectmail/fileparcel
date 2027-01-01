@@ -99,7 +99,7 @@ fileparcel/
 │       ├── mw/              middleware (headers/CSP, CSRF, auth, roles, elevation, limits, host, sealed gate, logging)
 │       ├── static/          embedded asset server (hash prefix, zstd/gzip precompression, ETag)
 │       ├── pages/           HTML shells via html/template; /sw.js, manifest, theme.css, well-known, health
-│       ├── authapi/ meapi/ usersapi/ filesapi/ uploadapi/ sharesapi/
+│       ├── authapi/ meapi/ usersapi/ filesapi/ uploadapi/ sharesapi/ chatapi/
 │       ├── securityapi/     certs, client certs, keys, /system/unlock|status, /trust/*
 │       ├── settingsapi/     settings catalog, network, mdns, qr
 │       └── opsapi/          backups, jobs, events (SSE), system, dashboard, audit
@@ -146,6 +146,7 @@ fileparcel/
 ├── VERSION               # "v7 abc1234 2026-09-19"
 ├── bin/fileparcel        # binary; PATH symlink points here            0755
 ├── bin/fileparcel.prev   # previous binary for rollback
+│   bin/upgrade.json      # only while an upgrade has the service stopped (§14.2)
 ├── uninstall.sh  docs/   # copied at install
 ├── data/                                                                 0700
 │   ├── fileparcel.db (+ -wal, -shm)
@@ -845,6 +846,7 @@ where needed, `func MountRoot(r chi.Router, d *app.Deps)` (root router). `intern
 | filesapi (D) | `/spaces`, `/nodes*`, `/trash*`, `/search`, `/recent`, `/starred`, `/shared-with-me`, `/archives*`, `/admin/grants` | |
 | uploadapi (E) | `/upload-batches*`, `/uploads*` | |
 | sharesapi (E) | `/shares*`, `/admin/shares` | `/s/{token}` and `/s/{token}/*` |
+| chatapi | `/chat*`, `/announcements*` | |
 | securityapi (F) | `/admin/certs*`, `/admin/client-certs*`, `/admin/keys*`, `/me/client-certs*`, `/system/unlock`, `/system/status` | `/trust/ca.crt`, `/trust/ca.pem`, `/trust/ca.mobileconfig` |
 | settingsapi (G) | `/admin/settings*`, `/admin/network*` (incl. `/admin/network/tailscale*`, `/admin/network/funnel`, `/admin/network/serve`), `/admin/mdns*`, `/network/urls`, `/qr.svg` | |
 | opsapi (H) | `/admin/backups*`, `/admin/jobs*`, `/admin/system*`, `/admin/dashboard`, `/admin/audit*`, `/jobs/{id}`, `/events` | |
@@ -872,7 +874,12 @@ unknown errors → 500 `internal` with message "internal error" and the error lo
 `authz.changed{user_ids,role_id,reason}` (`core.AuthzChangedEvent`; the permissions of the listed accounts or of every
 holder of `role_id` changed: `role_assigned`, `role_updated` (its permissions), `role_deleted`, `role_groups`, and
 `role_details` when only a role's name, description or `delegable` flag changed, `account_closed` when the accounts were
-disabled or deleted; published by `users` after commit) and `ingress.changed` (nil; the Funnel/Serve status changed; published by `tsingress`). Who receives which topic
+disabled or deleted; published by `users` after commit) and `ingress.changed` (nil; the Funnel/Serve status changed; published by `tsingress`), and the topics of §8b with a
+`core.ChatEvent` that names the accounts it is for and holds no content: `chat.message{conversation,kind,seq}`,
+`chat.deleted{conversation,kind,seq,message}`, `chat.read{conversation,seq}` (read or muted, maybe on another device),
+`chat.changed{conversation,kind}` (kind `keys`: somebody has other message keys; `members`: a group has another name or
+other members, published by `users` after commit, also for who left it; otherwise a new conversation) and
+`announcement.changed{announcement}` (published, changed, deleted or read). Who receives which topic
 over SSE (`GET /events`) is decided per permission in `opsapi/sse.go` (§6a): `ingress.changed` needs `network.manage`, and
 an `authz.changed` addressed to the stream's own principal is delivered and then closes the stream (except
 `role_groups` and `role_details`), so the client reconnects with its new permissions.
@@ -936,7 +943,7 @@ Migration runner: embedded `migrations/NNNN_name.sql`, table `schema_migrations(
 each migration in one transaction, refuses to open a DB whose version is newer than the binary knows.
 
 **Migration numbering.** The migrations are `0001_init`, `0002_roles`, `0003_zip_password`, `0004_fts_name_key`,
-`0005_locks_public_quota`, `0006_known_browsers` and `0007_indexes`.
+`0005_locks_public_quota`, `0006_known_browsers`, `0007_indexes` and `0008_messages`.
 - **No gaps:** after sorting, the embedded versions must be exactly `1..N`; otherwise `db.Migrations()` fails with
   `db: missing migration NNNN (migrations must be numbered without gaps)` and the binary refuses to start, rather than
   leave a database without a migration. A file name that is not `NNNN_name.sql` (four digits) or a duplicate version fails the
@@ -1476,6 +1483,108 @@ ALTER TABLE upload_files ADD COLUMN rel_key TEXT;
 CREATE INDEX upload_files_key ON upload_files(batch_id, rel_key) WHERE rel_key IS NOT NULL;
 ```
 
+**(0008)** `0008_messages.sql`: messages and announcements (§8b). Deleted rows keep nothing readable: what is in them is ciphertext
+of the browsers (ENCRYPTION.md §12) or a sealed field.
+
+```sql
+-- 0008_messages: messages between people, in groups and for everyone, and announcements (DESIGN §8b).
+
+-- ---------- 1. message keys ----------
+-- The keys a person's browser made. The public halves are kept for good (they verify old messages);
+-- bundle_enc holds the private halves, encrypted in the browser with the message password and with the
+-- recovery key, and then with the field KEK. It is NULL once the keys were replaced or the account is gone.
+-- user_id has no foreign key on purpose: the id is part of what the keys sign.
+CREATE TABLE chat_identities (id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL, dh_public BLOB NOT NULL, sig_public BLOB NOT NULL,
+  bundle_enc TEXT, created_at INTEGER NOT NULL, retired_at INTEGER,
+  CHECK (length(dh_public) = 65 AND length(sig_public) = 65),
+  CHECK ((retired_at IS NULL) = (bundle_enc IS NOT NULL)));
+CREATE UNIQUE INDEX chat_identities_active ON chat_identities(user_id) WHERE retired_at IS NULL;
+CREATE INDEX chat_identities_user ON chat_identities(user_id);
+
+-- ---------- 2. conversations ----------
+-- public: everyone in the public workspace; group: the members of a group; direct: two people
+-- (user_a < user_b; NULL once that account is gone).
+CREATE TABLE chat_conversations (id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('public','group','direct')),
+  group_id TEXT UNIQUE REFERENCES groups(id) ON DELETE CASCADE,
+  user_a TEXT REFERENCES users(id) ON DELETE SET NULL,
+  user_b TEXT REFERENCES users(id) ON DELETE SET NULL,
+  started_by TEXT, created_at INTEGER NOT NULL, last_seq INTEGER NOT NULL DEFAULT 0, last_at INTEGER,
+  CHECK ((kind = 'direct') = (group_id IS NULL)),
+  CHECK (kind = 'direct' OR (user_a IS NULL AND user_b IS NULL)),
+  CHECK (user_a IS NULL OR user_b IS NULL OR user_a < user_b));
+CREATE UNIQUE INDEX chat_conversations_pair ON chat_conversations(user_a, user_b) WHERE user_a IS NOT NULL AND user_b IS NOT NULL;
+CREATE INDEX chat_conversations_a ON chat_conversations(user_a) WHERE user_a IS NOT NULL;
+CREATE INDEX chat_conversations_b ON chat_conversations(user_b) WHERE user_b IS NOT NULL;
+
+-- Every group has one conversation, with the random part of the group's id.
+INSERT INTO chat_conversations (id, kind, group_id, created_at)
+  SELECT 'cnv_' || substr(id, 5), CASE everyone WHEN 1 THEN 'public' ELSE 'group' END, id, created_at FROM groups;
+CREATE TRIGGER groups_conversation AFTER INSERT ON groups BEGIN
+  INSERT INTO chat_conversations (id, kind, group_id, created_at)
+    VALUES ('cnv_' || substr(NEW.id, 5), CASE NEW.everyone WHEN 1 THEN 'public' ELSE 'group' END, NEW.id, NEW.created_at); END;
+
+-- ---------- 3. keys of a conversation ----------
+-- One random key per epoch (n = 1, 2, …), sealed to the message keys of every member by the browser
+-- that made it. A new epoch starts when the members or their keys change.
+CREATE TABLE chat_epochs (conversation_id TEXT NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+  n INTEGER NOT NULL CHECK (n > 0), creator TEXT NOT NULL REFERENCES chat_identities(id),
+  commitment BLOB NOT NULL, signature BLOB NOT NULL, created_at INTEGER NOT NULL,
+  PRIMARY KEY (conversation_id, n)) WITHOUT ROWID;
+CREATE INDEX chat_epochs_creator ON chat_epochs(creator);
+CREATE TABLE chat_epoch_keys (conversation_id TEXT NOT NULL, n INTEGER NOT NULL,
+  identity_id TEXT NOT NULL REFERENCES chat_identities(id), sealed BLOB NOT NULL,
+  PRIMARY KEY (conversation_id, n, identity_id),
+  FOREIGN KEY (conversation_id, n) REFERENCES chat_epochs(conversation_id, n) ON DELETE CASCADE) WITHOUT ROWID;
+CREATE INDEX chat_epoch_keys_identity ON chat_epoch_keys(identity_id);
+
+-- ---------- 4. messages ----------
+-- Group and direct: ciphertext + signature (made in the browser; the server cannot read them).
+-- Public: body_enc, sealed by the server. A deleted message keeps its place without its content.
+CREATE TABLE chat_messages (id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL, sender_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  client_id TEXT NOT NULL, epoch INTEGER, identity_id TEXT REFERENCES chat_identities(id),
+  ciphertext BLOB, signature BLOB, body_enc TEXT, size INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL, deleted_at INTEGER, deleted_by TEXT,
+  CHECK (deleted_at IS NULL OR (ciphertext IS NULL AND signature IS NULL AND body_enc IS NULL)));
+CREATE UNIQUE INDEX chat_messages_seq ON chat_messages(conversation_id, seq);
+CREATE UNIQUE INDEX chat_messages_client ON chat_messages(conversation_id, client_id);
+CREATE INDEX chat_messages_sender ON chat_messages(sender_id, size) WHERE sender_id IS NOT NULL;
+CREATE INDEX chat_messages_at ON chat_messages(created_at);
+CREATE INDEX chat_messages_identity ON chat_messages(identity_id) WHERE identity_id IS NOT NULL;
+
+-- How far somebody has read a conversation, and whether it is muted for them.
+CREATE TABLE chat_reads (conversation_id TEXT NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL DEFAULT 0, muted INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (conversation_id, user_id)) WITHOUT ROWID;
+CREATE INDEX chat_reads_user ON chat_reads(user_id);
+
+-- Deleting an account: its private keys go, the public ones stay for the messages it signed. A direct
+-- conversation goes with the second of its two people.
+CREATE TRIGGER users_chat_delete BEFORE DELETE ON users BEGIN
+  UPDATE chat_identities SET bundle_enc = NULL, retired_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+    WHERE user_id = OLD.id AND retired_at IS NULL;
+  DELETE FROM chat_conversations WHERE kind = 'direct'
+    AND ((user_a = OLD.id AND user_b IS NULL) OR (user_b = OLD.id AND user_a IS NULL)); END;
+
+-- ---------- 5. announcements ----------
+-- group_id NULL: for every account. content_enc is the title and the text, sealed by the server.
+CREATE TABLE announcements (id TEXT PRIMARY KEY,
+  group_id TEXT REFERENCES groups(id) ON DELETE CASCADE,
+  author_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  content_enc TEXT NOT NULL, important INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL, updated_at INTEGER, expires_at INTEGER);
+CREATE INDEX announcements_group ON announcements(group_id);
+CREATE INDEX announcements_author ON announcements(author_id) WHERE author_id IS NOT NULL;
+CREATE TABLE announcement_reads (announcement_id TEXT NOT NULL REFERENCES announcements(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, read_at INTEGER NOT NULL,
+  PRIMARY KEY (announcement_id, user_id)) WITHOUT ROWID;
+CREATE INDEX announcement_reads_user ON announcement_reads(user_id);
+```
+
 `upload_files.rel_key` (NULL in rows from before) finds the entries of one batch that have the same name here. With `conflict`
 `replace` or `skip` such entries are committed one after the other, and once one of them is stored the others get a name of their own
 (`rename`): the policy is about what was in the folder before the upload.
@@ -1681,7 +1790,7 @@ Never in a custom role — built-in owners and admins only (`mw.RequireAdmin`, o
 - acting on owner accounts (owners only) and admin accounts (owners and admins), and giving the owner or admin role.
 
 **Settings** (`internal/web/settingsapi/caps.go`): keys starting with `maintenance.`, `log.` or `runtime.` need
-`system.manage`; otherwise the section decides: `general`, `storage`, `sharing` → `settings.manage`; `network`, `mdns`,
+`system.manage`; otherwise the section decides: `general`, `storage`, `sharing`, `messages` → `settings.manage`; `network`, `mdns`,
 `funnel` → `network.manage`; `tls`, `acme`, `tailscale`, `mtls` → `certs.manage`; every other section is admin-only
 (`TestSettingsSectionsHaveCap` fails for a registered section that is not listed). `GET /admin/settings` lists only the
 keys the caller may change; `PATCH` and `DELETE` answer 403 with `field` = the key (`only administrators can change
@@ -1695,7 +1804,9 @@ holders of `system.view` can read it. **Dashboard**: `recent_audit` only with `a
 **Events** (`internal/web/opsapi/sse.go`): `keys.state` to everyone; `upload.*` and `share.accessed` to the user they
 concern; `job.*` to the job's creator and to `system.view`; `settings.changed` to any of `settings.manage`,
 `network.manage`, `certs.manage`, `system.manage`; `network.changed`, `mdns.changed` and `ingress.changed` to
-`network.manage`; `certs.changed` to `certs.manage`; `backup.finished` to `backups.run`; `system.restart` to nobody.
+`network.manage`; `certs.changed` to `certs.manage`; `backup.finished` to `backups.run`; `system.restart` to nobody;
+`chat.*` to the accounts the event names and never to an API token; `announcement.changed` to the accounts it names, or to
+everyone when it names none (a token needs the admin scope).
 `authz.changed` goes to the accounts it names (by user id, or by role id to its holders) — their stream closes right
 after it, except for `role_groups` and `role_details` (a new name, description or `delegable` flag changes nothing the
 holders may do: the web app refreshes the role's name without telling them their access changed) — and to holders of
@@ -2242,6 +2353,55 @@ it expires: on page load those idle (`updated_at`) for an hour, after a batch co
 
 ---
 
+## 8b. Messages and announcements
+
+`internal/chat` (service), `internal/web/chatapi` (routes), `web/static/js/chat/*` (browser side). The encryption is specified in
+ENCRYPTION.md §12; this section is about who may do what.
+
+**Conversations.** Every group has one (made by a trigger, with the random part of the group's id), and so has every pair of people
+who started one.
+
+| Kind | Who is in it | Who writes | Who may delete other people's messages | Encryption |
+|---|---|---|---|---|
+| `public` | the members of the public workspace (§6c), that is every account whose role may see it | edit access | manage access | sealed field: the server can read it |
+| `group` | the effective members of the group, directly or through a role | everyone in it | its managers | end to end |
+| `direct` | two accounts | both | nobody | end to end |
+
+- Membership is read from `effective_group_members` on every request. An owner or admin who is not in a group is not in its
+  conversation either: for them it does not exist (404), and nothing but joining the group, which everybody in it sees, changes that.
+- Starting a conversation with somebody needs the user directory (`users.lookup` or `users.view`) or a group both are in; the public
+  workspace does not count as one. Answering needs nothing. Somebody without message keys sees that a person wants to write to them.
+- Messages belong to people: the command line and API tokens cannot use `/chat*`, and there are no events for tokens.
+- One's own messages can always be deleted, for everybody. The place of a deleted message stays, its content is gone.
+- What an account cannot decrypt (written before it joined, or for replaced keys) is neither returned nor counted as unread.
+
+**Limits.** 4000 characters (the server can only check the size of encrypted ones: 32 KiB); 64 MB per sender in all conversations;
+the newest 10,000 messages of a conversation; `messages.retention_days`. Buckets, all per account: `chat_send` (30 at once, one per
+second), `chat_keys` (20; new identities and conversations), `chat_rekey` (5 per hour; replacing a key that fits the members),
+`chat_unlock` (10 wrong message passwords or recovery keys, then 10 per hour; taken with `Begin`, so that guesses at the same time
+count too).
+
+**Announcements** are for every account (`group_id` NULL) or a group: a title (120 characters), a text (5000), *important* (a banner
+on every page until it is read) and an optional end. Owners and admins may announce anything anywhere, a manager of a group to that
+group, and who manages the public workspace to everyone. Whoever may announce somewhere may also change and delete what others
+announced there. They are sealed fields, not end to end: also people who join later read them.
+
+**Live updates.** Events (§5.3) say that something happened, never what; the browser then asks for what came after the last message it
+has. The web app holds a message back when somebody it did not show as a reader can read along by the time it is sent
+(`NewReaderError` in `chat/client.js`).
+
+**Deleting.** A group takes its conversation and announcements with it. An account takes its private keys; its messages stay for the
+others, without a name, and a direct conversation goes with the second of its two people. Backups hold what was there when they were
+made.
+
+**Browser side.** `chat/crypto.js` has no DOM, network or storage; `chat/client.js` checks everything before it is displayed;
+`chat/store.js` keeps the opened keys in IndexedDB (`fp-chat`) as `CryptoKey`s that cannot be exported, until sign-out, and which
+keys others had when they were last seen. Decrypted messages are never stored. `chat/state.js` (unread counts, banners) is part of
+the shell; the rest loads with the page. Text is displayed with `linkedText` (text nodes and `http(s)` links, `noopener noreferrer
+nofollow`).
+
+---
+
 ## 9. HTTP surface
 
 ### 9.1 Middleware stack (order)
@@ -2558,7 +2718,16 @@ log.file = false) · `GET /admin/audit` · `GET /admin/audit/verify` ·
 `GET /admin/audit/export?format=csv|jsonl`. (F) `GET /jobs/{id}` (own jobs; any job with system.view) · `GET /events` (SSE; per-user
 filtering; a principal with `ServerAccess()` also gets the admin topics, each only with its permission (§5.3, §6a.3); heartbeat every 25 s).
 
-**pages/static (I)** — root: `/` → redirect `/files` (or `/login`, `/setup`, `/unlock`); SPA shell for `/files*`, `/shared`, `/links`,
+**chatapi** (§8b) — (F, never an API token) `GET /chat` (conversations, unread counts, the caller's public message keys) ·
+`GET /chat/people?q=` · `POST /chat/direct {user_id}` · `POST /chat/identity` (409 when there are keys already; with `replace` E) ·
+`PATCH /chat/identity` (another message password or recovery key, with the proof of one in use) · `POST /chat/identity/unlock` ·
+`GET /chat/conversations/{id}` · `PATCH /chat/conversations/{id} {read_seq?, muted?}` · `POST /chat/conversations/{id}/epochs` ·
+`GET /chat/conversations/{id}/messages?before=|after=&limit=` (50, at most 200) · `POST /chat/conversations/{id}/messages` ·
+`DELETE /chat/messages/{id}`. (F; API tokens need the admin scope) `GET /announcements?all=` (all: owners and admins) ·
+`POST /announcements` · `PATCH /announcements/{id}` · `DELETE /announcements/{id}` · `POST /announcements/read {ids}`. The service
+decides on every call who may see and write what.
+
+**pages/static (I)** — root: `/` → redirect `/files` (or `/login`, `/setup`, `/unlock`); SPA shell for `/files*`, `/messages*`, `/announcements`, `/shared`, `/links`,
 `/requests`, `/starred`, `/recent`, `/trash`, `/activity`, `/search`, `/settings*`, `/admin*`; public pages `/login`, `/invite/{token}`,
 `/setup`, `/unlock`, `/trust`; `/static/{hash}/*`; `/sw.js`; `/manifest.webmanifest`; `/theme.css`; `/favicon.ico`; `/robots.txt`
 (`Disallow: /`); `/.well-known/security.txt`; `/healthz` (liveness, always 200 "ok"); `/readyz` (200 when DB ok and keys unlocked);
@@ -2582,7 +2751,9 @@ Lists: `?cursor=&limit=` (default 100, max 500) → `{"items":[…],"next_cursor
 `request.upload`, `settings.change`, `network.policy`, `network.funnel`, `network.serve`, `cert.renew`, `cert.custom_set`, `cert.custom_clear`, `cert.acme`, `cert.tailscale`,
 `ca.regenerate`, `client_cert.issue`, `client_cert.revoke`, `keys.unlock`, `keys.lock`, `keys.seal`, `keys.unseal`, `keys.passphrase`,
 `keys.rotate`, `keys.recovery_export`, `backup.create`, `backup.verify`, `backup.delete`, `backup.download`, `backup.import`,
-`backup.restore`, `system.start`, `system.stop`, `system.restart`, `admin.file_access`, `job.run`, `audit.reseal`.
+`backup.restore`, `system.start`, `system.stop`, `system.restart`, `admin.file_access`, `job.run`, `audit.reseal`,
+`chat.keys_create`, `chat.keys_replace`, `chat.keys_password`, `chat.unlock_fail`, `chat.message_delete` (only of somebody else's
+message), `announcement.create`, `announcement.update`, `announcement.delete`.
 
 Two of them are not one-entry-per-request: `file.purge` of a large trashed tree is recorded once per delete transaction, each entry
 carrying its own figures and `"partial": true` until the last one, so an interrupted purge leaves nothing unrecorded (the *validation*
@@ -2628,7 +2799,9 @@ interrupted zip jobs), `maintenance.trash` (daily: purge trash older than `stora
 `maintenance.db_optimize` (daily: `PRAGMA optimize`, `wal_checkpoint(TRUNCATE)`; the result carries `checkpoint_truncated`, and a
 checkpoint SQLite reported as busy is recorded as a note on the job instead of being reported as a clean run; it also prunes finished
 job rows and `share_access_log` rows older than `sharing.access_log_days`), `certs.renew_check`
-(every 12 h), `maintenance.versions` (daily: keep `storage.versions_keep`).
+(every 12 h), `maintenance.versions` (daily: keep `storage.versions_keep`), `maintenance.messages` (daily: messages past
+`messages.retention_days` or beyond the newest 10,000 of a conversation, keys nothing needs any more, announcements that ended
+30 days ago).
 
 Job params and results never carry secrets (`GET /jobs/{id}` returns them): `upload.zip` keeps `{"batch_id"}` for a
 password-protected zip too — the password stays sealed on the batch row (§8.1) — and its result adds `"encryption"`. The
@@ -3092,6 +3265,7 @@ path other than `/` (the web app is served from the root of its host), no query 
 | ratelimit | `ratelimit.login_per_min`(10), `ratelimit.api_rps`(50), `ratelimit.api_burst`(200), `ratelimit.share_per_min`(120), `ratelimit.unlock_per_min`(5), `ratelimit.funnel_per_min`(1200: per client over Funnel, an IPv6 client per /64; 1–100000), `ratelimit.funnel_global_per_min`(12000: all Funnel requests together; 1–1000000) | B (ratelimit pkg) |
 | storage | `storage.default_quota_gb`(0 = unlimited), `storage.max_file_gb`(0), `storage.upload_parallel`(4), `storage.upload_expiry_hours`(48), `storage.trash_days`(30), `storage.versions_keep`(10), `storage.cipher`(auto), `storage.zip_compression`(auto), `storage.thumbnails`(true), `storage.fsync`(true), `storage.zip_password_min`(12: 8–64), `storage.zip_legacy_encryption`(true: ZipCrypto may be chosen), `storage.lock_idle_min`(30: 1–720; §7.9) | A (cipher, fsync), D (trash, versions, zip_compression, thumbnails, quota, max_file, lock_idle_min), E (upload_*, zip_password_min, zip_legacy_encryption) |
 | sharing | `sharing.links_enabled`(true), `sharing.require_password`(false), `sharing.max_expiry_days`(0 = no max), `sharing.default_expiry_days`(7), `sharing.requests_enabled`(true), `sharing.allow_guests_share`(false), `sharing.access_log_days`(365; 0 = keep while the link exists) | E |
+| messages | `messages.enabled`(true), `messages.public_chat`(true), `messages.retention_days`(0 = keep) | chat |
 | keys | `keys.web_unlock`(lan: lan/any/off) | A |
 | backup | `backup.enabled`(true), `backup.schedule_meta`("0 3 * * *"), `backup.schedule_full`("0 4 * * 0"), `backup.keep_last`(7), `backup.keep_daily`(7), `backup.keep_weekly`(4), `backup.keep_monthly`(6), `backup.keep_full`(0 = no limit of its own), `backup.encryption`(x25519: x25519/passphrase), `backup.recipients`([]), `backup.identity`(secret), `backup.passphrase`(secret), `backup.copy_to`("") | H |
 | email | `smtp.host`, `smtp.port`(587), `smtp.tls`(starttls: starttls/tls/none), `smtp.username`, `smtp.password`(secret), `smtp.from`, `notify.events`(["share.upload","security"]) | C |
@@ -3411,7 +3585,7 @@ No build step, zero npm. ES modules + modern CSS (`@layer`, nesting, `light-dark
 ### 13.2 Route map
 | Public (server template + one module) | App shell (SPA, History API) |
 |---|---|
-| `/login` (password → TOTP/recovery step; passkey button + `mediation:'conditional'` autofill) | `/files`, `/files/:nodeId` (personal & team folders), `/shared`, `/links`, `/requests`, `/starred`, `/recent`, `/trash`, `/activity`, `/search?q=` |
+| `/login` (password → TOTP/recovery step; passkey button + `mediation:'conditional'` autofill) | `/files`, `/files/:nodeId` (personal & team folders), `/messages`, `/messages/:id`, `/announcements`, `/shared`, `/links`, `/requests`, `/starred`, `/recent`, `/trash`, `/activity`, `/search?q=` |
 | `/invite/:token` | `/settings/profile`, `/settings/security`, `/settings/sessions`, `/settings/tokens`, `/settings/appearance`, `/settings/devices` |
 | `/setup` (setup token from terminal/logs) | `/admin` (dashboard), `/admin/users`, `/admin/users/:id`, `/admin/invites`, `/admin/groups`, `/admin/groups/:id`, `/admin/files`, `/admin/roles`, `/admin/roles/:id` |
 | `/unlock`, `/trust` | `/admin/settings` (→ the first section the account may change), `/admin/settings/:section`, `/admin/network`, `/admin/certificates`, `/admin/encryption`, `/admin/backups`, `/admin/audit`, `/admin/jobs`, `/admin/system` |
@@ -3498,8 +3672,8 @@ committed under `web/static/icons/`, rendered from `icons/logo.svg`; if the logo
 rasteriser and commit them (there is no generator in the repository).
 
 ### 13.5 Navigation & responsiveness
-- **Desktop ≥ 1024 px**: collapsible left sidebar — *Workspace* (My files, Team folders…, Shared with me, Starred, Recent), *Sharing*
-  (My links, File requests), Trash, Activity, *Admin* group (Dashboard, Users, Groups, Roles, Invites, Settings, Network & VPN,
+- **Desktop ≥ 1024 px**: collapsible left sidebar — *Workspace* (My files, Team folders…, Shared with me, Starred, Recent), *Talk*
+  (Messages, Announcements, both with the number of unread ones), *Sharing* (My links, File requests), Trash, Activity, *Admin* group (Dashboard, Users, Groups, Roles, Invites, Settings, Network & VPN,
   Certificates, Encryption, Backups, Audit log, Jobs, System); footer: storage meter, lock/cert status dot, version. Top bar: search
   (Ctrl/Cmd+K command palette), **Upload split button** (Files / Folder / New folder / New file request), jobs indicator, help,
   avatar menu (its title shows the role name).
@@ -3538,8 +3712,8 @@ rasteriser and commit them (there is no generator in the repository).
   `tokens.create` to create tokens and offers the admin scope to staff; Profile names the role and opens **What can I do?**
   (the role's permissions as chips). The invitation page says "You will join as <role>".
 - **Tablet 640–1023 px**: icon rail + slide-over drawer.
-- **Mobile < 640 px**: top app bar (back, title/breadcrumb, overflow); **bottom tab bar**: Files, Shared, centre **Upload FAB**, Links,
-  More (sheet with the rest); file actions via long-press or ⋮ → bottom sheet; multi-select mode with a sticky bottom selection bar;
+- **Mobile < 640 px**: top app bar (back, title/breadcrumb, overflow); **bottom tab bar**: Files, Shared, centre **Upload FAB**, Messages
+  (Links while messages are switched off), More (sheet with the rest); file actions via long-press or ⋮ → bottom sheet; multi-select mode with a sticky bottom selection bar;
   touch targets ≥ 44 px; text fields ≥ 16 px on touch screens (iOS zooms into smaller ones on focus); `env(safe-area-inset-*)`
   (the sidebar rail widens by the left inset in landscape); no horizontal overflow at 320 px.
 - **File view**: virtualized list & grid (thumbnails), sort, keyboard nav (arrows, Enter, Del, F2, Ctrl+A), shift/ctrl multi-select,
@@ -3682,7 +3856,10 @@ on `ingress.changed`, `network.changed` or `mdns.changed`:
    (pinned to the local CA) for 30 s; on failure (the start itself failing, an unhealthy server, or Ctrl-C during the check) restore
    `.prev` and restart. An error or Ctrl-C between the stop and the start does the same, or only starts the service again when
    nothing was replaced yet; both run on a context the interrupt does not cancel. A closed terminal (SIGHUP) counts as Ctrl-C, and
-   a broken pipe of the output does not end the process (`lcServiceCtx`, also for install and uninstall). When the previous version does not start or is not
+   a broken pipe of the output does not end the process (`lcServiceCtx`, also for install and uninstall). Nothing can be undone by an
+   upgrade that is killed (SIGKILL, a power failure), so `bin/upgrade.json` says from before the stop until the end which version it
+   came from and which backup it made: when it is still there, the next upgrade starts the service again and can still go back to
+   `.prev`. When the previous version does not start or is not
    healthy (it refuses a database the new one migrated), the error names the pre-upgrade archive and the restore command with
    `--identity-file`: without explicit credentials `backup restore` cannot open such a home. `VERSION`, `docs/` and `uninstall.sh` are refreshed only after the health check passes, so a rolled-back upgrade
    leaves them describing the binary that is actually in `bin/`. A home without `installed.json` (made with `init`), or whose record

@@ -51,7 +51,10 @@ type Deps struct {
 	Network core.Network
 	MDNS    core.MDNS
 	Notify  core.Notify
-	Limiter *ratelimit.Registry
+	Chat    core.Chat
+	// Announcements is the same service as Chat.
+	Announcements core.Announcements
+	Limiter       *ratelimit.Registry
 	// Ingress is Tailscale Funnel/Serve (nil until package tsingress is
 	// wired; every user nil-checks it).
 	Ingress core.Ingress

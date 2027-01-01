@@ -147,14 +147,23 @@ func TestSSEFiltering(t *testing.T) {
 	te.bus.Publish(events.Event{Topic: events.TopicNetworkChanged})
 	te.bus.Publish(events.Event{Topic: events.TopicMDNSChanged, Data: core.MDNSStatus{State: core.MDNSPublished}})
 	te.bus.Publish(events.Event{Topic: events.TopicBackupFinished, Data: core.BackupEvent{Backup: &core.Backup{ID: "bak_1"}}})
+	// Messages reach who they are for, never an API token; announcements for
+	// everyone (no list) reach everyone, and tokens with the admin scope.
+	te.bus.Publish(events.Event{Topic: events.TopicChatMessage, Data: core.ChatEvent{Conversation: "cnv_1", Users: []string{"usr_alice", "usr_bob"}}})
+	te.bus.Publish(events.Event{Topic: events.TopicChatDeleted, Data: core.ChatEvent{Conversation: "cnv_2", Users: []string{"usr_bob"}}})
+	te.bus.Publish(events.Event{Topic: events.TopicChatRead, Data: core.ChatEvent{Conversation: "cnv_3"}}) // for nobody
+	te.bus.Publish(events.Event{Topic: events.TopicChatChanged, Data: core.ChatEvent{Conversation: "cnv_4", Users: []string{"usr_admin"}}})
+	te.bus.Publish(events.Event{Topic: events.TopicAnnouncementChanged, Data: core.ChatEvent{Announcement: "ann_1"}})
+	te.bus.Publish(events.Event{Topic: events.TopicAnnouncementChanged, Data: core.ChatEvent{Announcement: "ann_2", Users: []string{}}}) // a group without members
 	te.bus.Publish(events.Event{Topic: events.TopicSystemRestart})
 	te.bus.Publish(events.Event{Topic: "custom.secret", UserID: "usr_alice"})
 	te.bus.Publish(events.Event{Topic: events.TopicKeysState, Data: core.KeysStateEvent{State: "marker"}})
 
 	want := map[string][]string{
-		"alice": {"job.done:job_alice", "upload.batch_done", "share.accessed"},
+		"alice": {"job.done:job_alice", "upload.batch_done", "share.accessed", "chat.message", "announcement.changed"},
 		"admin": {"job.done:job_alice", "job.done:job_bob", "job.done:job_system", "job.progress:job_admin",
-			"settings.changed", "certs.changed", "network.changed", "mdns.changed", "backup.finished"},
+			"settings.changed", "certs.changed", "network.changed", "mdns.changed", "backup.finished",
+			"chat.changed", "announcement.changed"},
 		"token": {"job.progress:job_admin"},
 	}
 	for name, c := range map[string]*sseClient{"alice": alice, "admin": admin, "token": tok} {

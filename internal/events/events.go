@@ -32,6 +32,12 @@ const (
 	TopicAuthzChanged = "authz.changed" // core.AuthzChangedEvent{UserIDs, RoleID, Reason}
 	// TopicIngressChanged: the Tailscale Funnel/Serve status changed.
 	TopicIngressChanged = "ingress.changed" // nil
+	// Messages and announcements (core.ChatEvent, without any content).
+	TopicChatMessage         = "chat.message"         // somebody wrote
+	TopicChatDeleted         = "chat.deleted"         // a message was deleted
+	TopicChatRead            = "chat.read"            // the account read or muted a conversation elsewhere
+	TopicChatChanged         = "chat.changed"         // a conversation was started, or somebody's message keys changed
+	TopicAnnouncementChanged = "announcement.changed" // published, changed, deleted or read elsewhere
 	// TopicSystemRestart asks the running server to restart (nil payload).
 	// Published by POST /admin/system/restart (opsapi, after auditing
 	// system.restart) and by Backups.ScheduleRestore; package server

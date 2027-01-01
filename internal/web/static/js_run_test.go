@@ -146,6 +146,24 @@ for (const name of ['US$$ 2026.xlsx', '$&.txt', "$'s notes.txt", 'a$`+"`"+`b']) 
 `)
 }
 
+// A wrong password for a folder or a link is recorded with the outcome
+// "failure": the audit log said somebody "failed to enter a wrong password",
+// and a lockout "was refused: was locked out".
+func TestJSFailuresThatSayItThemselves(t *testing.T) {
+	runJS(t, `
+page.bootAs({ user: { id: 'usr_a' } });
+const { describe } = await js('components/activity.js');
+const { actionText } = await js('pages/admin/common.js');
+page.same('1', actionText('file.lock_fail', 'failure'), 'entered a wrong password for');
+page.same('2', actionText('share.password_fail', 'failure'), 'entered a wrong share password for');
+page.same('3', actionText('chat.unlock_fail', 'failure'), 'entered a wrong message password');
+page.same('4', actionText('auth.lockout', 'denied'), 'was locked out');
+page.same('5', actionText('auth.login', 'failure'), 'failed to sign in');
+page.same('6', actionText('group.delete', 'denied').replace('group', 'a group'), 'was not allowed to delete a group');
+page.same('7', describe({ action: 'file.lock_fail', outcome: 'failure', target_name: 'x' }).text, 'Entered a wrong password for “x”');
+`)
+}
+
 // Choosing another category starts a new load; when the one before it failed
 // late, its error took the place of the list that had been loaded since.
 func TestJSActivityLateError(t *testing.T) {

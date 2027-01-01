@@ -521,7 +521,9 @@ Their files, groups and settings stay; "fileparcel user enable" lets them back
 in.`
 	if action == "enable" {
 		short, long = "Let a disabled user sign in again", `Let a disabled user sign in again. Disabling signed them out everywhere, so
-they sign in anew; their files, groups and share links are as before.`
+they sign in anew; their files, groups, share links and API tokens are as
+before. If somebody else may know one of the tokens, give the account a new
+password first ("fileparcel user reset-password"): that revokes them.`
 	}
 	example := fmt.Sprintf(`  fileparcel user %[1]s mallory
   fileparcel user %[1]s usr_01j9zq3x4k6m8p0r2t4v6x8z0b`, action)

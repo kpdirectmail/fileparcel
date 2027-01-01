@@ -123,8 +123,8 @@ fully wired `*app.Deps` (see `internal/wire/wire_test.go` and `internal/cli/clie
 | Package | May import |
 |---|---|
 | `core` | stdlib + `home`, `config`, `db`, `events`, `buildinfo` |
-| service packages (`keys blobstore audit auth users files ziputil thumbs uploads shares backup jobs certs netinfo tsingress mdns qr settings ratelimit notify`) | `core`, `db`, `crypt`, `ids`, `events`, `settings` (for `Register`), `config`, `home`, `buildinfo`, `logx`, stdlib, third-party. **Never** `web/...`, `app`, `wire`, `cli`, `server`, or another service's concrete type (use the `core` interfaces you receive in `New`). |
-| exceptions | `uploads` → `ziputil`; `files` → `ziputil`, `thumbs`; `auth`/`shares` receive `*ratelimit.Registry`; `backup` → `keys` (`keys.Open`) and `blobstore` (`blobstore.New`), only to open a restored temporary home for deep verification (`internal/backup/stores.go`); `jobs/cron` is a leaf parser importable by anyone who validates cron settings (`backup`); `qr`, `names` and `tslocal` (the tailscaled client) are leaf utilities importable by anyone |
+| service packages (`keys blobstore audit auth users files ziputil thumbs uploads shares chat backup jobs certs netinfo tsingress mdns qr settings ratelimit notify`) | `core`, `db`, `crypt`, `ids`, `events`, `settings` (for `Register`), `config`, `home`, `buildinfo`, `logx`, stdlib, third-party. **Never** `web/...`, `app`, `wire`, `cli`, `server`, or another service's concrete type (use the `core` interfaces you receive in `New`). |
+| exceptions | `uploads` → `ziputil`; `files` → `ziputil`, `thumbs`; `auth`/`shares`/`chat` receive `*ratelimit.Registry`; `backup` → `keys` (`keys.Open`) and `blobstore` (`blobstore.New`), only to open a restored temporary home for deep verification (`internal/backup/stores.go`); `jobs/cron` is a leaf parser importable by anyone who validates cron settings (`backup`); `qr`, `names` and `tslocal` (the tailscaled client) are leaf utilities importable by anyone |
 | `web/*` | `app`, `core`, `web/httpx`, `web/mw`, `web/pages` (for `pages.Render`), `web/static`, `qr`, `names`, `ids`, `events` (to publish), `settings` (Register only). `web/pages` and `web/static` also import `fileparcel/web` (package `webassets`, the embedded FS). Never `ratelimit` — use the `mw.Bucket*` names. |
 | `app` | `core`, `ratelimit` only |
 | `wire`, `cli`, `server`, `svc`, `cmd` | everything |
@@ -144,6 +144,7 @@ of exactly one file, `internal/certs/zaplog.go`, which routes certmagic's zap re
 | Users, audit and notifications | `internal/users`, `internal/audit`, `internal/notify`, `internal/web/usersapi` |
 | Files | `internal/files`, `internal/ziputil`, `internal/names`, `internal/thumbs`, `internal/web/filesapi` |
 | Uploads and shares | `internal/uploads`, `internal/shares`, `internal/web/uploadapi`, `internal/web/sharesapi` |
+| Messages and announcements | `internal/chat` (and `chattest`, a second implementation of the encryption), `internal/web/chatapi`, `web/static/js/chat/**`, `js/pages/{messages,announcements}.js`, `web/static/css/pages/messages.css` |
 | TLS and the server | `internal/certs`, `internal/server`, `internal/web/securityapi` |
 | Network and settings | `internal/netinfo`, `internal/mdns`, `internal/tsingress`, `internal/tslocal`, `internal/qr`, `internal/settings`, `internal/web/settingsapi` |
 | Jobs and backups | `internal/jobs`, `internal/backup`, `internal/web/opsapi` |
@@ -326,6 +327,14 @@ No build step: vanilla ES modules and hand-written CSS embedded with `go:embed`.
 `instance`, `csrf`, `user`, `keys_state`, `features`, `rp_id`, `version`, `ui`, `page`, `data`). Send `X-FP-CSRF`
 on unsafe API calls. Page templates receive `.Title .Page .Instance .Asset .Theme .Lang .Boot` and may use the
 `asset` template func; partials go in `web/templates/_*.html` or `web/templates/partials/*.html`.
+
+### The encryption of messages
+
+The protocol (ENCRYPTION.md §12) exists twice: in the browser (`js/chat/crypto.js`) and, for tests, in Go
+(`internal/chat/chattest`). `tests/ui/testdata/chat_vectors.json` holds something made by each, and both tests open
+what the other made. A change that makes them fail makes the messages people already have unreadable: add a new version
+of the protocol instead. New vectors (only for a protocol nobody uses yet): `go test ./internal/chat/chattest -update`, then
+`FP_UI_UPDATE_VECTORS=1 tests/ui/run.sh test_messages_crypto.py`.
 
 ## 10. Manual checks before a release
 

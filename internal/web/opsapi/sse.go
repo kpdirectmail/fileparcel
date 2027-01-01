@@ -48,6 +48,10 @@ import (
 //     group memberships changed: its permissions are those of the request
 //     that opened it, so EventSource reconnects and authenticates again
 //     with the new ones (the web app reloads /me on the event);
+//   - chat.* and announcement.changed — the accounts the event lists, or
+//     everybody when it lists none (an announcement for everyone). The list
+//     itself is not sent. API tokens get announcement.changed only with the
+//     admin scope and chat.* never, like the routes of chatapi;
 //   - system.restart and every other topic — never.
 //
 // A comment line is sent every 25 s as a heartbeat. Streams end after
@@ -73,7 +77,7 @@ const (
 // principals with server access (Principal.ServerAccess) also to the
 // topics of topicCaps; deliverable then decides per event.
 var sseUserTopics = []string{"job.*", "upload.*", events.TopicShareAccessed, events.TopicKeysState,
-	events.TopicAuthzChanged}
+	events.TopicAuthzChanged, "chat.*", events.TopicAnnouncementChanged}
 
 // topicCaps are the server topics and the permissions that receive them
 // (any of them).
@@ -160,6 +164,12 @@ func deliverable(p *core.Principal, e events.Event) bool {
 		return own && filesScope(p)
 	case e.Topic == events.TopicShareAccessed:
 		return own && p.HasScope(core.ScopeShares)
+	case e.Topic == events.TopicAnnouncementChanged, strings.HasPrefix(e.Topic, "chat."):
+		ev, ok := e.Data.(core.ChatEvent)
+		if !ok || p.UserID == "" || p.Via == core.ViaToken && (e.Topic != events.TopicAnnouncementChanged || !p.HasScope(core.ScopeAdmin)) {
+			return false
+		}
+		return slices.Contains(ev.Users, p.UserID) || ev.Users == nil && e.Topic == events.TopicAnnouncementChanged
 	case e.Topic == events.TopicAuthzChanged:
 		ev, ok := authzEvent(e)
 		return ok && (affected(p, ev) || p.Can(core.CapUsersView))

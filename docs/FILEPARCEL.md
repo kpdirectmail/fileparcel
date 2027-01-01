@@ -39,6 +39,8 @@ All three are shipped in every release (`docs/`) and copied into the installatio
   - [Share with people, groups and roles](#share-with-people-groups-and-roles)
   - [Share with a link](#share-with-a-link)
   - [Collect files with a file request](#collect-files-with-a-file-request)
+  - [Write messages](#write-messages)
+  - [Announcements](#announcements)
   - [Use it on phones and tablets, or as an app](#use-it-on-phones-and-tablets-or-as-an-app)
   - [Keyboard shortcuts](#keyboard-shortcuts)
   - [Manage your account and security](#manage-your-account-and-security)
@@ -88,6 +90,9 @@ All three are shipped in every release (`docs/`) and copied into the installatio
 - **Sharing.** Share with other users, groups and roles (view, edit or manage), or create **share links**
   for anyone — with password, expiry date, download limit, preview-only mode and a QR code. **File
   requests** let people without an account upload into one of your folders.
+- **Messages and announcements.** People write to each other, in their groups and in a public chat.
+  Messages between people and in groups are end-to-end encrypted: not even an administrator can read them.
+  Announcements tell everyone, or one group, something.
 - **Roles and permissions.** Every account has a role: Owner, Admin, Member, Guest, or one you create
   ("classes"). A custom role can open parts of the administration (people, groups, settings, network,
   certificates, backups, monitoring) and get folders and groups of its own; account managers can never give
@@ -600,10 +605,60 @@ upload notification; files from all uploaders land in the same folder), and e-ma
 to you on every upload (when [e-mail is set up](#send-e-mail-invitations-and-notifications)). Uploads count against **your** quota; name conflicts are
 resolved by keeping both. `fileparcel request close <id>` stops accepting uploads (reversible).
 
+### Write messages
+
+**Messages** in the sidebar (on phones in the bar at the bottom) has three kinds of conversations:
+
+| Conversation | Who is in it | Who can read it |
+|---|---|---|
+| With a person | the two of you | only the two of you (end-to-end encrypted) |
+| Of a group | the members of the group; every group has one | only its members (end-to-end encrypted) |
+| Public workspace | everyone who can see the [public workspace](#the-public-workspace) | everyone in it, and the server |
+
+**End-to-end encrypted** means that your browser encrypts a message before it leaves your device, and only the browsers
+of the others can decrypt it. The server, its administrators and anybody with a copy of a backup cannot read it.
+
+**Set it up once.** Choose **Set up private messages** and a *message password*. It is not your sign-in password, and it
+opens your messages on another device. You also get a *recovery key*: keep it outside FileParcel, for example in a
+password manager or on paper. If you lose both, your old messages are gone for good, and nobody can bring them back; you
+can only start over with new keys. The public chat works without any of this.
+
+- **Write to somebody** with the pencil button. Whom you can find depends on your role: everyone with *Find people and
+  roles*, otherwise the people of your groups. The other person also has to choose a message password first; FileParcel
+  tells them that you want to write.
+- **Groups.** Who joins a group reads what is written from then on, and who leaves reads nothing more. The conversation
+  shows when somebody can read along from now on, also when an administrator added themselves. The shield button lists
+  everybody who can read along.
+- **Delete** your own message with its ⋯ menu: it is gone for everybody. Managers of a group, and whoever manages the
+  public workspace, can delete messages of others there.
+- **Security code.** To be sure that nobody is in between, open the conversation's menu → *Security code* and compare the
+  numbers with the other person, in person or on the phone. If the code changes later, FileParcel tells you.
+- **On a shared computer** choose not to stay unlocked, or use *Message settings* (the gear) → *Lock my messages on this
+  device*. Signing out does the same. The gear also changes the message password and makes a new recovery key.
+- A message has up to 4000 characters, without attachments: put a file into a folder and send the link. Web addresses
+  become links. Each conversation keeps its newest 10,000 messages.
+
+What the server does know: who writes to whom, when and roughly how much. And it delivers the program that encrypts, so a
+server whose program was changed is not covered. [ENCRYPTION.md](ENCRYPTION.md#12-private-messages-end-to-end) has the details.
+
+Messages need the web app; the command line cannot read or write them.
+
+### Announcements
+
+**Announcements** in the sidebar has the news for everyone and for your groups. An *important* one is also shown at the top of
+every page until you have read it.
+
+Owners and administrators can announce something to everyone or to any group, managers of a group to their group, and
+whoever manages the public workspace to everyone: **New announcement**, then *For*, a title, a text and, if you like, a day
+when it ends. They can also change and delete it. Announcements are encrypted on the disk like other secrets, but not end to
+end: people who get an account later read them too. They are not sent by e-mail.
+
+On the server: `fileparcel announcement create "Maintenance on Sunday" "From 10 to 11 the server is off." --important`.
+
 ### Use it on phones and tablets, or as an app
 
 The web app adapts to the screen: a sidebar on desktops, an icon rail on tablets, and on phones a bottom
-tab bar (Files, Shared, the ⊕ upload button, Links, More), bottom sheets for actions and large touch
+tab bar (Files, Shared, the ⊕ upload button, Messages, More), bottom sheets for actions and large touch
 targets. On phones, long-press an item for its actions.
 
 FileParcel can be **installed as an app** (PWA): Chrome/Edge/Android → *Install app* / *Add to home
@@ -622,7 +677,7 @@ Press `?` to see all shortcuts.
 | `?` | Show the keyboard shortcuts |
 | `u` | Upload files |
 | Shift+N | New folder |
-| `g` then `f` / `s` / `l` / `r` / `*` / `t` / `p` / `a` | Go to My files / Shared with me / My links / Recent / Starred / Trash / Settings / Admin |
+| `g` then `f` / `s` / `m` / `n` / `l` / `r` / `*` / `t` / `p` / `a` | Go to My files / Shared with me / Messages / Announcements / My links / Recent / Starred / Trash / Settings / Admin |
 | `v` | Switch between list and grid |
 | `i` | Show or hide the details panel |
 | Alt+↑, Backspace | Parent folder (*Shared with me* from the top of a folder shared with you) |
@@ -724,7 +779,7 @@ Built-in roles cannot be changed or deleted; **Duplicate** on a built-in role's 
 permission that a later version adds reaches owners and admins automatically.
 
 **Owners and administrators can open everyone's files** and every team folder, except what is
-[locked with a password](#lock-files-and-folders-with-a-password); see
+[locked with a password](#lock-files-and-folders-with-a-password), but not other people's [messages](#write-messages); see
 [Open other people's files as an administrator](#open-other-peoples-files-as-an-administrator). To switch this off, set
 `auth.admin_can_access_files` to `false`. Only built-in owners and admins get this access, never a custom role.
 
@@ -963,8 +1018,9 @@ look at; *Manage accounts* and *Reset sign-in* add the controls below, for the a
   the authenticator, recovery codes and passkeys; step-up) when someone lost their phone. A password or 2FA
   reset also signs the user out everywhere and revokes their API tokens.
 - **Disable / enable** — a disabled user cannot sign in, their sessions and tokens stop working and their
-  links stop working; nothing is deleted. The active invitations they created are revoked, and enabling
-  the account does not restore them. Demoting an owner or admin to member or guest does the same, and so does
+  links stop working; nothing is deleted, and enabling the account makes the tokens and links work again (reset
+  the password first if somebody else may know a token: that revokes them). The active invitations they created
+  are revoked, and enabling the account does not restore them. Demoting an owner or admin to member or guest does the same, and so does
   taking *Invite people* away from someone (a role change, or a change to their role).
 - **Sessions** — see and revoke a user's sessions.
 - **Delete** (step-up) — removes the account and its personal space. With `--transfer-to USER`
@@ -1015,7 +1071,10 @@ name (for example *Family*). Members can edit;
 **managers** can additionally share its contents and create links. Create groups in Admin → Groups or with
 `fileparcel group create Family`, then `fileparcel group add-member Family alice --manager`. Group names
 are unique regardless of case (`Équipe` and `équipe` are the same name). Deleting a group deletes its team
-folder (move files out first).
+folder (move files out first), its conversation and its announcements.
+
+Every group also has a [conversation](#write-messages) that only its members can read. An administrator who is not in the
+group cannot; when they add themselves, everybody in it sees that, and older messages stay closed to them.
 
 A **role** can be a member of a group too: everyone with the role is then a member — or a manager — of the group
 and sees its team folder, including people who get the role later
@@ -1044,6 +1103,8 @@ role may do in it:
 - You can rename the workspace. It cannot be deleted; to close it, set Member, Guest and your custom roles to
   *No access*. The files stay.
 - What people upload counts toward their own [storage limit](#files-and-folders).
+- It has a [public chat](#write-messages): who can view the workspace reads it, who can edit writes, and who manages it can
+  delete messages and [announce something](#announcements) to everyone. `messages.public_chat` switches the chat off.
 
 Command line: `fileparcel group workspace` shows the table, `fileparcel group workspace set guest none` changes it.
 Changing it needs *Manage groups*.
@@ -1105,6 +1166,7 @@ authenticator app, or resetting their two-factor authentication, avoids the ques
 | General | Instance name, accent colour, default theme and view, sign-in message |
 | Sign-in & security | Password length, 2FA requirement, passkeys, session lifetimes, lockout, step-up window, admin file access |
 | Sharing | Share links, file requests, password requirement, expiry limits, guest sharing |
+| Messages | Messages on or off, the public chat, after how many days messages are deleted |
 | Storage | Quotas, maximum file size, trash and version retention, uploads, zip compression, .zip passwords (minimum length, ZipCrypto), cipher, thumbnails, fsync |
 | Network | Strict Host check, extra host names (the access mode and the allowed and denied networks are set on Admin → Network & VPN, which guards against locking yourself out) |
 | Local name (mDNS) | Publishing mode, `.local` name, interfaces, ZeroTier |
@@ -1653,7 +1715,8 @@ three-level key hierarchy:
 ```
 master key (32 bytes, keys/master.key — plain, or sealed with your passphrase)
  ├── blob key-encryption key   → wraps one random key per stored file (AES-256-GCM or ChaCha20-Poly1305)
- ├── field key-encryption key  → encrypts TOTP secrets, passkeys, link/invite tokens, secret settings, CA keys
+ ├── field key-encryption key  → encrypts TOTP secrets, passkeys, link/invite tokens, secret settings, CA keys,
+ │                               announcements and the public chat
  └── MAC key                   → integrity keys (audit chain, recovery codes, share cookies)
 ```
 
@@ -1662,8 +1725,11 @@ Every stored file has its own random key, stored (wrapped) only in the database.
 (resume, video seeking) and any modification, truncation or swapping of stored data is detected. The
 exact formats are documented for auditors in [`ENCRYPTION.md`](ENCRYPTION.md).
 
+[Messages between people and in groups](#write-messages) go further: they are encrypted in the browsers of the people who
+write them, with keys that only those people have. The master key does not open them, and neither does a backup.
+
 **What is not encrypted at rest:** file and folder names, sizes and dates, user names and e-mail
-addresses, the audit log, the database structure, the TLS server key (needed to serve the unlock page),
+addresses, the audit log, who wrote when to whom, the database structure, the TLS server key (needed to serve the unlock page),
 and ACME/Tailscale certificate keys. Use full-disk encryption (LUKS, FileVault, BitLocker) to protect
 these too.
 
@@ -2279,6 +2345,14 @@ sections (Admin → Settings → *section*).
 | `sharing.allow_guests_share` | `false` | **Guests may share.** Allow accounts with the built-in Guest role to create share links and file requests. Custom roles use their own permissions. |
 | `sharing.access_log_days` | `365` | **Access log retention (days).** Access-log entries of share links and file requests (with the visitors' IP addresses) older than this are deleted daily. 0 = keep them as long as the link exists. Range 0–3650. |
 
+#### Messages
+
+| Key | Default | Description |
+|---|---|---|
+| `messages.enabled` | `true` | **Messages.** People may write to each other, in their groups and in the public chat. Turning this off hides what was written and deletes nothing. Announcements stay. |
+| `messages.public_chat` | `true` | **Public chat.** One conversation for everyone in the public workspace: who may view the workspace can read it, who may edit there can write, who manages it can delete messages. |
+| `messages.retention_days` | `0` | **Delete messages after (days).** Older messages are deleted every night, in every conversation. 0 = keep them. Backups keep what they hold. Range 0–3650. |
+
 #### Encryption
 
 | Key | Default | Description |
@@ -2376,6 +2450,9 @@ vulnerability are in [`SECURITY.md`](SECURITY.md), the cryptographic formats in
   files protected after they leave the server; its password is sealed while the zip is built and then
   forgotten. A [password lock](#lock-files-and-folders-with-a-password) on a file or folder leaves the server without a
   key of its own to the content.
+- **Private messages.** [Messages](#write-messages) between people and in groups are end-to-end encrypted and signed in
+  the browser. The server refuses what is not encrypted for exactly the members of that moment, and a message never goes to
+  somebody its writer was not shown.
 - **Accountability.** A hash-chained audit log of security-relevant actions; logs never contain secrets.
 - **Least privilege at runtime.** Runs as an unprivileged user with `umask 077`, refuses to run as root,
   confines all file access to its directory (traversal-proof `os.Root` for stored data); the system
@@ -2436,18 +2513,21 @@ Playwright for Python and pytest.
 These parts of FileParcel pass the automated tests, but have not yet run against the real services they
 talk to. Try them on your own setup before you depend on them:
 
-- **Let's Encrypt and other ACME CAs.** The settings, the DNS providers and the challenges are tested, but
-  never against a real certificate authority. Start with the staging CA (the default of
-  `fileparcel cert acme enable`) and check `fileparcel cert status`.
+- **Let's Encrypt and other ACME CAs.** The HTTP and the TLS-ALPN challenge ran against Let's Encrypt's own test
+  server (pebble), but not over the internet; the DNS challenge never ran against a real DNS provider. Start with the
+  staging CA (the default of `fileparcel cert acme enable`) and check `fileparcel cert status`.
 - **Tailscale** (Funnel, Serve and Tailscale certificates). Tested only against a stand-in for tailscaled.
   After turning one on, check it with `fileparcel network funnel status --refresh` (or
   `network tailscale-serve status --refresh`), and open a share link from a phone outside your network.
 - **`.local` names on a Mac.** Publishing with the Mac's own `dns-sd` is tested only with a stand-in for it.
 
-And two limits of the design:
+And some limits of the design:
 
 - **A password lock protects content, not names.** The names, sizes and dates of locked files stay in the database, and
   the server handles the content in readable form while someone has the item open. It is not end-to-end encryption.
+- **End-to-end encryption needs an honest server program.** The server delivers the web app that encrypts your messages. It
+  protects them against administrators, stolen disks and backups, but not against somebody who changes the program on the
+  server. Comparing the [security code](#write-messages) shows exchanged keys, not a changed program.
 - **Client certificates are not tied to an account.** With `mtls.mode = required`, a device connects with
   any valid, unrevoked client certificate of an active user; it does not have to be a certificate of the
   account that then signs in there. The certificate keeps unknown devices out, the sign-in decides who you
@@ -2475,6 +2555,11 @@ connecting and starting the server are answered in the installation guide, under
 - [The upgrade was rolled back](INSTALL.md#the-upgrade-was-rolled-back)
 - [I forgot the admin password](INSTALL.md#i-forgot-the-admin-password)
 - [Tailscale certificates, Serve or Funnel do not work](INSTALL.md#tailscale-certificates-serve-or-funnel-do-not-work)
+
+**I forgot my message password.**
+On the Messages page choose *Use my recovery key*, then set a new password there. Without the recovery key nobody can open
+your old messages, the administrator neither: choose *I lost both* to start over with new keys. The people you write with
+then see that your security code changed.
 
 **Passkeys are not offered / fail.**
 Passkeys need a trusted certificate and a host name (never an IP address) that matches the passkey domain

@@ -1,7 +1,8 @@
-# FileParcel Encryption at Rest — Format Specification
+# FileParcel Encryption — Format Specification
 
 This document specifies how FileParcel (format version 1) encrypts data at rest: the key hierarchy, the
 master key file, the blob (file content) format, key wrapping, field encryption, MACs, rotation and backups.
+§12 specifies the end-to-end encryption of private messages.
 It is written for auditors and for anyone who wants to verify or re-implement the formats. The user-facing
 explanation is in [FILEPARCEL.md — Encryption at rest](FILEPARCEL.md#encryption-at-rest); the overall threat
 model is in [SECURITY.md](SECURITY.md).
@@ -17,12 +18,14 @@ CSPRNG (`crypto/rand`).
 **Protected at rest:** file contents (all versions), thumbnails, zip-on-upload staging data, backup archives,
 TOTP secrets, passkey credentials, share-link and invitation tokens (the recoverable copies), secret
 settings (SMTP password, ACME DNS credentials, backup identity and passphrase), the private keys of the
-local CA, the client CA and uploaded custom certificates, and the password of a password-protected zip upload
-while its batch is in progress (§6.1).
+local CA, the client CA and uploaded custom certificates, the password of a password-protected zip upload
+while its batch is in progress (§6.1), announcements, and the messages of the public chat. Messages between
+people and in groups are encrypted before they reach the server (§12).
 
 **Not encrypted** (needed for queries or to serve the unlock page): file and folder names, sizes, MIME types
 and timestamps; the folder structure; user names, display names and e-mail addresses; group names; share
-settings and counters; which file versions are password-protected zips (`file_versions.zip_encryption`); the
+settings and counters; who wrote when to which conversation, and the size of the message up to the next power
+of two; which file versions are password-protected zips (`file_versions.zip_encryption`); the
 audit log (integrity-protected, see §8); the TLS leaf key of the local CA
 (`certs/server/leaf.key`, and `leaf.key.next` while it is being replaced) and the ACME/Tailscale certificate
 keys; `fileparcel.toml`; logs. Full-disk
@@ -33,8 +36,9 @@ encrypted data between objects are detected. Any authentication failure is repor
 unauthenticated plaintext is ever returned.
 
 **Not a goal:** protection against an attacker who controls the running server process or the account it
-runs as (they can read the keys from memory or the key file), and end-to-end encryption between clients
-(the server sees plaintext while serving it).
+runs as (they can read the keys from memory or the key file), and end-to-end encryption of files (the server
+sees their plaintext while serving it). Private messages are end-to-end encrypted; what that does not cover
+is in §12.7.
 
 ## 2. Key hierarchy
 
@@ -212,6 +216,9 @@ The AAD binds each value to its row, so values cannot be moved between rows or c
 | `shares.token_enc` | `shares.token_enc\|<share id>` |
 | `upload_batches.zip_password_enc` | `upload_batches.zip_password_enc\|<batch id>` |
 | `node_locks.private_key_enc` (already sealed with the lock's password, §6.2) | `node_locks.private_key_enc\|<lock id>` |
+| `chat_messages.body_enc` (public chat only) | `chat_messages.body_enc\|<message id>` |
+| `chat_identities.bundle_enc` (private keys already encrypted in the browser, §12.3) | `chat_identities.bundle_enc\|<identity id>` |
+| `announcements.content_enc` (JSON with title and text) | `announcements.content_enc\|<announcement id>` |
 | `settings.value` of secret settings | `settings.value\|<setting key>` |
 | `certs/ca/ca.key.enc` (PKCS#8 DER) | `file\|certs/ca/ca.key` |
 | `certs/ca/client-ca.key.enc` | `file\|certs/ca/client-ca.key` |
@@ -378,10 +385,134 @@ the master-key passphrase or recovery key. Protect the identity accordingly and 
 | MACs | HMAC-SHA256 with length framing |
 | Token lookup | SHA-256 |
 | Password locks (§6.2) | argon2id t=3, m=64 MiB, p=2; HPKE DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM |
+| Private messages (§12) | AES-256-GCM; HPKE DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-256-GCM; ECDSA P-256 with SHA-256; PBKDF2-HMAC-SHA256 × 1,000,000 |
 | Backups | age (X25519 or scrypt) over zstd over tar |
 | Password-protected zips (inside the .zip, §6.1) | WinZip AE-2: PBKDF2-HMAC-SHA1 × 1000, AES-256-CTR (little-endian counter), HMAC-SHA1-80; or legacy ZipCrypto |
 | TLS (in transit) | TLS 1.2/1.3, AEAD suites only, X25519MLKEM768 hybrid key exchange preferred; ECDSA P-256 local CA and leaf |
 
 Implementations: Go standard library (`crypto/aes`, `crypto/cipher`, `crypto/hkdf`, `crypto/hmac`,
 `crypto/sha256`, `crypto/tls`, `crypto/ecdsa`, `crypto/hpke`; `crypto/pbkdf2` and `crypto/sha1` for the zip encryption,
-written in `internal/ziputil`), `golang.org/x/crypto` (argon2, chacha20poly1305), `filippo.io/age`.
+written in `internal/ziputil`), `golang.org/x/crypto` (argon2, chacha20poly1305), `filippo.io/age`. In the browser
+(§12): WebCrypto.
+
+## 12. Private messages (end to end)
+
+Conversations of two people and of groups are encrypted in the browsers of the people in them. The server
+stores and passes on ciphertext, decides who gets it, and refuses what the others could not check; it never has
+a key that opens a message. The public chat and announcements are not part of this: they are sealed fields (§6).
+
+The browser side is `web/static/js/chat/crypto.js` (WebCrypto, no other library), the checks of the server
+`internal/chat/protocol.go`. `internal/chat/chattest` is a second, independent implementation for tests; both
+open what the other made (`tests/ui/testdata/chat_vectors.json`).
+
+Notation of this section: `frame(a, b, …)` is every part after its length as `uint32be`; numbers are decimal
+digits. Signatures are ECDSA P-256 with SHA-256 as `r || s` (64 bytes). Bytes in JSON are `b64`. Times, order
+and sender names come from the server.
+
+### 12.1 Message keys of a person
+
+An *identity* is two P-256 key pairs made by the browser: `dh` (ECDH) receives conversation keys, `sig` (ECDSA)
+signs. Public keys are uncompressed points (65 bytes). The id ties them to the account:
+
+```
+fingerprint = SHA-256(frame("fileparcel-chat-identity-v1", user_id, dh, sig))
+id          = "mky_" + base32(fingerprint[:16])          Crockford, lower case, 26 characters
+```
+
+Everyone recomputes the id of every public key they get, and everything below names people by these ids. An
+account has one identity in use. Replacing it needs a fresh sign-in confirmation; the old public keys stay for
+the signatures made with them.
+
+### 12.2 Conversation keys
+
+A conversation has numbered keys (*epochs*), 32 random bytes each, made by the browser of whoever writes first
+after the members or their message keys changed:
+
+```
+commitment  = SHA-256(frame("fileparcel-chat-commitment-v1", key))
+sealed[r]   = HPKE-Seal(dh of r, info = frame("fileparcel-chat-key-v1", conversation, n, id of r), aad = "", key)
+signature   = Sign(creator, frame("fileparcel-chat-epoch-v1", conversation, n, id of the creator,
+                                  commitment, recipient ids in ascending order …))
+```
+
+HPKE is RFC 9180 base mode with DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM; a sealed key is 65 + 48
+bytes. A reader takes a key only if its creator is one of the recipients, the signature holds, and the opened
+key has the commitment: so everybody got the same key, and everybody sees for whom it was made.
+
+The server accepts a new epoch only with the next number, sealed to exactly the message keys of the members of
+that moment, and a message only when it is encrypted with the newest epoch and that epoch is sealed to exactly
+the members of that moment; otherwise it answers `chat_key_stale` and the browser makes the next key. Somebody
+who joins therefore reads what is written from then on, and somebody who left nothing more. A member whose
+browser cannot open the newest key may replace it, five times an hour at most.
+
+### 12.3 Message password and recovery key
+
+The private keys (the two 32-byte scalars) are stored on the server encrypted, once with the message password and
+once with the recovery key, so that they can be opened in another browser:
+
+```
+master(password) = PBKDF2-HMAC-SHA256(NFC(password), salt (16 random bytes), 1,000,000 rounds, 32 bytes)
+master(recovery) = the 20 random bytes the recovery key stands for
+wrap             = HKDF-SHA256(master, no salt, "fileparcel-chat-wrap-v1",  32)
+proof            = HKDF-SHA256(master, no salt, "fileparcel-chat-proof-v1", 32)
+wrapped          = box(wrap, {"dh": b64, "sig": b64}, AAD = frame("fileparcel-chat-bundle-v1", id))
+```
+
+The recovery key is written `FPMK-XXXX-…` with eight groups of four Crockford digits (160 bits). Browsers refuse
+fewer than 600,000 rounds, whatever the server says. The server keeps the two `wrapped` values, the salt and the
+SHA-256 of each `proof` in one sealed field. It hands a `wrapped` value out only for the right `proof`: a session
+somebody left open is not enough to try passwords without a limit. Ten wrong guesses are free, then ten an hour;
+each one is in the audit log (`chat.unlock_fail`). The password itself never leaves the browser.
+
+In the browser the opened keys are `CryptoKey` objects that no script can export, in IndexedDB until the person
+signs out or locks the messages, or, if they chose so, only as long as the page is open.
+
+### 12.4 Messages
+
+```
+plain      = uint32be(length) || JSON {"v": 1, "text": …} || zeros, to 128, 256, … or 32768 bytes
+ciphertext = box(epoch key, plain, AAD = frame("fileparcel-chat-message-v1", conversation, n, id of the sender, client_id))
+signature  = Sign(sender, frame("fileparcel-chat-signature-v1", conversation, n, id of the sender, client_id, ciphertext))
+```
+
+`client_id` is 16 random bytes in hexadecimal, chosen by the browser; sending the same message twice after a
+lost answer stores it once. A reader shows the text only if the sender is one of the recipients of the epoch, the
+public keys belong to the account the server names as the sender, and signature and decryption hold. Otherwise
+the message is shown as one that could not be checked.
+
+### 12.5 Who reads along
+
+A browser encrypts a message only for the people its writer could see as readers when they wrote it. When
+somebody joined or set up new message keys between writing and sending, the message is held back, and the writer
+decides. Changes show in the conversation ("… can read from here on") before the next message is written.
+
+Everybody's browser remembers the identities it has seen. When somebody's identity changes, the conversation says
+so; if their security code had been compared, nothing is sent until the writer has dealt with it.
+
+### 12.6 Security code
+
+To be sure that nobody exchanged public keys on the way, two people compare twelve groups of five digits, in
+person or on the phone:
+
+```
+d    = SHA-512(frame("fileparcel-chat-code-v1", fingerprints of both in ascending order))
+code = uint40be(d[0:5]) mod 100000, uint40be(d[5:10]) mod 100000, … (12 groups)
+```
+
+### 12.7 What this does not cover
+
+- **A manipulated server program.** The server delivers the JavaScript that encrypts and the public keys of the
+  others. Whoever can change the program on the server can change that too. Exchanged public keys show in the
+  security code and as a change; a manipulated page does not. What is protected are the messages in the database,
+  in backups, in logs and on their way, and against administrators who use the program as it is.
+- **Who writes to whom, when and how much** is visible to the server, and so are the order of messages and that one
+  was deleted.
+- **An administrator can add accounts to a group, themselves included.** Everybody in the group then sees it in
+  the conversation, and what was written before stays unreadable to the new account.
+- **No forward secrecy.** Conversation keys last until the members change, and whoever gets somebody's private keys
+  can read everything that was ever sealed to them.
+- **A weak message password.** Whoever has both the database and the master key can try passwords without a limit;
+  the slow derivation only makes that expensive.
+- **The devices themselves**, and what people do with what they read.
+- **Mistakes in the protocol.** It uses standard parts (HPKE, AES-256-GCM, ECDSA) from the browser, and a second
+  implementation checks the first, but no independent cryptographer has reviewed it.

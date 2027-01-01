@@ -1,0 +1,94 @@
+{
+ "go": {
+  "password": "correct horse é battery",
+  "recovery": "FPMK-G02G-PH6F-8KTK-H8BS-JKNV-FY30-H32J-RH3Z",
+  "identity": {
+   "id": "mky_59t0j0bsr793qhdvx1crpqwjfw",
+   "user_id": "usr_0000000000000000000000vect",
+   "dh": "BM8P5jTdHPVTsuVS1gQvVMXZ9oMbPLijID6Lb9mVKZoZ6i3mDv99RWZljd0WvKEasD6BCRG0DX7wl4MnUUfRBv8=",
+   "sig": "BMoUdi1UhLTTCYcEuOSkT7iU2NGcxJS2t7ey+IpCl6ZHEBooQFuWJHXKmaQSSPRayExf5CV1DSYZdhfqVQTV+4A=",
+   "created_at": "0001-01-01T00:00:00Z"
+  },
+  "password_lock": {
+   "kdf": {
+    "salt": "m7PaIddzv04ClyIr5gmMGQ==",
+    "iterations": 600000
+   },
+   "proof": "QuugfAzY7PKhjTe+EDtF7cFQKHkCqGvY9FeGeIoTUdo=",
+   "wrapped": "Mb2YPRLKMOd+vMZcJRdH8YFWB4RkylkGLh8NUupzptRlKH/RUVdZ1qiLklwh42pdBGFwRHqsWZwf7C5pvSNMTeC9osbjkUzKbxugfiztxqPyd54l8VduK9HN1+g1Uc6vM1dfjyEYe9klPUlyKbRbS9ZMu9/pLhghFJlY053xqRwcsn7UpS4="
+  },
+  "recovery_lock": {
+   "proof": "PMjgdORbhQ9P9b/fmqa4bXi5xHHkJW3hrO0cHFvFhQ8=",
+   "wrapped": "koytP3ppDEqOrD/j8jyMFm3G0ku8h10YQKaRZvSVn8BZeKWKWBRHndWiHGp5PVBGX/EH8sLeXVF/PpPb4XPCSr7SMG5/sH4gG3alRgWG8XqFr8ENeRDf9tgyWEjrm7P35p2Hwe8DelcFy1HFrjcfhCTyjbARKGzsHxgRWrSXu5xaEzFWerg="
+  },
+  "conversation": "cnv_0000000000000000000000vect",
+  "epoch": {
+   "n": 7,
+   "creator": "mky_59t0j0bsr793qhdvx1crpqwjfw",
+   "recipients": [
+    "mky_59t0j0bsr793qhdvx1crpqwjfw"
+   ],
+   "commitment": "qrJ5og/+6K3sZI9HQEC/nMFdTqq70xdcIc9q2/hARf0=",
+   "signature": "fsce5/piPOiw8hcnfSkw/vNrl7BIrAMTreBM9WyAqVJp5bohljNdcQGlPPjjpzaX5lfFxhUadBQHh+oa7dtA2g==",
+   "key": "BAZPRIWlV8Sz73rs1g6JRiwL7B6iNxnZRwYtMIZkUB61zC4ex3kF5V6lhKCDWj0MzT7gUjlovba46pgYd+N6sCBZ5JHPuqyQ4dXpWzxVFRPNLNCN1/fMAP5B0P8J6jSv+dY2XGoO4uLAx6KVjBo4S6o=",
+   "created_at": "0001-01-01T00:00:00Z"
+  },
+  "message": {
+   "id": "",
+   "seq": 0,
+   "client_id": "9cd5174cc887ba8b9bc93ada88ec01ef",
+   "epoch": 7,
+   "identity": "mky_59t0j0bsr793qhdvx1crpqwjfw",
+   "ciphertext": "PE7B5c/edLYVVeAcpGC8RSgNWp5y4ob2bvwNqyIzoCPW8MMqcsnt8TlCAIZVwS5uyho+ebf9hTThCPcvqruiaHG+NLtNyG5LS3rc3QknS47I1c+kINNF8tQXZRkm67QxMNYXoxSf95Rf2lM3dIkV3Us1UQUzxrblZ4Ns1T280D223IeyrGZZblX6110J/iNXRL7p3l5PqowNE2ro",
+   "signature": "6SW1EzmkXc17r/+/2Xpzc6TVWA26qH12J2rlvDNSQShzZ9PXEX9sMYG1RNEpwcDadlcaJfxlGZt+8PFU5zlLlg==",
+   "created_at": "0001-01-01T00:00:00Z"
+  },
+  "text": "Grüße, 世界 👋\nsecond line"
+ },
+ "js": {
+  "password": "pässword of a browser",
+  "recovery": "FPMK-VE32-2ZJZ-JW49-AE0D-EKE6-WVV7-9Z3C-39CJ",
+  "identity": {
+   "id": "mky_478nf9p5qj26drv5sz2med4bqd",
+   "user_id": "usr_0000000000000000000000vect",
+   "dh": "BLnQOixvbE5qPxS6g726BNgj+WPnTZSzmvW5daBf9mLQMYbFZGpiD2p9BmvcalQT4YQU5Yyr47oI/oVoWzIK6yQ=",
+   "sig": "BNps/wHgWCuq0NKF+smskD3GXAeZStqoD70PZCLx60tsvzB2tHp/bJKGuTCW+BYNwAtE35C0NCkGHyyvn1wvU+s=",
+   "created_at": "2027-01-01T00:00:00Z"
+  },
+  "password_lock": {
+   "kdf": {
+    "salt": "HvdPVw7vJmCVV39HAtYdsw==",
+    "iterations": 1000000
+   },
+   "proof": "i8dzF4Q5HLrZ+jOgVrgK3dM3zEy4w9s6ov7J8gk8mWs=",
+   "wrapped": "oMm5wWdj2ePRXv+FofomLMQhibmWPOXRqXG1yGcywiC4uW6vagDmKtvMUIeQ9e+xkmAZ3X62BHweEosVmoQdeF+lUkiCaWLw9/Y7NaQXKCl6Hbl+ZH+QTogsgcBpTuP/BXrKirkCZbexjWSfU+HIYURt+JorPbzqKzYzngB6WVzwznwvLhw="
+  },
+  "recovery_lock": {
+   "proof": "byku793MQ/pNrWJbEHWjET+ImUual7L7D/bd5g3I2jA=",
+   "wrapped": "kajD6NNaPgqZYhEYUECpzpg3bu+8QmF47FRf0RAI3Oznc+qpv+72fS1tAYx/H5ngQBVUVaf4/tkmfNUcvBTTCqs3oHL2pVspJgH4bU1V4fejVsinCh6PTH9ZETqu+Fz/S3C27tL/PYc4GKguOxBPF3tQ8ZrlxvtUVKZ0jHzAoOYqiVTpuII="
+  },
+  "conversation": "cnv_0000000000000000000000vect",
+  "epoch": {
+   "n": 3,
+   "creator": "mky_478nf9p5qj26drv5sz2med4bqd",
+   "recipients": [
+    "mky_478nf9p5qj26drv5sz2med4bqd"
+   ],
+   "commitment": "cuMCKYdNH1nuFjhO2W1ffUcfuG+gWWkKMJnCxDLUhXc=",
+   "signature": "OHI2JlZlFpqaPSXqV5ewk84SaLggDWH943Uy4IOkqpOz2uEqo4RdP7uMnHjD06EjZ9EeUEohxaJVgdjy9NfJ6w==",
+   "key": "BGOeVgRK+UW6pbo1uxfsrTqJrvrl+a2zlLBYMpvsLwaCXIf/bNn583kzVFuS4yGN6U0mJDFHO90cVSHbL8PwxkgLvYG2dxOQUi1Jv7ZzguLg7EHIqDfcbEcLJ6gFzTqchkhX5ZHDJgcIQyQp080Ckig=",
+   "created_at": "2027-01-01T00:00:00Z"
+  },
+  "message": {
+   "id": "",
+   "seq": 0,
+   "client_id": "ac4ce02ffd64b309d082be41035acb8d",
+   "epoch": 3,
+   "ciphertext": "0pYIsx23ZpqGrI3q2MkHcbao6p0vR+bfiS6YmuzilMiGgEGTqPrCg3j6fTdfPFwH/q32UnOBkRDWiQ4sngni+ZV31+Q6Q0HNGp4i2DkHiljl1gSIgyTxLT/INyTJzo1XM1n5xwBTcRTkHOs1fFOLEc2RahSrq+PEcFif4M+m+pgKWFwNQc5gxBERtfj8nVyMH9DA/bYmpe6/7ieU",
+   "signature": "OqGsCWkORbV7vYzgrU4+YPKzBxbKm8P2yFnsmqxKVXKN910DPN2uVzJQJtg66Q4sZ7p1XwP/zCi+nC5xIW3mUA==",
+   "identity": "mky_478nf9p5qj26drv5sz2med4bqd",
+   "created_at": "2027-01-01T00:00:00Z"
+  },
+  "text": "Hello from a browser 👋"
+ }
+}

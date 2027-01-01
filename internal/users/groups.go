@@ -3,10 +3,12 @@ package users
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"strings"
 
 	"fileparcel/internal/core"
 	"fileparcel/internal/db"
+	"fileparcel/internal/events"
 	"fileparcel/internal/ids"
 	"fileparcel/internal/names"
 )
@@ -205,7 +207,9 @@ func (s *Service) UpdateGroup(ctx context.Context, by *core.Principal, id string
 			return nil, err
 		}
 	}
+	var people []string
 	err = s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
+		people = nil
 		cur, err := getGroup(ctx, tx, id)
 		if err != nil {
 			return err
@@ -241,6 +245,9 @@ func (s *Service) UpdateGroup(ctx context.Context, by *core.Principal, id string
 				}
 			}
 			changes["name"] = map[string]string{"from": cur.Name, "to": name}
+			if people, err = groupPeople(ctx, tx, id); err != nil {
+				return err
+			}
 		}
 		if in.Description != nil && desc != cur.Description {
 			if _, err := tx.ExecContext(ctx, `UPDATE groups SET description = ? WHERE id = ?`, desc, id); err != nil {
@@ -258,7 +265,37 @@ func (s *Service) UpdateGroup(ctx context.Context, by *core.Principal, id string
 	if err != nil {
 		return nil, err
 	}
+	s.publishGroup(id, people)
 	return s.GetGroup(ctx, id)
+}
+
+// groupPeople lists the accounts in a group, directly or through a role.
+func groupPeople(ctx context.Context, tx *sql.Tx, groupID string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT user_id FROM effective_group_members WHERE group_id = ?`, groupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// publishGroup announces after commit that a group got another name or other
+// members (events.TopicChatChanged, kind "members") to the people it
+// concerns: their open pages show or hide its folder and its conversation.
+func (s *Service) publishGroup(groupID string, people []string) {
+	if s.env.Bus == nil || len(people) == 0 {
+		return
+	}
+	s.env.Bus.Publish(events.Event{Topic: events.TopicChatChanged,
+		Data: core.ChatEvent{Conversation: ids.PrefixConversation + strings.TrimPrefix(groupID, ids.PrefixGroup), Kind: "members", Users: people}})
 }
 
 // DeleteGroup deletes a group, its memberships (direct and through roles),
@@ -270,7 +307,7 @@ func (s *Service) DeleteGroup(ctx context.Context, by *core.Principal, id string
 	if err := requireCap(by, core.CapGroupsManage); err != nil {
 		return err
 	}
-	var roleIDs []string
+	var roleIDs, people []string
 	err := s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
 		cur, err := getGroup(ctx, tx, id)
 		if err != nil {
@@ -293,6 +330,9 @@ func (s *Service) DeleteGroup(ctx context.Context, by *core.Principal, id string
 		roleIDs = roleIDs[:0]
 		for _, rg := range rgs {
 			roleIDs = append(roleIDs, rg.RoleID)
+		}
+		if people, err = groupPeople(ctx, tx, id); err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM node_grants WHERE subject_type = 'group' AND subject_id = ?`, id); err != nil {
 			return err
@@ -318,6 +358,7 @@ func (s *Service) DeleteGroup(ctx context.Context, by *core.Principal, id string
 	for _, r := range roleIDs {
 		s.publishAuthz(core.AuthzChangedEvent{RoleID: r, Reason: core.AuthzRoleGroups})
 	}
+	s.publishGroup(id, people)
 	return nil
 }
 
@@ -385,7 +426,9 @@ func (s *Service) SetMember(ctx context.Context, by *core.Principal, groupID, us
 	if role != core.GroupRoleMember && role != core.GroupRoleManager {
 		return core.Invalid("role", "role must be member or manager")
 	}
-	return s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
+	var people []string
+	err := s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
+		people = nil
 		g, err := getGroup(ctx, tx, groupID)
 		if err != nil {
 			return err
@@ -408,11 +451,33 @@ func (s *Service) SetMember(ctx context.Context, by *core.Principal, groupID, us
 		if err != nil {
 			return err
 		}
+		if people, err = concerned(ctx, tx, g, userID); err != nil {
+			return err
+		}
 		return s.auditByTx(ctx, tx, by, core.AuditEntry{
 			Action: core.ActGroupMemberSet, TargetType: "group", TargetID: groupID, TargetName: g.Name,
 			Details: map[string]any{"user_id": u.ID, "username": u.Username, "role": role, "previous_role": cur},
 		})
 	})
+	if err != nil {
+		return err
+	}
+	s.publishGroup(groupID, people)
+	return nil
+}
+
+// concerned lists who notices that userID came into g, left it or got another
+// role in it: that account and the other members, who write to each other. In
+// the public workspace, where everybody is, only the account itself does.
+func concerned(ctx context.Context, tx *sql.Tx, g *core.Group, userID string) ([]string, error) {
+	if g.Everyone {
+		return []string{userID}, nil
+	}
+	people, err := groupPeople(ctx, tx, g.ID)
+	if err == nil && !slices.Contains(people, userID) {
+		people = append(people, userID)
+	}
+	return people, err
 }
 
 // RemoveMember ends the direct membership of userID in groupID
@@ -423,7 +488,9 @@ func (s *Service) RemoveMember(ctx context.Context, by *core.Principal, groupID,
 	if err := requireCap(by, core.CapGroupsManage); err != nil {
 		return err
 	}
-	return s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
+	var people []string
+	err := s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
+		people = nil
 		g, err := getGroup(ctx, tx, groupID)
 		if err != nil {
 			return err
@@ -450,11 +517,19 @@ func (s *Service) RemoveMember(ctx context.Context, by *core.Principal, groupID,
 			}
 			return core.NotFoundf("the user is not a member of this group")
 		}
+		if people, err = concerned(ctx, tx, g, userID); err != nil {
+			return err
+		}
 		return s.auditByTx(ctx, tx, by, core.AuditEntry{
 			Action: core.ActGroupMemberRemove, TargetType: "group", TargetID: groupID, TargetName: g.Name,
 			Details: map[string]any{"user_id": userID, "username": username},
 		})
 	})
+	if err != nil {
+		return err
+	}
+	s.publishGroup(groupID, people)
+	return nil
 }
 
 // GroupIDsOf returns the ids of the groups userID belongs to, directly or

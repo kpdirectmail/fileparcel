@@ -48,6 +48,10 @@ const (
 	PrefixRole         = "rol" // roles (custom)
 	PrefixLock         = "lck" // node_locks (password locks on files and folders)
 	PrefixBrowser      = "brw" // known_browsers
+	PrefixMessageKeys  = "mky" // chat_identities (not time-ordered: derived from the keys)
+	PrefixConversation = "cnv" // chat_conversations
+	PrefixMessage      = "msg" // chat_messages
+	PrefixAnnouncement = "ann" // announcements
 )
 
 // SuffixLen is the length of the base32 part of a typed ID.

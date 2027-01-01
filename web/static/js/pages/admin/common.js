@@ -1759,11 +1759,17 @@ const ACTIONS = /** @type {Record<string, string>} */ ({
   'keys.recovery_export': 'exported a recovery key', 'backup.create': 'created a backup', 'backup.verify': 'verified a backup', 'backup.delete': 'deleted a backup',
   'backup.download': 'downloaded a backup', 'backup.import': 'imported a backup', 'backup.restore': 'scheduled a restore', 'system.start': 'started the server',
   'system.stop': 'stopped the server', 'system.restart': 'restarted the server', 'admin.file_access': 'accessed files of',
+  'chat.keys_create': 'set up private messages', 'chat.keys_replace': 'started over with new message keys',
+  'chat.keys_password': 'changed their message password or recovery key', 'chat.unlock_fail': 'entered a wrong message password',
+  'chat.message_delete': 'deleted a message of somebody else in', 'announcement.create': 'published an announcement for',
+  'announcement.update': 'changed an announcement for', 'announcement.delete': 'deleted an announcement for',
   'job.run': 'started a job', 'audit.reseal': 'sealed audit entries written while the keys were locked',
 });
 
 /** Phrases of refused and failed entries that do not follow the "failed to <verb>" pattern. @type {Record<string, string>} */
 const FAILED_ACTIONS = { 'auth.login': 'failed to sign in', 'auth.mfa': 'failed two-step verification', 'auth.elevate': 'failed to confirm their identity' };
+/** Entries whose phrase already says what went wrong, whatever their outcome. */
+const FAILURES = new Set(['auth.lockout', 'file.lock_fail', 'share.password_fail', 'chat.unlock_fail']);
 /** Past-tense first words of the ACTIONS phrases → their base form ("created an invitation" → "create an invitation"). */
 const BASE_VERBS = /** @type {Record<string, string>} */ ({
   signed: 'sign', completed: 'complete', confirmed: 'confirm', set: 'set', created: 'create', updated: 'update', deleted: 'delete',
@@ -1772,7 +1778,7 @@ const BASE_VERBS = /** @type {Record<string, string>} */ ({
   moved: 'move', copied: 'copy', restored: 'restore', shared: 'share', stopped: 'stop', entered: 'enter',
   installed: 'install', requested: 'request', fetched: 'fetch', regenerated: 'regenerate', issued: 'issue', locked: 'lock', sealed: 'seal',
   unsealed: 'unseal', rotated: 'rotate', exported: 'export', verified: 'verify', imported: 'import', scheduled: 'schedule', started: 'start',
-  restarted: 'restart', accessed: 'access',
+  restarted: 'restart', accessed: 'access', published: 'publish',
 });
 
 /**
@@ -1784,7 +1790,7 @@ const BASE_VERBS = /** @type {Record<string, string>} */ ({
  */
 export function actionText(action, outcome) {
   const done = ACTIONS[action] || String(action || '').replace(/[._]/g, ' ');
-  if (outcome !== 'failure' && outcome !== 'denied') return done;
+  if ((outcome !== 'failure' && outcome !== 'denied') || FAILURES.has(action)) return done;
   if (outcome === 'failure' && FAILED_ACTIONS[action]) return FAILED_ACTIONS[action];
   const [first, ...rest] = done.split(' ');
   const adverb = first === 'permanently'; // "permanently deleted" → "permanently delete"

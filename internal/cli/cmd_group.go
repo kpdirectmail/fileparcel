@@ -243,9 +243,10 @@ func newGroupDeleteCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "delete <group>",
 		Aliases: []string{"rm"},
-		Short:   "Delete a group and its team folder with all files",
-		Long: `Delete a group, its memberships and its team folder with all files in it.
-The members keep their accounts and their own files.
+		Short:   "Delete a group, its team folder and its chat",
+		Long: `Delete a group, its memberships, its team folder with all files in it, its
+conversation and its announcements. The members keep their accounts and their
+own files.
 
 ` + confirmNote,
 		Example: `  fileparcel group delete Design
@@ -257,7 +258,7 @@ The members keep their accounts and their own files.
 				if err != nil {
 					return err
 				}
-				if err := confirmOrAbort(cmd, fmt.Sprintf("Delete group %q and its team folder with ALL files?", g.Name)); err != nil {
+				if err := confirmOrAbort(cmd, fmt.Sprintf("Delete group %q with its conversation and its team folder with ALL files?", g.Name)); err != nil {
 					return err
 				}
 				if err := c.Do(ctx, http.MethodDelete, api("/admin/groups/"+g.ID), nil, nil); err != nil {

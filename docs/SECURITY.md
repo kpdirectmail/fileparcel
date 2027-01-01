@@ -19,6 +19,7 @@ the [user manual](FILEPARCEL.md), installing and upgrading in [Installing FilePa
 - [Delegated administration (roles)](#delegated-administration-roles)
 - [Password-protected zip files](#password-protected-zip-files)
 - [Password locks on files and folders](#password-locks-on-files-and-folders)
+- [Private messages](#private-messages)
 - [Tailscale Funnel, Serve and VPNs](#tailscale-funnel-serve-and-vpns)
 
 ## Scope and assumptions
@@ -42,6 +43,8 @@ Assumptions:
 |---|---|
 | File contents, versions, thumbnails | `data/blobs` (encrypted) |
 | File metadata (names, sizes, dates, folder structure), users, groups, shares | `data/fileparcel.db` (not encrypted) |
+| Messages between people and in groups | database, encrypted in the browsers; the server has no key for them (ENCRYPTION.md §12) |
+| Messages in the public chat, announcements | database (field-encrypted) |
 | Credentials: password hashes, TOTP secrets, passkeys, recovery-code MACs, session/token hashes | database (secrets field-encrypted, tokens hashed) |
 | Keys: master key, keyring, CA and client-CA keys, custom certificate key | `keys/`, database, `certs/` (encrypted except as noted in ENCRYPTION.md §1) |
 | Share-link and invitation tokens | database (hashed + field-encrypted copy) |
@@ -62,7 +65,7 @@ Assumptions:
    bombs, path traversal in names and archives).
 7. **Local attackers without the server account**: other users on the machine, a thief with the disk or a
    backup copy, a cloud or NAS provider holding backups.
-8. **Administrators** trying to read users' files without that being visible.
+8. **Administrators** trying to read users' files without that being visible, or private messages at all.
 
 Out of scope: an attacker with root or the server's account on the running machine, hardware attacks,
 compromised client devices (a compromised browser can do whatever its user can), and denial of service by
@@ -345,8 +348,10 @@ overwritten before deletion on purge.
   unrevoked client certificate of an active user is accepted, whoever then signs in on that connection:
   mTLS keeps unknown devices out, and the account is still decided by the sign-in. Revoke the certificate of
   a lost device at once.
-- **Not yet run against the real services:** ACME has only been tested without a real certificate
-  authority, Tailscale Funnel, Serve and certificates only against a stand-in for tailscaled, and the macOS
+- **Private messages** depend on the program the server delivers, and who writes to whom and when is visible to the
+  server: see [Private messages](#private-messages).
+- **Not yet run against the real services:** ACME has only been tested against Let's Encrypt's test server on
+  the same machine (HTTP and TLS-ALPN challenge), not with a real DNS provider, Tailscale Funnel, Serve and certificates only against a stand-in for tailscaled, and the macOS
   `dns-sd` mDNS backend only against a stand-in for `dns-sd` (see
   [Known limitations](FILEPARCEL.md#known-limitations)).
 
@@ -582,6 +587,43 @@ requests, and existing ones answer "not found" while the lock is there.
 
 **There is no recovery.** No recovery key, administrator or backup made after the lock opens a locked item whose password
 is lost.
+
+## Private messages
+
+Messages between people and in groups are encrypted and signed in the browser (WebCrypto: P-256, AES-256-GCM, HPKE). The
+protocol, and what it does not cover, is in [ENCRYPTION.md §12](ENCRYPTION.md#12-private-messages-end-to-end).
+
+**What it protects against.** Reading a message by: administrators, also with `auth.admin_can_access_files` on and after they
+reset somebody's password; other users; whoever gets the database, the master key, a backup or the logs. Changing a message, or
+putting one in somebody else's name, without the readers' browsers saying so.
+
+**What the server enforces, whoever asks.** Membership on every request; a message only when it is signed by its sender and
+encrypted for exactly the members of that moment; a reader gets only what was encrypted for them. API tokens and the command
+line have no access to messages at all.
+
+**An administrator who wants to read along** has to join the group. Everybody in it sees that before they write the next
+message, older messages stay closed, and the audit log records it. Resetting somebody's sign-in password opens nothing: the
+message password is separate, and starting over with new message keys shows as a changed security code to the people they write with.
+
+**A session somebody left open** shows the messages until they are locked. It cannot change the message password or make a new
+recovery key without the old one, and wrong guesses are limited and audited (`chat.unlock_fail`). New message keys need
+[step-up](#sessions-tokens-and-csrf).
+
+**What it does not protect.**
+
+- **Against a changed server program.** The server delivers the JavaScript. Somebody who controls the server can change it and
+  read along from then on. Exchanged keys show in the security code; a changed program does not.
+- **Who writes to whom, when and how much**, which the server needs to know.
+- **Messages that were already read.** Whoever was a member keeps what their browser got. There is no forward secrecy:
+  somebody's private keys open everything that was ever encrypted for them.
+- **Weak message passwords** against somebody who has the database *and* the master key. They need at least 10 characters,
+  and common ones are refused; each guess costs 1,000,000 rounds of PBKDF2.
+- **Mistakes in the design.** No independent cryptographer has reviewed it. For messages that lives depend on, use a messenger
+  that was, such as Signal.
+- **Devices.** Until sign-out or *Lock my messages*, the browser keeps the opened keys in a form that scripts can use but not copy.
+
+The **public chat** and **announcements** are not end-to-end encrypted: everyone with an account can read them, also those who get
+one later. They are encrypted on the disk like other secrets, and the server can read them.
 
 ## Tailscale Funnel, Serve and VPNs
 

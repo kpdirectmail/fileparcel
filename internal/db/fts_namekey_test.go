@@ -51,7 +51,7 @@ func TestFTSNameKeyMigration(t *testing.T) {
 	}
 
 	applied, err := d.Migrate(ctx)
-	if err != nil || !slices.Equal(applied, []int{2, 3, 4, 5, 6, 7}) {
+	if err != nil || !slices.Equal(applied, []int{2, 3, 4, 5, 6, 7, 8}) {
 		t.Fatalf("migrate: %v %v", applied, err)
 	}
 	for _, q := range []string{"strasse", "STRASSE", "asse.t"} {
