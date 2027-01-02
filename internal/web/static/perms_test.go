@@ -293,12 +293,47 @@ func TestJSAuditActionsLabelled(t *testing.T) {
 			t.Errorf("pages/admin/common.js ACTIONS has no label for the audit action %q", a)
 		}
 	}
+	groups := jsBlock(t, readJS(t, "pages/admin/audit.js"), "pages/admin/audit.js", "const ACTION_GROUPS", "];")
+	for _, a := range actions {
+		if prefix, _, _ := strings.Cut(a, "."); !strings.Contains(groups, "'"+prefix+".'") {
+			t.Errorf("pages/admin/audit.js ACTION_GROUPS cannot filter for the audit action %q", a)
+		}
+	}
 	for _, a := range []string{
 		core.ActRoleCreate, core.ActRoleUpdate, core.ActRoleDelete, core.ActGroupRoleSet, core.ActGroupRoleRemove,
 		core.ActNetworkFunnel, core.ActNetworkServe,
 	} {
 		if !activity[a] {
 			t.Errorf("components/activity.js ACTIONS has no entry for the v4 audit action %q", a)
+		}
+	}
+}
+
+// TestJSJobKinds: every job kind has a label and can be filtered for, and
+// every kind without parameters that may be started by hand is offered.
+func TestJSJobKinds(t *testing.T) {
+	common := readJS(t, "pages/admin/common.js")
+	labels := jsBlock(t, common, "pages/admin/common.js", "export function jobKindLabel", "};")
+	offered := jsBlock(t, common, "pages/admin/common.js", "export const MAINTENANCE_JOBS", "];")
+	filter := jsBlock(t, readJS(t, "pages/admin/jobs.js"), "pages/admin/jobs.js", "const kinds = Object.keys({", "});")
+	for _, k := range core.AllJobKinds {
+		if !strings.Contains(labels, "'"+k+"':") {
+			t.Errorf("jobKindLabel has no label for %q", k)
+		}
+		if !strings.Contains(filter, "'"+k+"'") {
+			t.Errorf("the filter of the jobs page lacks %q", k)
+		}
+	}
+	for _, k := range core.RunnableJobKinds {
+		if !slices.Contains(core.AllJobKinds, k) {
+			t.Errorf("core.AllJobKinds lacks %q", k)
+		}
+		// started from the Backups page, with their parameters
+		if k == core.JobBackupCreate || k == core.JobBackupVerify {
+			continue
+		}
+		if !strings.Contains(offered, "'"+k+"'") {
+			t.Errorf("MAINTENANCE_JOBS lacks %q", k)
 		}
 	}
 }

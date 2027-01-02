@@ -4,15 +4,18 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"fileparcel/internal/app"
 	"fileparcel/internal/core"
 	"fileparcel/internal/events"
+	"fileparcel/internal/web/httpx"
 )
 
 // sseClient reads one event stream.
@@ -270,6 +273,63 @@ loop:
 	bob.close()
 	for _, s := range streams {
 		s.close()
+	}
+}
+
+// A device that was signed out from somewhere else must not keep its stream
+// until the end of its lifetime.
+func TestSSEEndsWithTheSession(t *testing.T) {
+	oldHB := sseHeartbeat
+	sseHeartbeat = 20 * time.Millisecond
+	defer func() { sseHeartbeat = oldHB }()
+
+	te := newTestEnv(t, app.ModeNetwork)
+	var answer atomic.Pointer[error]
+	set := func(err error) { answer.Store(&err) }
+	set(nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		te.handler.ServeHTTP(w, r.WithContext(httpx.WithRecheck(r.Context(), func(context.Context) error { return *answer.Load() })))
+	}))
+	defer srv.Close()
+
+	// pings counts the heartbeats of c until it ends, at most n.
+	pings := func(c *sseClient, n int) (got int, ended bool) {
+		timeout := time.After(3 * time.Second)
+		for got < n {
+			select {
+			case l, ok := <-c.lines:
+				if !ok {
+					return got, true
+				}
+				if l == ": ping" {
+					got++
+				}
+			case <-timeout:
+				t.Fatal("neither a heartbeat nor the end of the stream")
+			}
+		}
+		return got, false
+	}
+	for name, gone := range map[string]error{
+		"signed out":     core.Errorf(core.ErrUnauthorized, "sign in again"),
+		"access changed": core.Errorf(core.ErrForbidden, "your access was changed"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			set(nil)
+			c := openStream(t, srv, "alice")
+			if _, ended := pings(c, 3); ended {
+				t.Fatal("the stream of a valid session ended")
+			}
+			set(errors.New("database is locked")) // says nothing about the session
+			if _, ended := pings(c, 3); ended {
+				t.Fatal("the stream ended although nobody signed the session out")
+			}
+			set(gone)
+			if _, ended := pings(c, 1000); !ended {
+				t.Fatal("the stream outlived its session")
+			}
+			waitSubscribers(t, te.bus, 0)
+		})
 	}
 }
 

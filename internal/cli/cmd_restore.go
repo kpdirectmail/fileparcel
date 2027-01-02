@@ -62,6 +62,11 @@ data is moved to <HOME>/pre-restore-<date>/. The restore runs in this process;
 start the server again afterwards. It asks before replacing anything; -y skips
 the question.
 
+Passwords, accounts, API tokens, client certificates, share links and
+invitations are those of the backup afterwards: what was changed, disabled or
+cancelled since it was made works again and has to be cancelled again. Everyone
+has to sign in again.
+
 The archive is a backup id (bak_…, from <HOME>/backups) or a path to a .fpbak
 file. Decryption uses --identity-file FILE (an age identity file: every
 AGE-SECRET-KEY-… line in it is tried, so the file "backup identity generate"
@@ -154,7 +159,7 @@ moved to <HOME>/pre-restore-<date>/ like in a full restore.`,
 			if !opts.DryRun {
 				what := "ALL current data (database, files, settings)"
 				if opts.MetadataOnly {
-					what = "the database (users, folders, shares, settings)"
+					what = "the database (users, folders, shares, settings), the keys, the certificates and fileparcel.toml"
 				}
 				if err := confirmOrAbort(cmd, fmt.Sprintf("Restore %s? This replaces %s in %s.", args[0], what, h.Dir())); err != nil {
 					return err
@@ -242,6 +247,7 @@ func restorePrint(cmd *cobra.Command, h *home.Home, res restoreResult, start tim
 		if pre := restoreReportField(res.Report, "pre_restore"); pre != "" {
 			Infof(cmd, "The previous data was moved to %s (delete it once the restored server works).", pre)
 		}
+		Warnf(cmd, "passwords, API tokens, links and client certificates that were changed or cancelled after the backup was made are valid again; cancel them again")
 		Infof(cmd, "Start the server again: %s", startCommand(h))
 		return nil
 	})

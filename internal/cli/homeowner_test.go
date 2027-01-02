@@ -246,6 +246,38 @@ func TestConfigEditKeepsModeAndOwner(t *testing.T) {
 	}
 }
 
+// The server writes the file too. config edit must not put back what it
+// replaced while the editor was open, and must not lose the edited copy.
+func TestConfigEditKeepsAChangeMadeMeanwhile(t *testing.T) {
+	lcIsolateHost(t)
+	h := lcBareHome(t)
+	ed := filepath.Join(t.TempDir(), "ed.sh")
+	script := "#!/bin/sh\necho '# mine' >> \"$1\"\necho '# of the server' >> '" + h.Config() + "'\n"
+	if err := os.WriteFile(ed, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VISUAL", "")
+	t.Setenv("EDITOR", ed)
+	r := lcRun(t, "", "config", "edit", "--home", h.Dir())
+	if r.code == 0 || !strings.Contains(r.err, "nothing was saved") {
+		t.Fatalf("config edit: %d %s %s", r.code, r.out, r.err)
+	}
+	b, err := os.ReadFile(h.Config())
+	if err != nil || !strings.Contains(string(b), "# of the server") || strings.Contains(string(b), "# mine") {
+		t.Fatalf("the other change was lost: %v\n%s", err, b)
+	}
+	kept, _ := filepath.Glob(filepath.Join(h.Dir(), "fileparcel.toml.not-saved-*"))
+	if len(kept) != 1 || !strings.Contains(r.err, kept[0]) {
+		t.Fatalf("kept copies %v, message %s", kept, r.err)
+	}
+	if b, _ := os.ReadFile(kept[0]); !strings.Contains(string(b), "# mine") {
+		t.Fatalf("the edited copy is not the edit:\n%s", b)
+	}
+	if fi, err := os.Stat(kept[0]); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode of the copy: %v %v", fi, err)
+	}
+}
+
 // doctor reports files the home's account does not own; --fix gives them
 // back, but only as root.
 func TestDoctorOwnership(t *testing.T) {

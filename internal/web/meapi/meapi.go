@@ -57,6 +57,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -161,11 +162,11 @@ func userPrincipal(w http.ResponseWriter, r *http.Request) (*core.Principal, boo
 	return p, true
 }
 
-// securityAlert e-mails the owner of userID that a new credential was added
-// to that account (notify template "security_alert", category "security").
-// Best effort: it only queues the message and never fails the request. kind is
-// notify.AlertPasskeyAdded, notify.AlertTOTPAdded or notify.AlertTokenCreated;
-// name is the passkey/token name (for notify.AlertEmailChanged, sent with
+// securityAlert e-mails the owner of userID that the way to sign in to that
+// account changed: a credential was added, replaced or removed (notify
+// template "security_alert", category "security"). Best effort: it only
+// queues the message and never fails the request. kind is one of the
+// notify.Alert* kinds; name is the passkey/token name (for notify.AlertEmailChanged, sent with
 // sendAlert, the masked new address). p is the acting principal, reported as "actor" when the
 // credential was created by someone else (an administrator through the admin
 // socket); the recipient is always userID, never the caller.
@@ -387,6 +388,7 @@ func (h *handlers) password(w http.ResponseWriter, r *http.Request) {
 	}
 	if u, err := h.d.Users.Get(ctx, p.UserID); err == nil {
 		out.User = u
+		h.sendAlert(r, p, u, u.Email, notify.AlertPasswordChanged, "")
 	}
 	httpx.OK(w, out)
 }
@@ -490,9 +492,14 @@ func (h *handlers) totpDisable(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// it also clears an enrolment nobody finished, which is no news
+	st, statusErr := h.d.Auth.MFAStatus(r.Context(), p.UserID)
 	if err := h.d.Auth.TOTPDisable(r.Context(), p, p.UserID); err != nil {
 		httpx.Error(w, r, err)
 		return
+	}
+	if statusErr != nil || st.TOTPEnabled {
+		h.securityAlert(r, p, p.UserID, notify.AlertTOTPRemoved, "")
 	}
 	httpx.NoContent(w)
 }
@@ -507,6 +514,7 @@ func (h *handlers) recoveryCodes(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, r, err)
 		return
 	}
+	h.securityAlert(r, p, p.UserID, notify.AlertRecoveryCodes, "")
 	httpx.OK(w, core.RecoveryCodes{RecoveryCodes: codes})
 }
 
@@ -618,10 +626,18 @@ func (h *handlers) deletePasskey(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := h.d.Auth.DeletePasskey(r.Context(), p, chi.URLParam(r, "id")); err != nil {
+	id, name := chi.URLParam(r, "id"), ""
+	// the alert names it, and it is gone afterwards
+	if list, err := h.d.Auth.ListPasskeys(r.Context(), p.UserID); err == nil {
+		if i := slices.IndexFunc(list, func(k core.Passkey) bool { return k.ID == id }); i >= 0 {
+			name = list[i].Name
+		}
+	}
+	if err := h.d.Auth.DeletePasskey(r.Context(), p, id); err != nil {
 		httpx.Error(w, r, err)
 		return
 	}
+	h.securityAlert(r, p, p.UserID, notify.AlertPasskeyRemoved, name)
 	httpx.NoContent(w)
 }
 

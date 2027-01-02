@@ -2427,10 +2427,12 @@ what a block holds is each person's own.
   chosen; the routes check as always.
 - **Events** are read from what is recorded anyway, there is no table for them: uploads through one's own links and file requests and
   wrong passwords for them, items other people shared with the account, and for the account itself a lockout, a password or second
-  factor reset by an administrator, a new passkey and a new API token. The last 30 days, at most 30. A name inside a folder that is
-  locked for the caller is withheld (`name_hidden`, §7.9); what is in the trash is left out. The name and id of an item the caller can
-  no longer open are withheld too (`no_access`), except from holders of `shares.manage`: a link outlives its maker's access, the
-  item's current name must not. The page shows the first 6 and the rest on request.
+  factor reset by an administrator, and every change of its own sign-in: password, passkeys, authenticator app, recovery codes, API
+  tokens and message keys (`notices.go` `ownChanges`, `credentials`; the same events e-mail a `security_alert`). The last 30 days,
+  at most 30. A name inside a folder that is locked for the caller is withheld (`name_hidden`, §7.9); what is in the trash is left
+  out. The name and id of an item the caller can no longer open are withheld too (`no_access`), except from holders of
+  `shares.manage`: a link outlives its maker's access, the item's current name must not. The page shows the first 6 and the rest on
+  request.
 - **Clear all** stores the time of the newest one in the preference `home_cleared_at`; older ones are not returned again. It reads `/me`
   first and never moves that time back, so a page left open on another device cannot bring cleared ones back. The audit log is not
   touched.
@@ -2531,8 +2533,10 @@ counts per /64).
 
 ### 9.3 Sessions, CSRF, tokens
 - Cookie `__Host-fp_session` = 32 random bytes (base62); `Secure; HttpOnly; SameSite=Lax; Path=/`; DB stores SHA-256.
-  Idle timeout `auth.session_idle_min` (720), absolute `auth.session_max_days` (30; "remember me" → absolute, else browser session cookie
+  Idle timeout `auth.session_idle_min` (720), absolute `auth.session_max_days` (30; "remember me" → absolute, the idle timeout applies as well; else browser session cookie
   with 24 h absolute). Token rotated on login completion (MFA), elevation, and password change. `last_seen_at` writes throttled to 1/min.
+  Neither `GET /events` nor a request with `X-FP-Idle: 1` (the web client sets it on requests made more than a minute after the last
+  input) extends the idle expiry or writes `last_seen_at`. An open event stream re-checks its session or token at every heartbeat.
 - CSRF token = `base64url(HMAC-SHA256(session.csrf_secret, session.id))`, delivered in `GET /api/v1/me` and the page boot JSON;
   sent as `X-FP-CSRF`. A new sign-in is a new session, so a tab still holding the old token gets 403 `csrf_invalid`: the web client
   re-reads the token from `GET /me` and retries once (the same account only; another account reloads the page).

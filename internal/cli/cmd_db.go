@@ -422,8 +422,9 @@ type dbStats struct {
 
 // statTables are the tables counted by db stats, in display order.
 var statTables = []string{"users", "roles", "groups", "group_members", "role_groups", "sessions", "api_tokens", "spaces",
-	"nodes", "node_grants", "file_versions", "blobs", "shares", "share_access_log", "upload_batches", "upload_files", "invites",
-	"client_certs", "jobs", "backups", "audit_log", "settings"}
+	"nodes", "node_grants", "node_locks", "file_versions", "blobs", "blob_locks", "shares", "share_access_log", "upload_batches",
+	"upload_files", "invites", "webauthn_credentials", "known_browsers", "client_certs", "announcements", "chat_identities",
+	"chat_conversations", "chat_messages", "jobs", "backups", "audit_log", "settings"}
 
 func newDBStatsCmd() *cobra.Command {
 	return &cobra.Command{

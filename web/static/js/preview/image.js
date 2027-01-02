@@ -136,8 +136,10 @@ export function imageRenderer(node, ctx) {
     if (scale > 1.001) reset();
     else zoomTo(2.5, x, y);
   };
+  let tapZoomAt = 0;
   stage.addEventListener('dblclick', (e) => {
     e.preventDefault();
+    if (Date.now() - tapZoomAt < 1000) return; // the browser's own event for the double tap handled below
     toggleZoom(e.clientX, e.clientY);
   });
 
@@ -173,6 +175,7 @@ export function imageRenderer(node, ctx) {
       if (now - lastTap < 300 && Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) < 30) {
         toggleZoom(e.clientX, e.clientY);
         lastTap = 0;
+        tapZoomAt = now;
       } else {
         lastTap = now;
         lastTapX = e.clientX;

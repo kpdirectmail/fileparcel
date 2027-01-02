@@ -19,15 +19,6 @@ import (
 
 func init() { Register(newJobsCmd) }
 
-// knownJobKinds are ALL the job kinds of DESIGN §9.7, including the ones a
-// job starts by itself. It is only used for the "not a known job kind" typo
-// warning; what may be started by hand is core.RunnableJobKinds.
-var knownJobKinds = []string{
-	core.JobUploadZip, core.JobThumbsGenerate, core.JobBackupCreate, core.JobBackupVerify, core.JobBackupPrune,
-	core.JobKeysRotateKEK, core.JobKeysReencrypt, core.JobMaintSessions, core.JobMaintUploads, core.JobMaintTrash,
-	core.JobMaintBlobGC, core.JobMaintAuditPrune, core.JobMaintDBOptimize, core.JobMaintVersions, core.JobCertsRenewCheck,
-}
-
 func newJobsCmd() *cobra.Command {
 	cmd := groupCmd("jobs", "List, follow and start background jobs",
 		`Background jobs run inside the server: backups and their checks, .zip files
@@ -232,7 +223,7 @@ outside its schedule. Kinds:
 				}
 				in.Params = json.RawMessage(params)
 			}
-			if !slices.Contains(knownJobKinds, in.Kind) {
+			if !slices.Contains(core.AllJobKinds, in.Kind) {
 				Warnf(cmd, "%q is not a known job kind; trying anyway", in.Kind)
 			}
 			if in.Kind == core.JobBackupVerify {

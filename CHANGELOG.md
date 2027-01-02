@@ -3,6 +3,43 @@
 What changed in each version, newest first. To upgrade, see
 [Upgrade to a new version](docs/INSTALL.md#upgrade-to-a-new-version).
 
+## v14 (2027-01-02)
+
+A review of the whole code of v13: every function and every setting. Nothing was found that lets a stranger in.
+
+### After the upgrade
+
+- **Reload every FileParcel page that is still open in a browser.** Until then it goes on running v13, without these fixes.
+- **A page that is left open is now signed out after 12 hours without use**, also with *Keep me signed in*. The setting *Session
+  idle timeout* always said so, but it had no effect on an open page. If 12 hours is too short for you, choose another time in
+  Admin → Settings (`auth.session_idle_min`).
+- Nothing else to do: files, accounts, messages and settings stay as they are, and the database does not change.
+
+### Fixed: security
+
+- **The time limit for unused sessions had no effect while a page was open.** The page kept its own session alive by itself. Now only
+  what somebody does counts, and uploads and downloads that are running.
+- **A browser that was signed out from another device** kept its live connection, and the page on its screen, for up to half an hour.
+  It now ends within half a minute and shows the sign-in page.
+- **Changes that weaken an account were not reported.** The owner now gets a security e-mail, and a notification on the home screen,
+  when the password is changed, a passkey is removed, the authenticator app is turned off, or new recovery codes or new keys for
+  messages are made.
+- Restoring a backup brings back passwords, API tokens, client certificates and links that were cancelled since. The documentation
+  said so; the restore dialog and the command line now say it too.
+
+### Fixed: faults
+
+- **The server could fail to start after a setting was changed** if `fileparcel.toml` contained repeated sections (`[[…]]`) that
+  FileParcel does not know. They were written back in a form that cannot be read.
+- `fileparcel config edit` overwrote what the server had changed in the file meanwhile. It now saves nothing, and keeps your copy.
+- On touch screens, a double tap on a picture zoomed in and straight out again.
+- Uploads through a public link gave up when the server asked them to wait a while. They now wait as long as it says.
+- The job that deletes old messages was missing in the list of jobs, in the filters and in the command line, which called it unknown.
+- The filter of the audit log lacked zip downloads, jobs and the log's own entries, and the entry about a removed passkey did not name it.
+- The *Activity* page said that only you can see the list. People who may read the audit log see the same events.
+- The settings and the documentation did not say that *Keep me signed in* also ends after the idle timeout.
+- `fileparcel db stats` left out the newer tables, and two messages in the command line were wrong or incomplete.
+
 ## v13 (2027-01-02)
 
 A review of v12. One of the faults showed a name to somebody who should no longer see it.

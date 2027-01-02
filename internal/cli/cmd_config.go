@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -458,7 +459,9 @@ func newConfigEditCmd() *cobra.Command {
 		Long: `Open fileparcel.toml in $VISUAL/$EDITOR (default vi). The file is edited as a
 copy, validated when the editor exits and only then saved (atomically, keeping
 its permissions and owner). An invalid copy can be edited again; with -y it is
-discarded at once. Restart the server to apply the changes.`,
+discarded at once. When the file was changed by something else meanwhile (the
+server writes it too), nothing is saved and your copy is kept beside it.
+Restart the server to apply the changes.`,
 		Example: `  fileparcel config edit
   VISUAL=nano fileparcel config edit`,
 		Args: cobra.NoArgs,
@@ -508,6 +511,17 @@ discarded at once. Restart the server to apply the changes.`,
 				}
 				verr := validateTOML(data)
 				if verr == nil {
+					// The server writes the file too (a changed port or log
+					// level): saving over that would take it back unseen.
+					if cur, err := os.ReadFile(path); err != nil {
+						return err
+					} else if !bytes.Equal(cur, orig) {
+						keep, err := keepEdit(path, data)
+						if err != nil {
+							return fmt.Errorf("%s was changed by something else meanwhile, and your copy could not be kept: %w", path, err)
+						}
+						return fmt.Errorf("%s was changed by something else while you were editing it; nothing was saved. Your copy is %s: run \"fileparcel config edit\" again and repeat your change", path, keep)
+					}
 					if err := saveEdited(path, data, st.Mode().Perm()); err != nil {
 						return err
 					}
@@ -528,6 +542,21 @@ discarded at once. Restart the server to apply the changes.`,
 			}
 		},
 	}
+}
+
+// keepEdit stores an edited copy that was not saved next to path, with the
+// owner of path and readable by nobody else, and returns its name.
+func keepEdit(path string, data []byte) (string, error) {
+	f, err := os.CreateTemp(filepath.Dir(path), "fileparcel.toml.not-saved-*")
+	if err != nil {
+		return "", err
+	}
+	_, err = f.Write(data)
+	if err = cmp.Or(err, keepOwner(f, path), f.Close()); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
 }
 
 // saveEdited replaces path with data, keeping its owner (a file written by

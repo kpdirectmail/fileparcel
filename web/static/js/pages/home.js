@@ -75,6 +75,18 @@ function notice(n) {
       return { key, at, icon: 'shield', tone: 'warning', href: '/settings/security', text: 'An administrator removed your second sign-in step' };
     case 'passkey':
       return { key, at, icon: 'passkey', href: '/settings/security', text: ['The passkey ', named(n.name || 'Passkey'), ' was added to your account'] };
+    case 'passkey_removed':
+      return { key, at, icon: 'passkey', tone: 'warning', href: '/settings/security', text: [n.name ? ['The passkey ', named(n.name)] : 'A passkey', ' was removed from your account'] };
+    case 'password_changed':
+      return { key, at, icon: 'key', href: '/settings/security', text: `The password of your account was changed${times}` };
+    case 'totp_added':
+      return { key, at, icon: 'shield', href: '/settings/security', text: 'An authenticator app was set up for your account' };
+    case 'totp_removed':
+      return { key, at, icon: 'shield', tone: 'warning', href: '/settings/security', text: 'The authenticator app was turned off for your account' };
+    case 'recovery_codes':
+      return { key, at, icon: 'key', href: '/settings/security', text: 'New recovery codes were made for your account' };
+    case 'message_keys':
+      return { key, at, icon: 'lock', href: '/messages', text: 'New keys for private messages were made for your account' };
     case 'token':
       return { key, at, icon: 'terminal', href: '/settings/tokens', text: ['The API token ', named(n.name || 'Token'), ' was made for your account'] };
     default:

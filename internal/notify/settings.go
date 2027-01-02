@@ -38,7 +38,7 @@ const (
 // Notification categories (notify.events). Invites and test mails are always sent.
 const (
 	EventShareUpload = "share.upload" // uploads through a file request (to the share owner)
-	EventSecurity    = "security"     // lockouts, new passkeys/tokens, MFA resets (to the account owner)
+	EventSecurity    = "security"     // lockouts and changes to how an account signs in (to the account owner)
 )
 
 // knownEvents lists the valid notify.events entries.
@@ -83,7 +83,7 @@ func init() {
 		Key: SettingEvents, Section: "email", Order: 70, Type: settings.TypeStrings,
 		Default:     []string{EventShareUpload, EventSecurity},
 		Label:       "Notifications",
-		Description: `Which notifications are e-mailed: "share.upload" (uploads through file requests, to the request owner) and "security" (lockouts, new passkeys or tokens, two-factor resets, to the affected user). Invitations are always sent when requested.`,
+		Description: `Which notifications are e-mailed: "share.upload" (uploads through file requests, to the request owner) and "security" (lockouts, and every change to a password, passkey, authenticator app, recovery codes, API token or message keys, to the affected user). Invitations are always sent when requested.`,
 		Validate:    validateEvents,
 	})
 }

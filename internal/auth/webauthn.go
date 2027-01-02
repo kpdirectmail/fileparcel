@@ -793,17 +793,18 @@ func (s *Service) DeletePasskey(ctx context.Context, p *core.Principal, id strin
 		return core.ErrElevationRequired
 	}
 	return s.env.DB.Tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `DELETE FROM webauthn_credentials WHERE id = ? AND user_id = ?`, id, owner)
+		var name string
+		err := tx.QueryRowContext(ctx, `DELETE FROM webauthn_credentials WHERE id = ? AND user_id = ? RETURNING name`, id, owner).Scan(&name)
+		if errors.Is(err, sql.ErrNoRows) {
+			return core.NotFoundf("passkey not found")
+		}
 		if err != nil {
 			return err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return core.NotFoundf("passkey not found")
 		}
 		if err := dropOrphanRecovery(ctx, tx, owner); err != nil {
 			return err
 		}
-		return s.recordTx(ctx, tx, core.AuditEntry{Action: core.ActPasskeyRemove, TargetType: "passkey", TargetID: id,
+		return s.recordTx(ctx, tx, core.AuditEntry{Action: core.ActPasskeyRemove, TargetType: "passkey", TargetID: id, TargetName: name,
 			Details: map[string]any{"user_id": owner}})
 	})
 }

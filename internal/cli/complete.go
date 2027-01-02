@@ -228,7 +228,7 @@ var enumFlags = []enumFlag{
 	{"keys rotate", "purpose", []string{core.KEKBlob, core.KEKField}},
 	{"cert acme enable", "challenge", []string{"dns", "http", "tls-alpn"}},
 	{"cert acme enable", "dns-provider", []string{"cloudflare", "rfc2136"}},
-	{"jobs list", "kind", allJobKinds},
+	{"jobs list", "kind", core.AllJobKinds},
 	{"jobs list", "state", []string{core.JobQueued, core.JobRunning, core.JobSucceeded, core.JobFailed, core.JobCanceled}},
 	{"user list", "status", []string{core.UserActive, core.UserDisabled}},
 	{"token create", "scopes", core.AllScopes},
@@ -246,11 +246,6 @@ var (
 		string(core.ConflictFail)}
 	accessWords  = []string{core.AccessPrivate, core.AccessAllowlist, core.AccessAny}
 	outcomeWords = []string{core.OutcomeSuccess, core.OutcomeFailure, core.OutcomeDenied}
-	// allJobKinds are the job kinds of DESIGN §9.7.
-	allJobKinds = []string{core.JobUploadZip, core.JobThumbsGenerate, core.JobBackupCreate, core.JobBackupVerify,
-		core.JobBackupPrune, core.JobKeysRotateKEK, core.JobKeysReencrypt, core.JobMaintSessions, core.JobMaintUploads,
-		core.JobMaintTrash, core.JobMaintBlobGC, core.JobMaintAuditPrune, core.JobMaintDBOptimize, core.JobMaintVersions,
-		core.JobCertsRenewCheck}
 )
 
 func grantLevelWords() []string {

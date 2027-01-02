@@ -486,24 +486,23 @@ func splitTOML(doc []byte) []tomlBlock {
 }
 
 // mergeExtras folds the keys this version does not model back into the
-// encoded document, each into the table it came from.
+// encoded document, each into the table it came from. Tables body does not
+// have follow it in the order of the encoder: the elements of an array share
+// one header line ("[[peer]]") and own the tables after them.
 func mergeExtras(body []byte, extra map[string]any) ([]byte, error) {
 	enc, err := toml.Marshal(extra)
 	if err != nil {
 		return nil, err
 	}
 	blocks := splitTOML(body)
+	own := len(blocks)
 	for _, b := range splitTOML(enc) {
 		lines := trimBlank(b.lines)
-		if len(lines) == 0 {
+		if i := slices.IndexFunc(blocks[:own], func(o tomlBlock) bool { return o.header == b.header }); i >= 0 {
+			blocks[i].lines = append(trimBlank(blocks[i].lines), lines...)
 			continue
 		}
-		i := slices.IndexFunc(blocks, func(o tomlBlock) bool { return o.header == b.header })
-		if i < 0 {
-			blocks = append(blocks, tomlBlock{header: b.header, lines: lines})
-			continue
-		}
-		blocks[i].lines = append(trimBlank(blocks[i].lines), lines...)
+		blocks = append(blocks, tomlBlock{header: b.header, lines: lines})
 	}
 	var buf bytes.Buffer
 	for _, b := range blocks {

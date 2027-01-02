@@ -2964,6 +2964,11 @@ data is moved to \<HOME>/pre-restore-\<date>/. The restore runs in this process;
 start the server again afterwards. It asks before replacing anything; -y skips
 the question.
 
+Passwords, accounts, API tokens, client certificates, share links and
+invitations are those of the backup afterwards: what was changed, disabled or
+cancelled since it was made works again and has to be cancelled again. Everyone
+has to sign in again.
+
 The archive is a backup id (bak_…, from \<HOME>/backups) or a path to a .fpbak
 file. Decryption uses --identity-file FILE (an age identity file: every
 AGE-SECRET-KEY-… line in it is tried, so the file "backup identity generate"
@@ -4054,7 +4059,9 @@ Edit fileparcel.toml in your editor.
 Open fileparcel.toml in $VISUAL/$EDITOR (default vi). The file is edited as a
 copy, validated when the editor exits and only then saved (atomically, keeping
 its permissions and owner). An invalid copy can be edited again; with -y it is
-discarded at once. Restart the server to apply the changes.
+discarded at once. When the file was changed by something else meanwhile (the
+server writes it too), nothing is saved and your copy is kept beside it.
+Restart the server to apply the changes.
 
 **Usage**
 

@@ -293,7 +293,7 @@ func (s *Service) Authenticate(r *http.Request) (*core.Principal, error) {
 	if err != nil || c.Value == "" {
 		return nil, nil
 	}
-	p, err := s.authenticateSession(r.Context(), c.Value)
+	p, err := s.authenticateSession(r.Context(), c.Value, !background(r))
 	if err != nil || p == nil {
 		return nil, err
 	}
@@ -306,7 +306,21 @@ func (s *Service) Authenticate(r *http.Request) (*core.Principal, error) {
 	return p, nil
 }
 
-func (s *Service) authenticateSession(ctx context.Context, token string) (*core.Principal, error) {
+// IdleHeader marks a request an open page made by itself, with nobody using
+// it: the web app sets it on what it reads again in the background.
+const IdleHeader = "X-FP-Idle"
+
+// background reports whether r says nothing about the person being there: the
+// event stream, which every open page renews for as long as it is open, and
+// what carries IdleHeader. Such a request does not extend the idle expiry; a
+// client that leaves the header out gets no more than it always had.
+func background(r *http.Request) bool {
+	return r.URL.Path == eventsPath || r.Header.Get(IdleHeader) != ""
+}
+
+// authenticateSession returns the principal of a live session (nil = none).
+// activity records the request as the last activity of the session.
+func (s *Service) authenticateSession(ctx context.Context, token string, activity bool) (*core.Principal, error) {
 	if !validSessionToken(token) {
 		return nil, nil
 	}
@@ -329,7 +343,7 @@ func (s *Service) authenticateSession(ctx context.Context, token string) (*core.
 		return nil, nil
 	}
 	s.cacheCSRF(ss.ID, ss.UserID, ss.CSRFSecret)
-	if ss.AuthLevel >= core.AuthLevelFull && now.Sub(ss.LastSeenAt) >= touchInterval {
+	if activity && ss.AuthLevel >= core.AuthLevelFull && now.Sub(ss.LastSeenAt) >= touchInterval {
 		s.touchSession(ctx, ss, now)
 	}
 	p := &core.Principal{

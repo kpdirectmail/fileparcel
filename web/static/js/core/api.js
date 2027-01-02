@@ -201,6 +201,19 @@ export function apiUrl(path, query) {
 const SAFE = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /**
+ * When somebody last used this page. What the page asks for by itself after that (a reconnected event stream makes it
+ * read things again) carries `X-FP-Idle`, so that it does not count as activity: otherwise a tab left open would keep
+ * its session alive past auth.session_idle_min. Uploads and downloads do not go through here and do count.
+ */
+const IDLE_AFTER = 60_000;
+let lastUsed = Date.now();
+if (typeof document !== 'undefined') {
+  const used = () => { lastUsed = Date.now(); };
+  for (const t of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'input']) window.addEventListener(t, used, { capture: true, passive: true });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') used(); });
+}
+
+/**
  * Low-level fetch with credentials + CSRF header; no error handling. Returns the Response.
  * @param {string} path
  * @param {RequestInit & {query?: ApiOpts['query']}} [init]
@@ -211,6 +224,7 @@ export function raw(path, init = {}) {
   const method = (rest.method || 'GET').toUpperCase();
   const headers = new Headers(rest.headers || {});
   if (!SAFE.has(method) && csrfToken && !headers.has('X-FP-CSRF')) headers.set('X-FP-CSRF', csrfToken);
+  if (Date.now() - lastUsed > IDLE_AFTER) headers.set('X-FP-Idle', '1');
   /** @type {RequestInit & {duplex?: string}} */
   const extra = {};
   // streaming request bodies require duplex: 'half' (fetch throws a TypeError without it)

@@ -1297,6 +1297,62 @@ func TestSecurityAlertOnNewCredential(t *testing.T) {
 	}
 }
 
+// Whoever weakens or takes over an account from an open session must not be
+// able to do it silently: the other changes to how one signs in are e-mailed
+// too. A request that is refused sends nothing.
+func TestSecurityAlertOnWeakerSignIn(t *testing.T) {
+	n := &recordingNotify{enabled: true}
+	e, h := server(t, func(d *app.Deps) { d.Notify = n })
+	e.AddUser(t, "pia", pw, core.RoleMember)
+	c := newClient(t, h)
+	c.login("pia", pw)
+	a := &authtest.Authenticator{Origin: origin, UV: true}
+	c.elevate(core.ElevateInput{Password: pw})
+	begin := decode[core.PasskeyBegin](t, c.do(http.MethodPost, "/me/passkeys/begin", nil), http.StatusOK)
+	cred, err := a.Create(begin.Options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk := decode[core.Passkey](t, c.do(http.MethodPost, "/me/passkeys/finish",
+		core.PasskeyFinishInput{FlowID: begin.FlowID, Credential: cred, Name: "YubiKey"}), http.StatusCreated)
+	c.enrollTOTP(e)
+	before := len(n.sent())
+
+	// refused: nothing changed, nothing sent
+	if rec := c.do(http.MethodDelete, "/me/passkeys/pky_unknown", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown passkey: %d %s", rec.Code, rec.Body)
+	}
+	if rec := c.do(http.MethodPost, "/me/password", core.PasswordChangeInput{CurrentPassword: "wrong", NewPassword: "another long passphrase 7"}); rec.Code < 400 {
+		t.Fatalf("wrong password: %d", rec.Code)
+	}
+	if got := n.sent()[before:]; len(got) != 0 {
+		t.Fatalf("alerts about refused requests: %+v", got)
+	}
+
+	decode[core.RecoveryCodes](t, c.do(http.MethodPost, "/me/recovery-codes", nil), http.StatusOK)
+	if rec := c.do(http.MethodDelete, "/me/passkeys/"+pk.ID, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("remove passkey: %d %s", rec.Code, rec.Body)
+	}
+	if rec := c.do(http.MethodDelete, "/me/totp", nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("turn off the authenticator app: %d %s", rec.Code, rec.Body)
+	}
+	decode[core.LoginResult](t, c.do(http.MethodPost, "/me/password",
+		core.PasswordChangeInput{CurrentPassword: pw, NewPassword: "another long passphrase 7"}), http.StatusOK)
+
+	got := n.sent()[before:]
+	want := []struct{ kind, name string }{{"recovery_codes", ""}, {"passkey_removed", "YubiKey"}, {"totp_removed", ""}, {"password_changed", ""}}
+	if len(got) != len(want) {
+		t.Fatalf("expected %d alerts, got %+v", len(want), got)
+	}
+	for i, w := range want {
+		m := got[i]
+		if m.tmpl != "security_alert" || len(m.to) != 1 || m.to[0] != "pia@example.test" ||
+			m.data["kind"] != w.kind || m.data["name"] != w.name || m.data["username"] != "pia" {
+			t.Errorf("alert %d: %+v, want %+v", i, m, w)
+		}
+	}
+}
+
 // A token created for another account (only the admin socket can do that)
 // alerts that account, not the caller, and names the acting administrator.
 func TestSecurityAlertGoesToTheTokenOwner(t *testing.T) {

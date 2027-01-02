@@ -15,7 +15,7 @@
  * uploaded and completed before the next one starts, so a very large drop never holds one huge reservation).
  * Parts are hashed with crypto.subtle (SHA-256 of the part plaintext) and sent with up to `parallel` requests in
  * flight; failed requests are retried with exponential backoff (1 s → 30 s, 6 tries) unless the error is final, an
- * outage is waited out without counting a try (upload/outage.js), and
+ * outage (upload/outage.js) and a rate limit (its Retry-After) are waited out without counting a try, and
  * a stalled request (no progress for 60 s) is aborted and retried.
  * XMLHttpRequest is used for the data requests because fetch() cannot report upload progress.
  * Picked and dropped items skip OS junk files and names the server would reject (upload/scan.js skipReason); a
@@ -187,7 +187,8 @@ export function transientError(e) {
 }
 
 /**
- * Retry `fn` on transient failures (transientError). An outage is waited out and does not count as a try.
+ * Retry `fn` on transient failures (transientError). An outage is waited out and does not count as a try, and neither
+ * does a rate limit: the server says when to go on, and nothing failed.
  * @template T
  * @param {() => Promise<T>} fn
  * @param {AbortSignal} signal
@@ -203,6 +204,12 @@ async function withRetry(fn, signal, onRetry) {
       if (e.aborted || signal.aborted || !transientError(e) || e.code === 'insecure') throw e;
       if ((e.status === 0 || (e.status >= 502 && e.status <= 504)) && await waitOutage({ stop: () => signal.aborted })) {
         if (signal.aborted) throw new ApiError(0, 'aborted', 'Upload cancelled');
+        attempt -= 1;
+        continue;
+      }
+      if (e.status === 429) {
+        onRetry?.(attempt, e);
+        await sleep(Math.min(60, e.retryAfter || 1) * 1000, signal);
         attempt -= 1;
         continue;
       }

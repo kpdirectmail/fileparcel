@@ -794,7 +794,7 @@ func listHint(cmd *cobra.Command) string {
 // shellArg quotes s for a command line printed in a hint (single quotes
 // when it holds spaces or quotes; "" stays empty).
 func shellArg(s string) string {
-	if strings.ContainsAny(s, " \t'\"$`\\;&|<>()*?!#~") {
+	if strings.ContainsAny(s, " \t'\"$`\\;&|<>()[]{}*?!#~") {
 		return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 	}
 	return s

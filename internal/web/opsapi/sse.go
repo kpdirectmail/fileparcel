@@ -2,6 +2,7 @@ package opsapi
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -58,10 +59,11 @@ import (
 //     admin scope and chat.* never, like the routes of chatapi;
 //   - system.restart and every other topic — never.
 //
-// A comment line is sent every 25 s as a heartbeat. Streams end after
-// sseMaxLifetime (± jitter) so that revoked sessions and every other change
-// of the principal take effect; EventSource reconnects by itself and
-// re-authenticates.
+// A comment line is sent every 25 s as a heartbeat. With it the session or
+// token is checked again: a stream ends when it was revoked, the account was
+// disabled or its permissions changed. Streams also end after sseMaxLifetime
+// (± jitter), which is when an expired session is noticed; EventSource
+// reconnects by itself and re-authenticates.
 
 // Stream tunables (variables so tests can shorten them).
 var (
@@ -403,6 +405,11 @@ func (h *handlers) events(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-heartbeat.C:
+			// only an answer about the sign-in ends the stream: a busy
+			// database says nothing about it
+			if err := httpx.Recheck(ctx); errors.Is(err, core.ErrUnauthorized) || errors.Is(err, core.ErrForbidden) {
+				return
+			}
 			deadline()
 			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
 				return

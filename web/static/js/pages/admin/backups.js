@@ -303,6 +303,7 @@ export async function mount(root, ctx) {
       intro: h('div', { class: 'stack-sm' },
         alertEl('danger', 'Everything changes back', `All accounts, settings${b.scope === 'full' ? ', files' : ''} and share links return to the state of ${dateTime(b.created_at)}. Changes made since then are lost.`),
         b.scope === 'metadata' ? alertEl('warning', 'Metadata-only backup', 'File contents are not in this backup; the current file data is kept. Files uploaded after it was made are not part of the restored state: their data stays in the pre-restore folder on the server until you delete it.') : null,
+        alertEl('warning', 'What was cancelled since then works again', 'That includes old passwords, API tokens, client certificates, share links, invitations and accounts you disabled. Cancel or change them again after the restore.'),
         h('p', { class: 'text-sm', text: 'FileParcel moves the current data to a pre-restore folder on the server and restarts right away to restore. Everyone is signed out and signs in again with the accounts from the backup.' })),
       fields: [secret, typed],
       submitLabel: 'Restore',

@@ -64,14 +64,16 @@ func init() {
 	settings.Register(settings.Def{
 		Key: "auth.session_idle_min", Section: "auth", Order: 60, Type: settings.TypeInt,
 		Default: DefaultSessionIdleMin, Min: 5, Max: maxSessionIdleMinutes,
-		Label:       "Session idle timeout (minutes)",
-		Description: "Browser sessions end after this much inactivity.",
+		Label: "Session idle timeout (minutes)",
+		Description: "Every browser session ends when nobody has used it for this long, also one with \"Keep me signed in\", and also while a page " +
+			"is still open.",
 	})
 	settings.Register(settings.Def{
 		Key: "auth.session_max_days", Section: "auth", Order: 70, Type: settings.TypeInt,
 		Default: DefaultSessionMaxDays, Min: 1, Max: maxSessionLifetimeDays,
-		Label:       "Remembered session lifetime (days)",
-		Description: "Absolute lifetime of sessions created with \"remember me\"; other sessions end with the browser or after 24 hours.",
+		Label: "Remembered session lifetime (days)",
+		Description: "Longest lifetime of sessions with \"Keep me signed in\"; they end earlier when they are not used for the idle timeout. Other " +
+			"sessions end with the browser or after 24 hours.",
 	})
 	settings.Register(settings.Def{
 		Key: "auth.lockout_threshold", Section: "auth", Order: 80, Type: settings.TypeInt,

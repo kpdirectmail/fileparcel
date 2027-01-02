@@ -64,7 +64,7 @@ export async function mount(root, ctx) {
   const kinds = Object.keys({
     'backup.create': 1, 'backup.verify': 1, 'backup.prune': 1, 'upload.zip': 1, 'thumbs.generate': 1, 'keys.rotate_kek': 1, 'keys.reencrypt': 1,
     'maintenance.sessions': 1, 'maintenance.uploads': 1, 'maintenance.trash': 1, 'maintenance.blob_gc': 1, 'maintenance.audit_prune': 1,
-    'maintenance.db_optimize': 1, 'maintenance.versions': 1, 'certs.renew_check': 1,
+    'maintenance.db_optimize': 1, 'maintenance.versions': 1, 'maintenance.messages': 1, 'certs.renew_check': 1,
   });
   const kind = select({
     label: 'Kind', hideLabel: true, value: ctx.query.kind || '',

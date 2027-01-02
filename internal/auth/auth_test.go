@@ -424,6 +424,53 @@ func TestSessionExpiry(t *testing.T) {
 	}
 }
 
+// An open page renews its event stream every half hour and reads things again
+// by itself. That is no activity of the person, or auth.session_idle_min
+// would never end the session of a tab somebody left open.
+func TestBackgroundRequestsDoNotExtendTheIdleWindow(t *testing.T) {
+	stream := func(tok string) *http.Request {
+		r := request(tok)
+		r.URL.Path = "/api/v1/events"
+		return r
+	}
+	idle := func(tok string) *http.Request {
+		r := request(tok)
+		r.Header.Set(auth.IdleHeader, "1")
+		return r
+	}
+	for name, req := range map[string]func(string) *http.Request{"event stream": stream, "idle page": idle} {
+		t.Run(name, func(t *testing.T) {
+			e := authtest.New(t)
+			e.AddUser(t, "alice", pw, core.RoleMember)
+			e.Settings.Put("auth.session_idle_min", 60)
+			tok := login(t, e, "alice", pw).Token
+			ask := func(r *http.Request) *core.Principal {
+				p, err := e.Auth.Authenticate(r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return p
+			}
+			e.Clock.Advance(40 * time.Minute)
+			if ask(req(tok)) == nil {
+				t.Fatal("signed out before the idle timeout")
+			}
+			e.Clock.Advance(21 * time.Minute)
+			if ask(req(tok)) != nil {
+				t.Fatal("a request the page made by itself kept the session alive")
+			}
+			// what the person does still counts
+			tok = login(t, e, "alice", pw).Token
+			e.Clock.Advance(40 * time.Minute)
+			ask(request(tok))
+			e.Clock.Advance(40 * time.Minute)
+			if ask(req(tok)) == nil {
+				t.Fatal("activity did not extend the idle window")
+			}
+		})
+	}
+}
+
 func TestLogoutListAndRevokeSessions(t *testing.T) {
 	e := authtest.New(t)
 	u := e.AddUser(t, "fay", pw, core.RoleMember)

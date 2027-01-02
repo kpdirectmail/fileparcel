@@ -235,7 +235,8 @@ in the command guide).
 
 - **Announcements**: the newest ones, unread and important ones first.
 - **Notifications**: files that came in through your links and file requests, what others shared with you, unread messages,
-  wrong passwords for your links, and changes to your account such as a new passkey or a password an administrator set.
+  wrong passwords for your links, and changes to how your account signs in, such as a new password or a passkey that was added or
+  removed. If you did not do that yourself, change your password and sign out the other sessions.
   It also says when your storage is nearly full. Administrators see the warnings about the server.
 - **Functions**: a button for everything you can use, such as *Upload files*, *My files* and your team folders.
 
@@ -728,13 +729,15 @@ Settings (the avatar menu) has these pages:
   - Adding an authenticator app or a passkey, and removing your second factor, need
     [step-up](#confirming-your-identity-step-up): a new factor can itself confirm your identity (and a
     passkey signs you in on its own), so someone who got hold of a signed-in browser must not add their own.
-    Adding one also e-mails you a security alert. If administrators require 2FA (`auth.require_2fa`), you
+    Adding or removing one also e-mails you a security alert. If administrators require 2FA (`auth.require_2fa`), you
     must set it up at your next sign-in before you can do anything else (confirm with your password first).
 - **Sessions**: every signed-in browser with device, IP address and last activity; sign out one or all
-  others (from the web interface only: API tokens cannot see or end sessions). Sessions end after 12 hours of inactivity (`auth.session_idle_min`); "Remember me" sessions last
-  up to 30 days (`auth.session_max_days`), others end with the browser (at most 24 hours). *Keep me signed
+  others (from the web interface only: API tokens cannot see or end sessions). A session ends when you have not used it for 12 hours
+  (`auth.session_idle_min`), also when a page is still open: only what you do counts, and uploads and downloads that are running.
+  With *Keep me signed in on this device* it survives closing the browser and lasts up to 30 days (`auth.session_max_days`) if you
+  use it at least that often; without it, it ends with the browser (at most 24 hours). *Keep me signed
   in* on the sign-in page applies to a sign-in with a passkey alone too.
-- **Password**: changing it signs out your other sessions. API tokens keep working unless you leave *Also cancel my API
+- **Password**: changing it signs out your other sessions and e-mails you a security alert. API tokens keep working unless you leave *Also cancel my API
   tokens* on in the form (it shows when you have some). Do that when somebody may know your password.
 - **API tokens**: personal tokens (`fpt_…`) for scripts and the remote CLI, with scopes (`files:read`,
   `files:write`, `shares`, `admin`) and an expiry. Creating a share link needs `shares` and `files:read`;
@@ -1240,7 +1243,8 @@ company's. It needs one for:
 
 - invitations you send by e-mail (*Email the link* in the invitation dialog, `fileparcel invite create --send`);
 - notifications about uploads through your [file requests](#collect-files-with-a-file-request);
-- security alerts to the person concerned (lockouts, new passkeys or API tokens, two-factor resets).
+- security alerts to the person concerned: a locked account, and every change to a password, passkey, authenticator app,
+  recovery codes, API token or the keys for messages.
 
 Without it everything else works: you pass invitation links on yourself, and nobody gets notifications.
 
@@ -2352,8 +2356,8 @@ sections (Admin → Settings → *section*).
 | `auth.passkeys` | `true` | **Passkeys.** Allow signing in and confirming your identity with passkeys (WebAuthn). Passkeys need a trusted certificate. Turning this off shuts out accounts whose only second factor is a passkey until an administrator resets their two-factor authentication, so while such accounts exist it has to be confirmed. |
 | `auth.webauthn_rp_id` | `""` | **Passkey domain (RP ID).** Domain passkeys are bound to. Empty = <mDNS name>.local. Changing it makes existing passkeys unusable. |
 | `auth.webauthn_origins` | `[]` | **Extra passkey origins.** Additional https:// origins allowed for passkeys. Empty = the passkey domain, the public URL and the other names this server serves under that domain (extra hosts, extra SANs, ACME domains), at the HTTPS port. Add an origin for a reverse proxy on another name or port. List. |
-| `auth.session_idle_min` | `720` | **Session idle timeout (minutes).** Browser sessions end after this much inactivity. Range 5–525600. |
-| `auth.session_max_days` | `30` | **Remembered session lifetime (days).** Absolute lifetime of sessions created with "remember me"; other sessions end with the browser or after 24 hours. Range 1–365. |
+| `auth.session_idle_min` | `720` | **Session idle timeout (minutes).** Every browser session ends when nobody has used it for this long, also one with "Keep me signed in", and also while a page is still open. Range 5–525600. |
+| `auth.session_max_days` | `30` | **Remembered session lifetime (days).** Longest lifetime of sessions with "Keep me signed in"; they end earlier when they are not used for the idle timeout. Other sessions end with the browser or after 24 hours. Range 1–365. |
 | `auth.lockout_threshold` | `10` | **Lockout threshold.** Consecutive failed sign-ins before an account is temporarily locked. Range 3–1000. |
 | `auth.lockout_base_min` | `15` | **Lockout duration (minutes).** First lockout duration; it doubles with every further lockout, up to 24 hours. Range 1–1440. |
 | `auth.stepup_min` | `10` | **Identity confirmation window (minutes).** How long sensitive actions stay unlocked after confirming your identity. Range 1–120. |
@@ -2443,7 +2447,7 @@ sections (Admin → Settings → *section*).
 | `smtp.username` | `""` | **SMTP username.** User name for SMTP authentication (AUTH PLAIN, only over TLS). Leave empty if the server needs no login. |
 | `smtp.password` | *(secret, unset)* | **SMTP password.** Password for SMTP authentication (stored encrypted). *Secret.* |
 | `smtp.from` | `""` | **Sender address.** From address of notification e-mails, e.g. "FileParcel <files@example.com>". Defaults to the SMTP username when that is an e-mail address. |
-| `notify.events` | `["share.upload", "security"]` | **Notifications.** Which notifications are e-mailed: "share.upload" (uploads through file requests, to the request owner) and "security" (lockouts, new passkeys or tokens, two-factor resets, to the affected user). Invitations are always sent when requested. List. |
+| `notify.events` | `["share.upload", "security"]` | **Notifications.** Which notifications are e-mailed: "share.upload" (uploads through file requests, to the request owner) and "security" (lockouts, and every change to a password, passkey, authenticator app, recovery codes, API token or message keys, to the affected user). Invitations are always sent when requested. List. |
 
 #### Audit
 

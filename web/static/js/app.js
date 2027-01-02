@@ -131,6 +131,9 @@ function connectEvents() {
       if (es && es.readyState === EventSource.CLOSED) {
         es.close();
         es = null;
+        // EventSource does not say why it was refused. GET /me does, and its answer is acted on: a session that was
+        // ended goes to the sign-in page instead of leaving the last content on the screen.
+        api.get('/me').catch(() => { /* the server is away: the next try tells */ });
         reopenTimer = window.setTimeout(open, retry);
         retry = Math.min(retry * 2, 60_000);
       }

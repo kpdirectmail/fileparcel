@@ -388,7 +388,7 @@ func (s *Service) RotateMaster(ctx context.Context) error {
 // logged and reported as core.ErrCorrupt after the run.
 func (s *Service) RotateKEK(ctx context.Context, purpose string, progress func(done, total int64)) error {
 	if purpose != core.KEKBlob && purpose != core.KEKField {
-		return core.Invalid("purpose", "purpose must be blob or field (the mac key only changes with a master key rotation)")
+		return core.Invalid("purpose", "purpose must be blob or field (the mac key never changes: names and the audit log depend on it)")
 	}
 	if progress == nil {
 		progress = func(int64, int64) {}

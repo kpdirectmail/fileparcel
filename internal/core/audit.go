@@ -142,6 +142,14 @@ const (
 	JobCertsRenewCheck = "certs.renew_check"
 )
 
+// AllJobKinds are all the kinds of §9.7, in the order they are shown,
+// including the ones an operation starts by itself.
+var AllJobKinds = []string{
+	JobBackupCreate, JobBackupVerify, JobBackupPrune, JobUploadZip, JobThumbsGenerate, JobKeysRotateKEK, JobKeysReencrypt,
+	JobMaintSessions, JobMaintUploads, JobMaintTrash, JobMaintBlobGC, JobMaintAuditPrune, JobMaintDBOptimize,
+	JobMaintVersions, JobMaintMessages, JobCertsRenewCheck,
+}
+
 // RunnableJobKinds are the kinds an administrator may start by hand
 // (POST /admin/jobs/run, GET /admin/jobs/kinds, "fileparcel jobs run"). The
 // other kinds of §9.7 are started by the operation that needs them:

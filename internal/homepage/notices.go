@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -170,11 +171,18 @@ func (s *Service) linkPasswords(ctx context.Context, p *core.Principal, since ti
 		core.ActSharePasswordFail, db.Ms(since), p.UserID, maxNotices)
 }
 
-// account is what happened to p's account without p: it was locked after
-// failed sign-ins, or somebody else reset its password or second factors.
+// ownChanges are changes to how an account signs in, made by itself.
+var ownChanges = map[string]string{core.ActUserPasswordChange: core.NoticePasswordChanged, core.ActMFATOTPEnable: core.NoticeTOTPAdded,
+	core.ActMFATOTPDisable: core.NoticeTOTPRemoved, core.ActMFARecoveryRegenerate: core.NoticeRecoveryCodes,
+	core.ActChatKeysReplace: core.NoticeMessageKeys}
+
+// account is what happened to p's account: it was locked after failed
+// sign-ins, somebody else reset its password or second factors, or the way it
+// signs in was changed from a session of its own (ownChanges).
 func (s *Service) account(ctx context.Context, p *core.Principal, since time.Time) ([]core.HomeNotice, error) {
 	kinds := map[string]string{core.ActAuthLockout: core.NoticeLockout, core.ActUserPasswordReset: core.NoticePasswordReset,
 		core.ActUserMFAReset: core.NoticeMFAReset}
+	maps.Copy(kinds, ownChanges)
 	return s.query(ctx, func(rows *sql.Rows, n *core.HomeNotice) (bool, error) {
 		var at int64
 		var action string
@@ -184,11 +192,14 @@ func (s *Service) account(ctx context.Context, p *core.Principal, since time.Tim
 		n.Kind, n.At = kinds[action], db.FromMs(at)
 		return true, nil
 	}, `SELECT id, MAX(at), COUNT(*), action FROM audit_log WHERE target_type = 'user' AND target_id = ?1 AND at > ?2
-		AND (action = ?3 OR action IN (?4, ?5) AND outcome = 'success' AND COALESCE(actor_id, '') <> ?1) GROUP BY action`,
-		p.UserID, db.Ms(since), core.ActAuthLockout, core.ActUserPasswordReset, core.ActUserMFAReset)
+		AND (action = ?3 OR action IN (?4, ?5) AND outcome = 'success' AND COALESCE(actor_id, '') <> ?1
+			OR action IN (?6, ?7, ?8, ?9, ?10) AND outcome = 'success') GROUP BY action`,
+		p.UserID, db.Ms(since), core.ActAuthLockout, core.ActUserPasswordReset, core.ActUserMFAReset,
+		core.ActUserPasswordChange, core.ActMFATOTPEnable, core.ActMFATOTPDisable, core.ActMFARecoveryRegenerate, core.ActChatKeysReplace)
 }
 
-// credentials are new ways into p's account: passkeys and API tokens.
+// credentials are passkeys added to or removed from p's account, and new
+// API tokens.
 func (s *Service) credentials(ctx context.Context, p *core.Principal, since time.Time) ([]core.HomeNotice, error) {
 	return s.query(ctx, func(rows *sql.Rows, n *core.HomeNotice) (bool, error) {
 		var at int64
@@ -197,13 +208,16 @@ func (s *Service) credentials(ctx context.Context, p *core.Principal, since time
 			return false, err
 		}
 		n.Kind, n.At = core.NoticePasskey, db.FromMs(at)
-		if action == core.ActTokenCreate {
+		switch action {
+		case core.ActTokenCreate:
 			n.Kind = core.NoticeToken
+		case core.ActPasskeyRemove:
+			n.Kind = core.NoticePasskeyRemoved
 		}
 		return true, nil
-	}, `SELECT id, at, action, COALESCE(target_name, '') FROM audit_log WHERE action IN (?, ?) AND at > ? AND outcome = 'success'
+	}, `SELECT id, at, action, COALESCE(target_name, '') FROM audit_log WHERE action IN (?, ?, ?) AND at > ? AND outcome = 'success'
 		AND CASE WHEN json_valid(details) THEN json_extract(details, '$.user_id') END = ? ORDER BY at DESC LIMIT ?`,
-		core.ActPasskeyAdd, core.ActTokenCreate, db.Ms(since), p.UserID, maxNotices)
+		core.ActPasskeyAdd, core.ActPasskeyRemove, core.ActTokenCreate, db.Ms(since), p.UserID, maxNotices)
 }
 
 // shared is what other people gave p access to.

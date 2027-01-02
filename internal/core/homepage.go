@@ -24,6 +24,15 @@ const (
 	NoticeMFAReset      = "mfa_reset"      // somebody else removed its second factors
 	NoticePasskey       = "passkey"        // a passkey was added
 	NoticeToken         = "token"          // an API token was made
+
+	// Other changes to how the caller signs in, made from one of their own
+	// sessions: they show when it was somebody else who sat there.
+	NoticePasswordChanged = "password_changed"
+	NoticePasskeyRemoved  = "passkey_removed"
+	NoticeTOTPAdded       = "totp_added"
+	NoticeTOTPRemoved     = "totp_removed"
+	NoticeRecoveryCodes   = "recovery_codes" // a new set of recovery codes
+	NoticeMessageKeys     = "message_keys"   // the keys for private messages were replaced
 )
 
 // HomeNotice is one notification of the home screen. It holds facts, not

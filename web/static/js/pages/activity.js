@@ -58,7 +58,7 @@ export function mount(root, ctx) {
   });
 
   root.append(
-    pageHeader({ title, subtitle: 'What happened in your account recently. Only you can see this list.' }),
+    pageHeader({ title, subtitle: 'What happened in your account recently. People who look after this server can see it too, in the audit log.' }),
     h('div', { class: 'files-toolbar' }, t.el),
     listEl,
     h('div', { class: 'cluster load-more' }, more));

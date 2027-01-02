@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -427,5 +428,54 @@ func TestSaveDoesNotFollowAPlantedTemp(t *testing.T) {
 	}
 	if st, err := os.Lstat(path); err != nil || !st.Mode().IsRegular() {
 		t.Fatalf("fileparcel.toml is not a regular file: %v %v", st, err)
+	}
+}
+
+// Tables of an array share one header line ("[[peer]]"). Folding them into
+// one table would repeat their keys, and the file would not load any more:
+// the server would not start after the next change of a bootstrap setting.
+func TestSaveKeepsUnknownArrayTables(t *testing.T) {
+	h := newHome(t, `install_id = "`+id+`"
+[server]
+https_port = 9443
+[[server.peer]]
+name = "inner"
+[[server.peer]]
+name = "inner two"
+[[peer]]
+name = "one"
+[peer.opts]
+x = 1
+[[peer.sub]]
+y = 1
+[[peer.sub]]
+y = 2
+[[peer]]
+name = "two"
+[peer.opts]
+x = 2
+`)
+	c, err := Load(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := c.extra
+	c.Server.Name = "box"
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(h.Config())
+	c2, err := Load(h)
+	if err != nil {
+		t.Fatalf("the saved file does not load: %v\n%s", err, data)
+	}
+	if !reflect.DeepEqual(c2.extra, want) {
+		t.Fatalf("unknown keys changed:\n%v\n%v\n%s", want, c2.extra, data)
+	}
+	if err := c2.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := os.ReadFile(h.Config()); string(again) != string(data) {
+		t.Fatalf("second save changed the file:\n%s\n---\n%s", data, again)
 	}
 }

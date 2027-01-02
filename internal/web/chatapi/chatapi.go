@@ -33,6 +33,7 @@ import (
 
 	"fileparcel/internal/app"
 	"fileparcel/internal/core"
+	"fileparcel/internal/notify"
 	"fileparcel/internal/web/httpx"
 	"fileparcel/internal/web/mw"
 )
@@ -145,9 +146,34 @@ func (h *handlers) direct(w http.ResponseWriter, r *http.Request) {
 
 func (h *handlers) setIdentity(w http.ResponseWriter, r *http.Request) {
 	with(w, r, smallBody, func(in core.ChatIdentityInput) {
-		v, err := h.d.Chat.SetIdentity(r.Context(), mw.Principal(r), in)
+		p := mw.Principal(r)
+		v, err := h.d.Chat.SetIdentity(r.Context(), p, in)
+		if err == nil && in.Replace != "" {
+			h.alertNewKeys(r, p)
+		}
 		answer(w, r, http.StatusCreated, v, err)
 	})
+}
+
+// alertNewKeys e-mails the account that its keys for private messages were
+// replaced (best effort, like the alerts of meapi): who did that from an open
+// session receives what others write to the account from now on.
+func (h *handlers) alertNewKeys(r *http.Request, p *core.Principal) {
+	d := h.d
+	if d.Notify == nil || d.Users == nil || !d.Notify.Enabled() {
+		return
+	}
+	u, err := d.Users.Get(r.Context(), p.UserID)
+	if err != nil || u == nil || u.Email == "" {
+		return
+	}
+	data := map[string]any{"kind": notify.AlertMessageKeys, "username": u.Username}
+	if p.IP.IsValid() {
+		data["ip"] = p.IP.String()
+	}
+	if err := d.Notify.Send(r.Context(), []string{u.Email}, notify.TemplateSecurityAlert, data); err != nil && d.Log != nil {
+		d.Log.Warn("chatapi: security alert not sent", "user", u.ID, "err", err)
+	}
 }
 
 func (h *handlers) changeLocks(w http.ResponseWriter, r *http.Request) {

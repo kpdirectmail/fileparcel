@@ -96,8 +96,9 @@ const (
 	apiSecretBytes    = 32
 	csrfSecretBytes   = 32
 	touchInterval     = time.Minute // last_seen_at / last_used_at write throttle
-	maxFlows          = 10_000      // pending passkey sign-ins without a session (putFlow)
-	maxUserFlows      = 32          // pending passkey ceremonies of one account
+	eventsPath        = "/api/v1/events"
+	maxFlows          = 10_000 // pending passkey sign-ins without a session (putFlow)
+	maxUserFlows      = 32     // pending passkey ceremonies of one account
 	maxCSRFCache      = 50_000
 	maxNameRunes      = 64
 	maxUserAgent      = 512

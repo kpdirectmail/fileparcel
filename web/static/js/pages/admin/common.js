@@ -1149,7 +1149,8 @@ export function jobKindLabel(kind) {
     'backup.prune': 'Backup pruning', 'keys.rotate_kek': 'Key rotation', 'keys.reencrypt': 'Data re-encryption',
     'maintenance.sessions': 'Session cleanup', 'maintenance.uploads': 'Upload cleanup', 'maintenance.trash': 'Trash cleanup',
     'maintenance.blob_gc': 'Storage garbage collection', 'maintenance.audit_prune': 'Audit log pruning',
-    'maintenance.db_optimize': 'Database optimisation', 'maintenance.versions': 'Old versions cleanup', 'certs.renew_check': 'Certificate renewal check',
+    'maintenance.db_optimize': 'Database optimisation', 'maintenance.versions': 'Old versions cleanup',
+    'maintenance.messages': 'Old messages cleanup', 'certs.renew_check': 'Certificate renewal check',
   };
   return names[kind] || kind || 'Job';
 }
@@ -1164,6 +1165,7 @@ export const MAINTENANCE_JOBS = [
   { kind: 'maintenance.uploads', label: 'Expire stale uploads', text: 'Aborts unfinished uploads older than the upload expiry and frees their space.' },
   { kind: 'maintenance.trash', label: 'Empty old trash', text: 'Permanently deletes items that have been in the trash longer than the retention period.' },
   { kind: 'maintenance.versions', label: 'Prune old versions', text: 'Keeps only the configured number of versions per file.' },
+  { kind: 'maintenance.messages', label: 'Delete old messages', text: 'Deletes messages older than the retention period. By default messages are kept.' },
   { kind: 'maintenance.blob_gc', label: 'Collect unused storage', text: 'Deletes encrypted blobs nothing refers to any more.' },
   { kind: 'maintenance.audit_prune', label: 'Prune audit log', text: 'Removes audit entries older than the retention period.' },
   { kind: 'maintenance.db_optimize', label: 'Optimise database', text: 'Runs SQLite optimisation and compacts the write-ahead log.' },

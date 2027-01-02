@@ -145,7 +145,8 @@ an adversary with far more bandwidth than the server.
   removing one's own 2FA, adding an authenticator app or a passkey, admin-scope tokens) require
   re-authentication within `auth.stepup_min` minutes. Adding a factor needs it because a new factor itself
   satisfies step-up (and a passkey signs in on its own): a hijacked session cannot plant one to keep or
-  widen its access. Adding one e-mails the account owner a security alert, like creating an API token.
+  widen its access. Every change to how an account signs in e-mails its owner a security alert: a new password,
+  a passkey or authenticator app added or removed, new recovery codes, an API token, and new keys for messages.
   The e-mail address receives those alerts, so changing one's own needs step-up too, and the previous
   address is told.
 - First-run setup requires a one-time setup token printed on the server; no default credentials exist.
@@ -157,11 +158,15 @@ an adversary with far more bandwidth than the server.
 
 - Session cookie `__Host-fp_session`: 256-bit random, `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`; only
   its SHA-256 is stored. Rotated on sign-in completion, elevation and password change (fixation-safe).
-  Idle timeout and absolute lifetime; password changes revoke other sessions; users can revoke sessions.
+  Idle timeout and absolute lifetime. What an open page asks for by itself (its event stream, and requests it marks
+  with `X-FP-Idle`) is no activity: a tab left open is signed out like a closed one. Password changes revoke other
+  sessions; users can revoke sessions.
   A client may take minutes to send a request, so the session or token, the account's status and its role are
   checked again once the body is complete (JSON, small files and backup imports; a large file is completed by a
   request of its own), and inside the transaction that adds a token, a passkey or an
-  authenticator app. Restoring a backup ends every session.
+  authenticator app. An open event stream is checked again every 25 seconds. Restoring a backup ends every session;
+  passwords, tokens, client certificates, links and invitations are those of the backup again, also the ones that
+  were changed or cancelled after it was made.
   API tokens are independent of the password: the password form offers to cancel them with it.
 - Browser cookie `__Host-fp_browser`: 256-bit random, `Secure`, `HttpOnly`, `SameSite=Strict`, 180 days, only
   its SHA-256 is stored. Set after a completed sign-in over Tailscale Funnel. It signs nobody in; it only gives

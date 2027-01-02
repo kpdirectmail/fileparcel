@@ -44,6 +44,7 @@ const ACTION_GROUPS = [
   { value: 'group.', label: 'Groups' },
   { value: 'file.', label: 'Files' },
   { value: 'folder.', label: 'Folders' },
+  { value: 'archive.', label: 'Zip downloads' },
   { value: 'grant.', label: 'Sharing with people' },
   { value: 'share.', label: 'Share links' },
   { value: 'request.', label: 'File requests' },
@@ -54,6 +55,8 @@ const ACTION_GROUPS = [
   { value: 'client_cert.', label: 'Client certificates' },
   { value: 'keys.', label: 'Encryption keys' },
   { value: 'backup.', label: 'Backups' },
+  { value: 'job.', label: 'Jobs' },
+  { value: 'audit.', label: 'Audit log' },
   { value: 'system.', label: 'System' },
   { value: 'admin.', label: 'Admin file access' },
 ];
